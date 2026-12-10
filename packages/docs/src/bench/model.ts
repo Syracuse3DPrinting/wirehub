@@ -22,6 +22,7 @@
 import {
   assemblySides,
   breakoutFates,
+  connectorConstruction,
   inScope,
   findComponent,
   findConnector,
@@ -119,11 +120,78 @@ export function stockElements(wire: WireDefinition): StockElement[] {
   return out;
 }
 
+/** The stock has a jacket to strip: an insulation over everything (not a filler, binder or tape). Loose wires and a bare pair have none. */
+export function stockJacketed(wire: WireDefinition): boolean {
+  return wire.structure.children.some((c) => c.kind === 'insulation' && c.role === undefined);
+}
+
 function colourRank(colour: string | undefined): number {
   const index = colour === undefined ? -1 : COLOUR_ORDER.indexOf(colour.toLowerCase());
   return index < 0 ? COLOUR_ORDER.length : index;
 }
 
+
+/* ------------------------------------------------------------------ *
+ * What the bench solders
+ * ------------------------------------------------------------------ */
+
+/** Connector constructions that take a wire with no solder: the contact is crimped, pierced or screwed down. */
+const SOLDERLESS = new Set(['crimp', 'idc', 'screw-terminal']);
+
+/**
+ * Whether the bench solders this landing. A board pad and a part's leg are soldered; so is a
+ * connector pin, unless the connector's construction (its own, else its body's) says the contact
+ * takes the wire without solder. A connector that does not say is taken as soldered.
+ */
+export function landingSoldered(landing: Pick<Landing, 'target'>, db: Db): boolean {
+  if (landing.target.kind !== 'connector') return true;
+  const def = findConnector(db, landing.target.def);
+  const construction = def === undefined ? undefined : connectorConstruction(def, db.bodies);
+  return construction === undefined || !SOLDERLESS.has(construction);
+}
+
+/** Whether anything at this end is soldered: a landing, a pin-to-pin bridge or a hand-fitted part. */
+export function endSoldered(end: BenchEnd, db: Db): boolean {
+  return end.terminations.some((t) => t.landings.some((l) => landingSoldered(l, db))) || end.bridges.some((b) => b.bond === undefined);
+}
+
+/**
+ * An end that has landings and solders none of them (every one a crimp, IDC or screw contact):
+ * the solder steps do not apply there. An end with no landing of its own is not one, so a sheet
+ * with nothing to go on keeps the generic steps.
+ */
+export function endSolderless(end: BenchEnd, db: Db): boolean {
+  return end.terminations.some((t) => t.landings.length > 0) && !endSoldered(end, db);
+}
+
+/**
+ * Whether the build solders anything: a landing, a bridge or a hand-fitted part at either end, or
+ * a sub-assembly's port landed on a soldered part. A build with no landing at all counts as
+ * soldered, since nothing says it is not.
+ */
+export function buildSoldered(bench: Bench, design: CableDesign, db: Db): boolean {
+  if (bench.ends.some((end) => endSoldered(end, db))) return true;
+  if (!bench.ends.some((end) => end.terminations.some((t) => t.landings.length > 0))) return true;
+  const subs = new Set((design.instances.subassemblies ?? []).map((s) => s.id));
+  for (const joint of design.joints) {
+    for (const [near, far] of [
+      [joint.a, joint.b],
+      [joint.b, joint.a],
+    ] as const) {
+      if (!subs.has(near.instance)) continue;
+      const kind = instanceKind(design, far.instance);
+      if (kind === 'pcba' || kind === 'component') return true;
+      if (kind === 'connector' && landingSoldered({ target: { instance: far.instance, kind, def: defOf(design, far.instance), terminal: far.terminal } }, db)) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether any conductor of this run is soldered where it lands; a run that lands on no part goes by the build. */
+export function segmentSoldered(bench: Bench, design: CableDesign, db: Db, segment: string): boolean {
+  const landings = bench.ends.flatMap((end) => end.terminations.flatMap((t) => t.landings.filter((l) => l.segment === segment)));
+  return landings.length === 0 ? buildSoldered(bench, design, db) : landings.some((l) => landingSoldered(l, db));
+}
 
 /* ------------------------------------------------------------------ *
  * deriveBench

@@ -25,7 +25,7 @@ import { lengthFromMm } from '../units.ts';
 import { conductorPaint } from '@wirehub/render-svg';
 import { boardFigure, breakoutFigure, faceFigure, landingWords, stripFigure, type FaceSource } from './figures.ts';
 import { footHtml, headerFrameCss, headerHtml, type SheetHeader } from './header.ts';
-import { deriveBench, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
+import { buildSoldered, deriveBench, endSolderless, segmentSoldered, stockJacketed, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
 import { breakoutSection } from './breakouts.ts';
 import { assemblySteps, endSteps, prepSteps, qaSteps, solderStep, shellSets, type Step } from './standard-work.ts';
 import { BENCH_STYLESHEET } from './styles.ts';
@@ -235,18 +235,24 @@ function endPage(
 
   // strip, then the board's own notes
   // the trunk's strip on the left; a whip's or lead's ends on the right, under the board notes
+  // loose wires and a bare pair have no jacket: the figure's cable is labelled for what it is
+  const jacketless = (se: SegmentEnd): boolean => {
+    const wire = findWire(db, se.def);
+    return wire !== undefined && !stockJacketed(wire);
+  };
   const stripOf = (se: SegmentEnd): string => {
     const onBoard = end.terminations.some((t) => t.kind === 'pcba' && t.landings.some((l) => l.segment === se.segment && l.segEnd === se.end));
     const name = se.segment === trunkId ? 'trunk' : `${(se.role ?? se.segment).replace(/\s*\(.*$/, '')}, ${onBoard ? 'board end' : 'plug end'}`;
-    return `<div class="cs-figwrap"><div class="cs-figwrap__cap">Strip — ${escapeHtml(name)} <span class="cs-meta">${escapeHtml(se.stock)}</span></div>${stripFigure(se, cableSide)}</div>`;
+    return `<div class="cs-figwrap"><div class="cs-figwrap__cap">Strip — ${escapeHtml(name)} <span class="cs-meta">${escapeHtml(se.stock)}</span></div>${stripFigure(se, cableSide, jacketless(se) ? 'wires' : 'jacket')}</div>`;
   };
   const trunkStrips = end.segmentEnds.filter((se) => se.segment === trunkId).map(stripOf).join('');
   const otherStrips = end.segmentEnds.filter((se) => se.segment !== trunkId).map(stripOf).join('');
   const before = endSteps(end, db, other);
   // the strip sits at its natural width, anchored to the left; the right column carries what belongs beside it, and when
   // there is nothing to put there the strip takes the row at a larger, still capped, size (cs-ld1m)
-  const beside = `${block('Before soldering', stepsHtml(before))}${bridgesHtml(end)}${componentsHtml(end)}${otherStrips}`;
-  parts.push(`<div class="cs-cols cs-endtop<!--solo-->" data-endtop><div class="cs-endtop__strip">${trunkStrips}</div><div>${block('Before soldering', stepsHtml(before))}${bridgesHtml(end)}${componentsHtml(end)}<!--side-->${otherStrips}</div></div>`);
+  const beforeTitle = endSolderless(end, db) ? 'Before terminating' : 'Before soldering';
+  const beside = `${block(beforeTitle, stepsHtml(before))}${bridgesHtml(end)}${componentsHtml(end)}${otherStrips}`;
+  parts.push(`<div class="cs-cols cs-endtop<!--solo-->" data-endtop><div class="cs-endtop__strip">${trunkStrips}</div><div>${block(beforeTitle, stepsHtml(before))}${bridgesHtml(end)}${componentsHtml(end)}<!--side-->${otherStrips}</div></div>`);
   const colsAt = parts.length - 1;
   const pinned: Landing[] = [];
 
@@ -552,15 +558,17 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
       const wire = findWire(db, segment.def);
       if (wire === undefined) return '';
       const title = `Prep — ${segment.id === trunkId ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '')} (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`;
-      return block(title, stepsHtml(prepSteps(wire, stockScreens(wire).mass, db)));
+      return block(title, stepsHtml(prepSteps(wire, stockScreens(wire).mass, db, { soldered: segmentSoldered(bench, design, db, segment.id) })));
     })
     .join('');
+  // the soldering step belongs on a sheet that solders something: an all-crimp build has none
+  const solder = buildSoldered(bench, design, db) ? block('Solder', stepsHtml([solderStep(db)])) : '';
   const kit = [
     block('Sub-assemblies — build each to its own sheet first', subassembliesHtml(design, db)),
     block('Parts to pull', pullList(bom)),
     block('Tools', toolsHtml(design, db)),
     block(supplied.length > 0 ? 'Cut and stock' : 'Cut', cutList(design, db, header, supplied)),
-    `<div class="cs-cols">${prep}${block('Solder', stepsHtml([solderStep(db)]))}</div>`,
+    `<div class="cs-cols">${prep}${solder}</div>`,
   ].join('');
   const errors = validateDesign(design, db).filter((issue) => issue.severity === 'error');
   const validation =
