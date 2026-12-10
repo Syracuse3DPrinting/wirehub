@@ -7,7 +7,7 @@
  * - **runs**: every wire segment as a straight line of its true `lengthMm`;
  *   the trunk first, then each breakout's legs fanned out from the breakout
  *   point at a fixed branch step; a run spliced onto another run's end starts
- *   at that end;
+ *   at that end, and turns back along that run where a connector is on the end;
  * - **pegs**: a numbered fixture point at every free end and at every breakout;
  * - **connectors**: a glyph at each free end naming what the end lands on;
  * - **molds**: a glyph at each breakout, named after its mechanical part;
@@ -88,6 +88,12 @@ export interface FormboardRun {
   /** angle against the run it branches from (absent for a root run) */
   branchDeg?: number;
   parent?: string;
+  /**
+   * `right`: the dimension line sits to the right of the direction of travel, not the left. Set
+   * on a lead that turns back along the run it is spliced onto when that run is on its left, so
+   * the dimension stays clear of the run and of the run's own dimension.
+   */
+  dimensionSide?: 'right';
   /** carries only part of its stock (a breakout run) */
   scoped: boolean;
 }
@@ -298,7 +304,7 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
     });
   };
 
-  const place = (id: string, fromEnd: End, from: BoardPoint, angleDeg: number, parent: string | undefined, branchDeg: number | undefined): void => {
+  const place = (id: string, fromEnd: End, from: BoardPoint, angleDeg: number, parent: string | undefined, branchDeg: number | undefined, dimensionSide?: 'right'): void => {
     const segment = byId.get(id);
     if (segment === undefined || placed.has(id)) return;
     placed.add(id);
@@ -319,12 +325,13 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
       angleDeg,
       ...(branchDeg === undefined ? {} : { branchDeg }),
       ...(parent === undefined ? {} : { parent }),
+      ...(dimensionSide === undefined ? {} : { dimensionSide }),
       scoped: segment.scope !== undefined,
     });
     const splices: (() => void)[] = [];
-    for (const [end, at, outward] of [
-      [fromEnd, from, angleDeg + 180],
-      [other(fromEnd), to, angleDeg],
+    for (const [end, at, outward, inward] of [
+      [fromEnd, from, angleDeg + 180, angleDeg],
+      [other(fromEnd), to, angleDeg, angleDeg + 180],
     ] as const) {
       const here = breakoutAt(design, id, end);
       if (here === undefined) {
@@ -338,7 +345,7 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
         pegSpots.push({ at: { ...at }, kind: 'end', note: `${id} ${endName(end)}` });
         if (waiting.length > 0) {
           splices.push(() => {
-            const count = hang(waiting, at, outward, end === fromEnd ? -1 : 1, terminus.joined.length === 0 ? 0 : 1, id);
+            const count = hang(waiting, at, terminus.joined.length === 0 ? { outward } : { inward }, end === fromEnd ? -1 : 1, id);
             if (bare && count === 0) termini.push(terminus);
           });
         }
@@ -361,17 +368,27 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
 
   /**
    * Start the runs spliced onto a run's end at that end, and say how many were. A connector there
-   * keeps the axis, so the leads leave one branch step apart to one side of the run (the same
-   * side at either end); an end that carries nothing else sends its first lead straight on, as a
-   * breakout's only leg goes.
+   * keeps the axis and the board beyond it, so the leads turn back along the run (`inward`), into
+   * the harness, one branch step apart to one side of it (the same side at either end). An end
+   * that carries nothing else sends its first lead straight on (`outward`), as a breakout's only
+   * leg goes, and any others a step apart to that same side.
    */
-  const hang = (waiting: readonly { segment: string; end: End }[], at: BoardPoint, outward: number, side: 1 | -1, firstSlot: number, parent: string): number => {
+  const hang = (
+    waiting: readonly { segment: string; end: End }[],
+    at: BoardPoint,
+    axis: { inward: number } | { outward: number },
+    side: 1 | -1,
+    parent: string,
+  ): number => {
     let count = 0;
     for (const lead of waiting) {
       if (placed.has(lead.segment)) continue;
       hung.add(`${lead.segment}/${lead.end}`);
-      const branch = side * BRANCH_STEP_DEG * (firstSlot + count);
-      place(lead.segment, lead.end, at, outward + branch, parent, branch);
+      // seen from the joint, the side that is clockwise of the way out is anticlockwise of the way back
+      const back = 'inward' in axis;
+      const branch = back ? -side * BRANCH_STEP_DEG * (count + 1) : side * BRANCH_STEP_DEG * count;
+      // a lead turned clockwise off the run has the run on its left, where its dimension would lie
+      place(lead.segment, lead.end, at, (back ? axis.inward : axis.outward) + branch, parent, branch, back && branch > 0 ? 'right' : undefined);
       count += 1;
     }
     return count;
@@ -601,8 +618,13 @@ interface RunGeometry {
   flat: number;
 }
 
-/** The dimension line sits this far (paper mm) to the left of the direction of travel. */
+/** The dimension line sits this far (paper mm) to the left of the direction of travel (the right, for a run that says so). */
 const DIMENSION_OFFSET = 7;
+
+/** The unit normal towards a run's dimension line, given the run's unit direction. */
+function dimensionNormal(run: FormboardRun, ux: number, uy: number): [number, number] {
+  return run.dimensionSide === 'right' ? [-uy, ux] : [uy, -ux];
+}
 
 function runGeometry(run: FormboardRun, frame: Frame): RunGeometry {
   const x1 = frame.x(run.from.x);
@@ -612,8 +634,7 @@ function runGeometry(run: FormboardRun, frame: Frame): RunGeometry {
   const ang = rad(run.angleDeg);
   const ux = Math.cos(ang);
   const uy = Math.sin(ang);
-  const nx = uy;
-  const ny = -ux;
+  const [nx, ny] = dimensionNormal(run, ux, uy);
   return {
     x1,
     y1,
@@ -889,9 +910,8 @@ function drawBoard(board: Formboard, frame: Frame, compact = false, sink?: { occ
     const ang = rad(run.angleDeg);
     const ux = Math.cos(ang);
     const uy = Math.sin(ang);
-    // the dimension line sits 7 mm of paper to the left of the direction of travel
-    const nx = uy;
-    const ny = -ux;
+    // the dimension line sits 7 mm of paper to the left of the direction of travel, unless the run says the right
+    const [nx, ny] = dimensionNormal(run, ux, uy);
     const off = 7;
     const dx1 = x1 + nx * off;
     const dy1 = y1 + ny * off;

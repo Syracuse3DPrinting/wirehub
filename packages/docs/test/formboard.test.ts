@@ -257,15 +257,37 @@ describe('a lead spliced onto a run at its end (joints, no breakout)', () => {
   const board = deriveFormboard(spliced(), db);
   const run = (id: string) => board.runs.find((r) => r.segment === id);
 
-  it('starts the lead at the trunk end it is spliced onto, one branch step off the trunk', () => {
+  it('starts the lead at the trunk end it is spliced onto and turns it back along the trunk, one branch step off', () => {
     expect(board.runs.map((r) => r.segment)).toEqual(['w1', 'w2']);
     expect(run('w2')?.from).toEqual(run('w1')?.from);
     expect(run('w2')?.fromEnd).toBe('a');
     expect(run('w2')?.parent).toBe('w1');
-    expect(run('w2')?.branchDeg).toBe(-BRANCH_STEP_DEG);
-    // the trunk's end a looks back along the board (180 degrees); the lead leaves below it
-    expect(run('w2')?.angleDeg).toBe(180 - BRANCH_STEP_DEG);
+    // the connector on the trunk's end a keeps the board beyond it: the lead runs the trunk's way (0 degrees), below it
+    expect(run('w2')?.branchDeg).toBe(BRANCH_STEP_DEG);
+    expect(run('w2')?.angleDeg).toBe(BRANCH_STEP_DEG);
     expect(run('w2')?.to.y).toBeGreaterThan(run('w1')?.from.y ?? 0);
+  });
+
+  it("lands the lead's connector beside the trunk, not past its end", () => {
+    const x = run('w2')?.to.x ?? 0;
+    expect(x).toBeGreaterThan(run('w1')?.from.x ?? 0);
+    expect(x).toBeLessThan(run('w1')?.to.x ?? 0);
+    expect(board.termini.find((t) => t.segment === 'w2')?.angleDeg).toBe(BRANCH_STEP_DEG);
+  });
+
+  it("keeps the lead's dimension line on its outer side, clear of the trunk and the trunk's dimension", () => {
+    expect(run('w1')?.dimensionSide).toBeUndefined();
+    expect(run('w2')?.dimensionSide).toBe('right');
+    let checked = 0;
+    for (const page of formboardSvgPages(board, { scale: 0.5 })) {
+      const trunkY = Number(/data-run="w1" x1="[^"]*" y1="([^"]*)"/.exec(page)?.[1]);
+      const lines = [.../<g data-dimension="w2"[^>]*>(.*?)<\/g>/.exec(page)?.[1]?.matchAll(/y1="([^"]*)" x2="[^"]*" y2="([^"]*)"/g) ?? []];
+      if (Number.isNaN(trunkY) || lines.length === 0) continue;
+      // every stroke of the lead's dimension (line, extension lines, arrowheads) is below the trunk
+      for (const [, y1, y2] of lines) expect(Math.min(Number(y1), Number(y2))).toBeGreaterThan(trunkY);
+      checked += lines.length;
+    }
+    expect(checked).toBeGreaterThanOrEqual(5);
   });
 
   it('dimensions the lead from that point, at its true length', () => {
@@ -273,7 +295,7 @@ describe('a lead spliced onto a run at its end (joints, no breakout)', () => {
     expect(lead?.lengthMm).toBe(150);
     expect(dist(lead?.from ?? { x: 0, y: 0 }, lead?.to ?? { x: 0, y: 0 })).toBeCloseTo(150, 1);
     expect(formboardSvg(board, 0)).toContain('150 mm');
-    expect(formboardSvg(board, 0)).toContain(`${BRANCH_STEP_DEG}° from w1`);
+    expect(formboardSvg(board, 0)).toContain(`150 mm · +${BRANCH_STEP_DEG}° from w1`);
   });
 
   it('prints no separate-run note and no open end for it', () => {
@@ -288,7 +310,7 @@ describe('a lead spliced onto a run at its end (joints, no breakout)', () => {
     for (const page of formboardSvgPages(board, { scale: 0.5 })) expect(page).not.toMatch(/open end|>open</);
   });
 
-  it('leaves to the same side of the trunk at its far end', () => {
+  it('turns back along the trunk on the same side of it at its far end', () => {
     const design = spliced();
     for (const joint of design.joints) {
       for (const t of [joint.a, joint.b]) if (t.instance === 'w1' && (joint.a.instance === 'w2' || joint.b.instance === 'w2')) t.end = 'b';
@@ -297,8 +319,15 @@ describe('a lead spliced onto a run at its end (joints, no breakout)', () => {
     const lead = far.runs.find((r) => r.segment === 'w2');
     const trunk = far.runs.find((r) => r.segment === 'w1');
     expect(lead?.from).toEqual(trunk?.to);
-    expect(lead?.branchDeg).toBe(BRANCH_STEP_DEG);
+    // seen from the far end the trunk runs back at 180 degrees: the lead is a step off that, still below
+    expect(lead?.branchDeg).toBe(-BRANCH_STEP_DEG);
+    expect(lead?.angleDeg).toBe(180 - BRANCH_STEP_DEG);
     expect(lead?.to.y).toBeGreaterThan(trunk?.to.y ?? 0);
+    expect(lead?.to.x).toBeLessThan(trunk?.to.x ?? 0);
+    expect(lead?.to.x).toBeGreaterThan(trunk?.from.x ?? 0);
+    // its left is already its outer side there
+    expect(lead?.dimensionSide).toBeUndefined();
+    expect(formboardSvg(far, 0)).toContain(`150 mm · −${BRANCH_STEP_DEG}° from w1`);
   });
 
   it('two leads on one end leave a step apart', () => {
@@ -313,9 +342,10 @@ describe('a lead spliced onto a run at its end (joints, no breakout)', () => {
     );
     const two = deriveFormboard(design, db);
     expect(two.runs.filter((r) => r.parent === 'w1').map((r) => [r.segment, r.branchDeg])).toEqual([
-      ['w2', -BRANCH_STEP_DEG],
-      ['w3', -2 * BRANCH_STEP_DEG],
+      ['w2', BRANCH_STEP_DEG],
+      ['w3', 2 * BRANCH_STEP_DEG],
     ]);
+    expect(two.runs.filter((r) => r.parent === 'w1').map((r) => r.angleDeg)).toEqual([BRANCH_STEP_DEG, 2 * BRANCH_STEP_DEG]);
     expect(two.notes.join(' ')).not.toContain('separate run');
   });
 
@@ -332,8 +362,8 @@ describe('a lead spliced onto a run at its end (joints, no breakout)', () => {
     const chained = deriveFormboard(design, db);
     const trunk = chained.runs.find((r) => r.segment === 'w1');
     expect(chained.runs.filter((r) => r.parent === 'w1').map((r) => [r.segment, r.branchDeg, r.from])).toEqual([
-      ['w2', -BRANCH_STEP_DEG, trunk?.from],
-      ['w3', -2 * BRANCH_STEP_DEG, trunk?.from],
+      ['w2', BRANCH_STEP_DEG, trunk?.from],
+      ['w3', 2 * BRANCH_STEP_DEG, trunk?.from],
     ]);
     expect(chained.termini.map((t) => `${t.segment}/${t.end}`)).toEqual(['w1/a', 'w1/b', 'w2/b', 'w3/b']);
     expect(chained.notes.join(' ')).not.toContain('separate run');
@@ -354,6 +384,8 @@ describe('a lead spliced onto a run at its end (joints, no breakout)', () => {
     const extension = inline.runs.find((r) => r.segment === 'w3');
     expect(extension?.from).toEqual(inline.runs.find((r) => r.segment === 'w1')?.to);
     expect(extension?.branchDeg).toBe(0);
+    expect(extension?.angleDeg).toBe(inline.runs.find((r) => r.segment === 'w1')?.angleDeg);
+    expect(extension?.dimensionSide).toBeUndefined();
     // the splice point keeps its peg, and is not drawn as an open end
     expect(inline.pegs.map((p) => p.note)).toContain('w1 destination end');
     expect(inline.termini.some((t) => t.segment === 'w1' && t.end === 'b')).toBe(false);

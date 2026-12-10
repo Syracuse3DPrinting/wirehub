@@ -38,12 +38,19 @@ everything drawn.
   it lands on the end of another segment and none on a connector, board or component, and no
   end involved is in a breakout. That run starts at the end it is spliced onto, like a leg, and
   its length is measured from there. Where the end also lands on a connector the connector
-  keeps the axis and the leads leave `BRANCH_STEP_DEG` apart to one side of the run, the same
-  side at either end (30 degrees for the first, 60 for the second). A lead spliced onto another
-  lead at that point takes the next step. An end that carries only the splice sends its first
-  lead straight on, as a breakout's only leg goes. The spliced end has no peg or connector
-  glyph of its own: the peg at that point is the other run's. The model does not say how far
-  from the end a splice sits, so it is drawn at the end.
+  keeps the axis and the board beyond it, so the leads turn back along the run, into the
+  harness, `BRANCH_STEP_DEG` apart to one side of it: 30 degrees off the run for the first and
+  60 for the second, on the same side at either end (below a run laid left to right). A lead's
+  connector therefore lands beside the run it is spliced onto, not past its end. Its
+  `branchDeg` is measured from the run as it leaves the joint, so it is positive at the run's
+  start and negative at its far end. A lead spliced onto another lead at that point takes the
+  next step. An end that carries only the splice sends its first lead straight on, as a
+  breakout's only leg goes. The spliced end has no peg or connector glyph of its own: the peg
+  at that point is the other run's. A lead that has the run on its left carries
+  `dimensionSide: 'right'`, which puts its dimension line on its outer side and its name and
+  angle between it and the run, so nothing of the lead's is drawn over the run or the run's
+  dimension. The model does not say how far from the end a splice sits, so it is drawn at the
+  end.
 - **Separate runs.** A segment that no breakout and no end splice ties to a run already on the
   board is drawn as its own tree below the main board, with a note. A run whose end lands on a
   part as well as on another run's conductors is separate too.
@@ -54,7 +61,7 @@ everything drawn.
 
 | Mark | Source | Where |
 | --- | --- | --- |
-| Run, with its dimension line and `Wn · stock` | segments, `deriveLabels` designations | the line; the dimension line sits 7 mm of paper to its left |
+| Run, with its dimension line and `Wn · stock` | segments, `deriveLabels` designations | the line; the dimension line sits 7 mm of paper to its left (to its right for a spliced lead that has its run on the left) |
 | **Peg** `P1`, `P2` ... | one per free end and one per breakout, numbered in drawing order; a lead's spliced end shares the peg of the end it hangs on | at the end point or breakout point; coordinates are listed on the overview, in mm from the board corner |
 | **Connector** glyph and name | the instances joined to a free end by a joint (connectors, boards, components); an end joined to nothing is drawn dashed as an open end, an end that only carries a splice has no glyph | beyond the end, outward along the run; label is the connector's `label` or its id in capitals, and the definition's name |
 | **Mold** glyph | a breakout's mechanical part | at the breakout point, named after the part (or the breakout's role) and any housed connectors |
