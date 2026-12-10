@@ -18,7 +18,7 @@
  */
 
 import { spell } from '@wirehub/model';
-import { endName } from '@wirehub/model';
+import { endName, type CableDesign, type Db } from '@wirehub/model';
 import {
   boardFaces,
   resolveDepiction,
@@ -30,8 +30,11 @@ import {
 import { DEPICTION_STYLESHEET, conductorPaint, inlineVectorAsset, renderBoardParts } from '@wirehub/render-svg';
 import type { BoardPart } from '@wirehub/catalog';
 
+import { assemblyFigure } from '../drawing/assembly.ts';
+import { brandStack } from '../drawing/brand-font.ts';
 import { faceArtMarkup, faceLabelsMarkup } from '../drawing/render.ts';
-import type { FaceArt, FaceBridge, FacePin, PinState } from '../drawing/index.ts';
+import type { Drawing, FaceArt, FaceBridge, FacePin, PinState } from '../drawing/index.ts';
+import { PLEX_SANS_STACK } from '../frame/measure.ts';
 import { compareStrings, escapeHtml } from '../text.ts';
 import type { BoardFace, Landing, SegmentEnd, StripRow, Termination } from './model.ts';
 
@@ -652,4 +655,31 @@ export function breakoutFigure(plugs: readonly BreakoutPlug[], jack: BreakoutPlu
   }
   const height = top + moldH + (jack === undefined ? 4 : 10);
   return svgDoc(FIG_W, height, body.join(''), 'cs-bench-fig', 'breakout');
+}
+
+/* ------------------------------------------------------------------ *
+ * Layout figure: the whole assembly, before any of it is built
+ * ------------------------------------------------------------------ */
+
+export interface LayoutFigure {
+  svg: string;
+  /** the illustration's designators and the instances they stand for: `P1` is `j1` */
+  ports: { designator: string; instance: string }[];
+}
+
+/**
+ * The drawing sheet's assembly illustration (`drawing/assembly.ts`, `specs/assembly-art.md`) as a
+ * figure for the top of the build sheet: every part at its place on the cable, the lengths, the
+ * leads. The balloons are left out, since they number the drawing sheet's BOM and this sheet's
+ * parts list has no such numbers. `undefined` when the design has no cable to draw.
+ */
+export function layoutFigure(drawing: Drawing, design: CableDesign, db: Db): LayoutFigure | undefined {
+  const width = Math.round(FIG_W / PT);
+  const figure = assemblyFigure({ ...drawing, bom: [], leadBom: {} }, design, db, { width, maxHeight: 300 });
+  if (figure === undefined) return undefined;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" class="cs-svg cs-bench-fig cs-bench-layout" viewBox="0 0 ${width} ${r2(figure.height)}" width="${FIG_W}mm" height="${r2(figure.height * PT)}mm" role="img" aria-label="${escapeHtml(design.label)}: layout">` +
+    `<g font-family="${escapeHtml(brandStack(PLEX_SANS_STACK))}">${figure.markup}</g></svg>`;
+  const ports = drawing.ports.map((port) => ({ designator: port.designator, instance: port.prefix === undefined ? port.instance : `${port.instance} ${port.prefix}` }));
+  return { svg, ports };
 }

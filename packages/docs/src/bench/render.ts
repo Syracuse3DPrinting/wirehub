@@ -23,7 +23,7 @@ import { SHEET_STYLESHEET } from '../styles.ts';
 import { compareStrings, escapeHtml } from '../text.ts';
 import { lengthFromMm } from '../units.ts';
 import { conductorPaint } from '@wirehub/render-svg';
-import { boardFigure, breakoutFigure, faceFigure, landingWords, stripFigure, type FaceSource } from './figures.ts';
+import { boardFigure, breakoutFigure, faceFigure, landingWords, layoutFigure, stripFigure, type FaceSource } from './figures.ts';
 import { footHtml, headerFrameCss, headerHtml, type SheetHeader } from './header.ts';
 import { deriveBench, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
 import { breakoutSection } from './breakouts.ts';
@@ -576,7 +576,15 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
       : `<div class="cs-callout"><strong>Validation: ${errors.length} error${errors.length === 1 ? '' : 's'} — not fit to build from.</strong><ul class="cs-notes">${errors
           .map((e) => `<li><span class="cs-tag">${escapeHtml(e.code)}</span> <span>${escapeHtml(e.message)}</span></li>`)
           .join('')}</ul></div>`;
-  pages.push({ title: 'Kit & cut', html: `${validation}${stage(1, 'Kit & cut')}${kit}` });
+  // the part being made, before any of it: the drawing sheet's assembly illustration
+  const layout = layoutFigure(drawing, design, db);
+  const layoutHtml =
+    layout === undefined
+      ? ''
+      : `<div class="cs-figwrap" data-layout><div class="cs-figwrap__cap">Layout <span class="cs-meta">parts to scale; cable length not to scale</span></div>${layout.svg}${
+          layout.ports.length === 0 ? '' : `<p class="cs-legend">${escapeHtml(layout.ports.map((p) => `${p.designator} = ${p.instance}`).join(' · '))}</p>`
+        }</div>`;
+  pages.push({ title: 'Kit & cut', html: `${validation}${layoutHtml}${stage(1, 'Kit & cut')}${kit}` });
   for (const end of bench.ends) {
     if (end.terminations.length === 0) continue;
     const bought = supplied.find((s) => s.side === end.side);
