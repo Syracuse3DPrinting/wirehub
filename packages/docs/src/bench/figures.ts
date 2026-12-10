@@ -375,7 +375,7 @@ export interface FaceSource {
   pins: Readonly<Record<string, PinState>>;
   traced: boolean;
   bridges?: readonly FaceBridge[];
-  /** printed under the face: `Solder side` */
+  /** printed under the face: `Solder side`, `Wire side` */
   caption: string;
 }
 

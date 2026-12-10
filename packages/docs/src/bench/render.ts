@@ -29,7 +29,7 @@ import { deriveBench, type Bench, type BenchEnd, type Landing, type SegmentEnd, 
 import { breakoutSection } from './breakouts.ts';
 import { assemblySteps, endSteps, prepSteps, qaSteps, solderStep, shellSets, type Step } from './standard-work.ts';
 import { BENCH_STYLESHEET } from './styles.ts';
-import { crimpTableHtml, toolsHtml } from './crimp.ts';
+import { crimpTableHtml, isCrimpHousing, toolsHtml } from './crimp.ts';
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds, type SuppliedEnd } from '../supplied.ts';
 import { cutWithRuns, runSegmentIds, runsOfTrunk } from '../runs.ts';
@@ -193,11 +193,18 @@ function landingList(landings: readonly Landing[], narrow = false): string {
     .join('')}</ul>`;
 }
 
-/** The drawing-sheet face (or side-view plug) for a connector instance, when there is one. */
-function faceFor(drawing: ReturnType<typeof deriveDrawing>, instance: string): FaceSource | undefined {
+/**
+ * The drawing-sheet face (or side-view plug) for a connector instance, when there is one. The
+ * caption is the face's own `subtitle` when its art sets one; else a crimp housing (`crimp`) is
+ * seen from its wire side and anything else from its solder side.
+ */
+function faceFor(drawing: ReturnType<typeof deriveDrawing>, instance: string, crimp = false): FaceSource | undefined {
   const faces: DrawingFace[] = [drawing.faces.a, drawing.faces.b].filter((f): f is DrawingFace => f !== undefined);
   const face = faces.find((f) => f.port.instance === instance && f.port.prefix === undefined);
-  if (face !== undefined) return { art: face.face, pins: face.pins, traced: face.traced, bridges: face.bridges, caption: face.face.subtitle ?? 'Solder side' };
+  if (face !== undefined) {
+    const caption = face.face.subtitle ?? (crimp ? 'Wire side' : 'Solder side');
+    return { art: face.face, pins: face.pins, traced: face.traced, bridges: face.bridges, caption };
+  }
   // a side-view plug (an RCA on a whip) has no face to land on: its landings are listed
   return undefined;
 }
@@ -278,7 +285,7 @@ function endPage(
         ? boardFigure(term, source, cableSide)
         : (() => {
             // a pin or two straight onto a connector another part carries is listed, not drawn
-            const face = index > 0 && term.landings.length < 3 ? undefined : faceFor(drawing, term.instance);
+            const face = index > 0 && term.landings.length < 3 ? undefined : faceFor(drawing, term.instance, isCrimpHousing(db, term.def));
             return face === undefined ? undefined : faceFigure(term, face, cableSide, index === 0 ? 70 : end.terminations.some((t) => t.mounted.some((m) => m.instance === term.instance)) ? 24 : 38);
           })();
     if (figure === undefined && term.kind !== 'pcba' && index > 0) {
