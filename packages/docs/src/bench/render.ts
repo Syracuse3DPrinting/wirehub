@@ -202,6 +202,37 @@ function faceFor(drawing: ReturnType<typeof deriveDrawing>, instance: string): F
   return undefined;
 }
 
+/**
+ * What a run's end is called on its strip figure, by what it lands on: `board end` on a board;
+ * `plug end` on a connector or part, or `j3 end` when the run's other end is on a part too and
+ * "plug end" would name both; `splice onto w1` when it is jointed onto another run and lands on
+ * nothing.
+ */
+export function runEndName(se: Pick<SegmentEnd, 'segment' | 'end'>, end: BenchEnd, other: BenchEnd | undefined, design: CableDesign): string {
+  const landingsAt = (side: BenchEnd | undefined, segEnd: 'a' | 'b'): Landing[] =>
+    (side?.terminations ?? []).flatMap((t) => t.landings.filter((l) => l.segment === se.segment && l.segEnd === segEnd));
+  const here = [...landingsAt(end, se.end), ...landingsAt(other, se.end)];
+  if (here.some((l) => l.target.kind === 'pcba')) return 'board end';
+  const parts = [...new Set(here.map((l) => l.target.instance))];
+  if (parts.length > 0) {
+    const far = se.end === 'a' ? 'b' : 'a';
+    const twice = [...landingsAt(end, far), ...landingsAt(other, far)].some((l) => l.target.kind !== 'pcba');
+    return twice ? `${parts.join(' + ')} end` : 'plug end';
+  }
+  const segments = new Set(design.instances.segments.map((s) => s.id));
+  const runs: string[] = [];
+  for (const joint of design.joints) {
+    for (const [near, far] of [
+      [joint.a, joint.b],
+      [joint.b, joint.a],
+    ] as const) {
+      if (near.instance !== se.segment || near.end !== se.end || far.instance === se.segment || !segments.has(far.instance)) continue;
+      if (!runs.includes(far.instance)) runs.push(far.instance);
+    }
+  }
+  return runs.length === 0 ? 'plug end' : `splice onto ${runs.join(' + ')}`;
+}
+
 function omittedParts(term: Termination, db: Db, source: DepictionSource | undefined): string[] {
   if (source === undefined || term.kind !== 'pcba') return [];
   const own = db.pcbas.find((p) => p.id === term.def);
@@ -241,8 +272,7 @@ function endPage(
     return wire !== undefined && !stockJacketed(wire);
   };
   const stripOf = (se: SegmentEnd): string => {
-    const onBoard = end.terminations.some((t) => t.kind === 'pcba' && t.landings.some((l) => l.segment === se.segment && l.segEnd === se.end));
-    const name = se.segment === trunkId ? 'trunk' : `${(se.role ?? se.segment).replace(/\s*\(.*$/, '')}, ${onBoard ? 'board end' : 'plug end'}`;
+    const name = se.segment === trunkId ? 'trunk' : `${(se.role ?? se.segment).replace(/\s*\(.*$/, '')}, ${runEndName(se, end, other, design)}`;
     return `<div class="cs-figwrap"><div class="cs-figwrap__cap">Strip — ${escapeHtml(name)} <span class="cs-meta">${escapeHtml(se.stock)}</span></div>${stripFigure(se, cableSide, jacketless(se) ? 'wires' : 'jacket')}</div>`;
   };
   const trunkStrips = end.segmentEnds.filter((se) => se.segment === trunkId).map(stripOf).join('');

@@ -11,9 +11,15 @@ import { describe, expect, it } from 'vitest';
 
 import { deriveBench, deriveBomSheet, renderBuildSheet, trunkSides } from '../src/index.ts';
 import { crimpHarness } from './fixtures/crimp-harness.ts';
+import { scartAudioLead } from './fixtures/scart-audio-lead.ts';
 
 const { db, design } = crimpHarness();
 const sheet = renderBuildSheet(design, db, { depictions: false });
+
+/** the strip figures' captions, in page order: `Strip — sensor pair, j1 end` */
+function stripCaptions(html: string): string[] {
+  return [...html.matchAll(/<div class="cs-figwrap__cap">Strip — ([^<]*?) <span/g)].map((m) => m[1]!);
+}
 
 /** one stage's page */
 function page(html: string, stage: string): string {
@@ -72,6 +78,27 @@ describe('an all-crimp build', () => {
     expect(crimped).toContain('Cut to length; strip the outer jacket at both ends to the strip lengths shown.');
     expect(crimped).toContain('Strip each conductor to the length its contact takes; do not nick strands.');
     expect(crimped).not.toContain('pre-tin');
+  });
+});
+
+describe('the ends of a run', () => {
+  it('names each end by what it lands on', () => {
+    const captions = stripCaptions(sheet);
+    expect(captions).toEqual(['trunk', 'sensor pair, j1 end', 'fan lead, splice onto w1', 'trunk', 'sensor pair, j3 end', 'fan lead, plug end']);
+    // no lead has two ends of the same name
+    expect(new Set(captions.filter((c) => c !== 'trunk')).size).toBe(4);
+  });
+
+  it('names both ends of a plug-to-plug lead apart', () => {
+    const audio = scartAudioLead();
+    const captions = stripCaptions(renderBuildSheet(audio.design, audio.db, { depictions: false }));
+    expect(captions.filter((c) => c.startsWith('w2'))).toEqual(['w2, p1 end', 'w2, p3 end']);
+  });
+
+  it('names the mold end of a breakout leg for the run it is spliced onto', () => {
+    const captions = stripCaptions(renderBuildSheet(loadDesign('dc-y-splitter'), loadDb(), { depictions: false }));
+    expect(captions).toContain('channel 1 leg, splice onto w1');
+    expect(captions).toContain('channel 1 leg, plug end');
   });
 });
 
