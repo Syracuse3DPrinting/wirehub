@@ -434,7 +434,10 @@ of the cable; what changes is where the cable is drawn to end. The drawing sheet
 length and its two end views follow the main line, with each breakout drawn on the cable where it
 falls and its branches to one side (`specs/assembly-art.md`). The formboard lays the line out
 straight and turns only the branches (`specs/formboard.md`). The schematic counts the line as one
-cable when it picks its trunk and draws the continuing leg level with the trunk band. More than
+cable when it picks its trunk and draws the continuing leg level with the trunk band. The build
+sheet takes its source and destination ends from the line's first and last free end, and builds
+each branch as a group of its own between them (`specs/drawing-language.md` section 8); the wire
+labels read the line as one run. More than
 one continuing leg on a breakout is `breakout-continues-twice` (error). A continuing leg that
 receives none of the trunk's `through` conductors is `breakout-continues-no-through` (warning).
 The field is never inferred: with no leg marked, every leg is a branch and every document is
