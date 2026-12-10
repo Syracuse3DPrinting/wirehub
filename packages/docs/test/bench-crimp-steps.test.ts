@@ -1,0 +1,162 @@
+/**
+ * The bench build sheet for a hand-built crimped harness (`fixtures/crimp-harness.ts`): loose
+ * wires with no jacket, every landing a crimp contact, a lead spliced onto the bundle and a third
+ * and fourth housing at the far ends of their own runs. The generic steps and the end pages say
+ * what that build is; a soldered, jacketed, shelled cable keeps the words it had.
+ */
+
+import { loadDb, loadDesign } from '@wirehub/catalog';
+import type { CableDesign } from '@wirehub/model';
+import { describe, expect, it } from 'vitest';
+
+import { deriveBench, deriveBomSheet, renderBuildSheet, trunkSides } from '../src/index.ts';
+import { crimpHarness } from './fixtures/crimp-harness.ts';
+import { scartAudioLead } from './fixtures/scart-audio-lead.ts';
+
+const { db, design } = crimpHarness();
+const sheet = renderBuildSheet(design, db, { depictions: false });
+
+/** the strip figures' captions, in page order: `Strip — sensor pair, j1 end` */
+function stripCaptions(html: string): string[] {
+  return [...html.matchAll(/<div class="cs-figwrap__cap">Strip — ([^<]*?) <span/g)].map((m) => m[1]!);
+}
+
+/** one stage's page */
+function page(html: string, stage: string): string {
+  const start = html.indexOf(`data-stage="${stage}"`);
+  const end = html.indexOf('<section', start);
+  return html.slice(start, end === -1 ? undefined : end);
+}
+
+describe('stock with no jacket', () => {
+  it('strips each conductor, not an outer jacket', () => {
+    expect(sheet).toContain('Cut to length; strip each conductor at both ends to the strip lengths shown');
+    expect(sheet).not.toContain('outer jacket');
+  });
+
+  it('labels the strip figure for wires, not a jacket', () => {
+    expect(sheet).toContain('>wires</text>');
+    expect(sheet).not.toContain('>jacket</text>');
+  });
+
+  it('keeps the jacket wording for a jacketed stock', () => {
+    const jacketed = renderBuildSheet(loadDesign('de9-crossover'), loadDb(), { depictions: false });
+    expect(jacketed).toContain('Cut to length; strip the outer jacket at both ends to the strip lengths shown.');
+    expect(jacketed).toContain('>jacket</text>');
+    expect(jacketed).not.toContain('strip each conductor');
+  });
+});
+
+describe('an all-crimp build', () => {
+  it('prints no solder step', () => {
+    expect(sheet).not.toContain('pre-tin');
+    expect(sheet).not.toContain('Solder each landing');
+    expect(sheet).not.toContain('<h3 class="cs-block__h">Solder</h3>');
+    expect(sheet).not.toMatch(/before soldering/i);
+    // the strands are still not to be nicked
+    expect(sheet).toContain('do not nick strands');
+  });
+
+  it('keeps every solder step on a soldered build', () => {
+    const soldered = renderBuildSheet(loadDesign('de9-crossover'), loadDb(), { depictions: false });
+    expect(soldered).toContain('Strip and pre-tin every conductor that is soldered; do not nick strands.');
+    expect(soldered).toContain('<h3 class="cs-block__h">Solder</h3>');
+    expect(soldered).toContain('Solder each landing with a fillet that wets both surfaces');
+    expect(soldered).toContain('Slide on heat-shrink and any boot before soldering');
+  });
+
+  it('keeps the solder steps where one end is soldered, and drops the sleeve step at the crimp end only', () => {
+    // a series resistor soldered in at the source end, a crimp housing at the destination
+    const mixed = renderBuildSheet(loadDesign('dc-led-lead'), loadDb(), { depictions: false });
+    expect(mixed).toContain('<h3 class="cs-block__h">Solder</h3>');
+    const assembly = page(mixed, 'Assembly');
+    expect(assembly.match(/Slide on heat-shrink/g)).toHaveLength(1);
+  });
+
+  it('strips a jacketed stock for its contacts when nothing on it is soldered', () => {
+    const crimped = renderBuildSheet(loadDesign('dc-pigtail-lead'), loadDb(), { depictions: false });
+    expect(crimped).toContain('Cut to length; strip the outer jacket at both ends to the strip lengths shown.');
+    expect(crimped).toContain('Strip each conductor to the length its contact takes; do not nick strands.');
+    expect(crimped).not.toContain('pre-tin');
+  });
+});
+
+describe('the ends of a run', () => {
+  it('names each end by what it lands on', () => {
+    const captions = stripCaptions(sheet);
+    expect(captions).toEqual(['trunk', 'sensor pair, j1 end', 'fan lead, splice onto w1', 'trunk', 'sensor pair, j3 end', 'fan lead, plug end']);
+    // no lead has two ends of the same name
+    expect(new Set(captions.filter((c) => c !== 'trunk')).size).toBe(4);
+  });
+
+  it('names both ends of a plug-to-plug lead apart', () => {
+    const audio = scartAudioLead();
+    const captions = stripCaptions(renderBuildSheet(audio.design, audio.db, { depictions: false }));
+    expect(captions.filter((c) => c.startsWith('w2'))).toEqual(['w2, p1 end', 'w2, p3 end']);
+  });
+
+  it('names the mold end of a breakout leg for the run it is spliced onto', () => {
+    const captions = stripCaptions(renderBuildSheet(loadDesign('dc-y-splitter'), loadDb(), { depictions: false }));
+    expect(captions).toContain('channel 1 leg, splice onto w1');
+    expect(captions).toContain('channel 1 leg, plug end');
+  });
+});
+
+describe('a housing at the far end of its own run', () => {
+  it('is grouped at the end it sits at, not where its run starts', () => {
+    const bench = deriveBench(design, db);
+    const at = (side: 'a' | 'b'): string[] => bench.ends.find((e) => e.side === side)!.terminations.map((t) => t.instance);
+    expect(at('a')).toEqual(['j1']);
+    expect(at('b')).toEqual(['j2', 'j3', 'j4']);
+    const sides = trunkSides(design, db);
+    expect(sides.get('j3')).toBe('b');
+    expect(sides.get('j4')).toBe('b');
+  });
+
+  it('prepares each run end on the page of the end it is at', () => {
+    const bench = deriveBench(design, db);
+    const ends = (side: 'a' | 'b'): string[] => bench.ends.find((e) => e.side === side)!.segmentEnds.map((s) => `${s.segment}@${s.end}`);
+    // the lead's splice is made at the source end, where the bundle it joins is
+    expect(ends('a')).toEqual(['w1@a', 'w2@a', 'w3@a']);
+    expect(ends('b')).toEqual(['w1@b', 'w2@b', 'w3@b']);
+    expect(page(sheet, 'Source end')).not.toContain('j3');
+    expect(page(sheet, 'Destination end')).toContain('j3 pin 1');
+  });
+
+  it('agrees with the parts list and the test page', () => {
+    const where = deriveBomSheet(design, db).lines.find((l) => l.label.includes('1 x 2'))?.location;
+    expect(where).toContain('Destination end');
+  });
+
+  it('follows a part hung off it', () => {
+    const shelled = { ...design, instances: { ...design.instances, mechanical: [{ id: 'm1', def: 'de9-backshell', qty: 1, attachedTo: 'j3' }] } } as CableDesign;
+    expect(trunkSides(shelled, db).get('m1')).toBe('b');
+  });
+
+  it('keeps a part whose runs do not place it on one side where its run starts', () => {
+    // j3 fed from both a `b` end and an `a` end: its own wire ends disagree
+    const joints = [...design.joints, { a: { instance: 'w3', terminal: 'red', end: 'a' }, b: { instance: 'j3', terminal: '1' } }];
+    const both = { ...design, joints } as CableDesign;
+    expect(trunkSides(both, db).get('j3')).toBe('a');
+  });
+});
+
+describe('closing a shell', () => {
+  const withShell = (base: CableDesign): CableDesign => ({ ...base, instances: { ...base.instances, mechanical: [{ id: 'm1', def: 'de9-backshell', qty: 1, attachedTo: 'j1' }] } }) as CableDesign;
+
+  it('prints no shell step for a housing with no shell', () => {
+    expect(sheet).not.toContain('Close the shell');
+    expect(sheet).not.toContain('strain relief, then');
+  });
+
+  it('clamps no jacket where the wires have none', () => {
+    const html = renderBuildSheet(withShell(design), db, { depictions: false });
+    expect(html).toContain('Close the shell and fit the hardware listed.');
+    expect(html).not.toContain('clamp the jacket');
+  });
+
+  it('clamps the jacket of a jacketed cable, as before', () => {
+    const jacketed = renderBuildSheet(loadDesign('de9-crossover'), loadDb(), { depictions: false });
+    expect(jacketed).toContain('Close the shell: clamp the jacket in the strain relief, then fit the hardware listed.');
+  });
+});

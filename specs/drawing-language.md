@@ -354,6 +354,29 @@ practice, each step citing its source). The first provider with an answer wins; 
 sees the stock, the end's terminations and the shells, so instructions can differ per
 family or termination.
 
+The generic steps are chosen by facts of the design, so a sheet says only what that build needs
+(`bench/standard-work.ts`, `bench/model.ts`):
+
+- **A stock with no jacket** (loose wires in a bundle, a bare twisted pair: no insulation over the
+  whole structure) is cut and each conductor stripped. Nothing is said of an outer jacket, and
+  its strip figures are labelled `wires`.
+- **Solder steps** (pre-tinning, the Solder block on the kit page, sleeving each landing) print
+  where something is soldered: a board pad, a part's leg, a bridge, or a connector pin whose
+  `construction` is not `crimp`, `idc` or `screw-terminal`. A connector with no construction on
+  record counts as soldered, and so does a sheet with no landing of its own. An all-crimp build
+  prints none of them; a build soldered at one end keeps them, without the sleeve step at its
+  crimp end.
+- **The shell step** asks for the jacket to be clamped in the strain relief only where a stock at
+  that end has a jacket.
+
+The end pages group each part at the end of the assembly it sits at (`trunkSides`). A part on the
+trunk's end belongs to that end. A part at the far end of a run of its own (a third housing on a
+lead out of the first) belongs to the end of the run it is on, `a` the source and `b` the
+destination, as the test page and the parts list place it; one its runs do not place on a single
+side stays where its run starts. Each run end's strip figure is named by what it lands on:
+`board end`, `plug end` (or the part itself, `j3 end`, when both ends of the run are on parts), or
+`splice onto w1` for an end jointed onto another run.
+
 A module reaches the hook through its `bench` contribution (`docs/modules.md`): either a
 `provider` with the signature above or declarative `rules` (`BenchStepRule`, in
 `@wirehub/model` `bench-types.ts`) that match on connector, family, wire or stock family and
