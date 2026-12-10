@@ -9,7 +9,7 @@ import { loadDb, loadDesign } from '@wirehub/catalog';
 import type { CableDesign } from '@wirehub/model';
 import { describe, expect, it } from 'vitest';
 
-import { deriveBench, deriveBomSheet, renderBuildSheet, trunkSides } from '../src/index.ts';
+import { deriveBench, deriveBomSheet, deriveLabels, renderBuildSheet, trunkSides } from '../src/index.ts';
 import { crimpHarness } from './fixtures/crimp-harness.ts';
 import { scartAudioLead } from './fixtures/scart-audio-lead.ts';
 
@@ -174,6 +174,48 @@ describe('a housing on a lead spliced onto the cable', () => {
     const sides = trunkSides(y, loadDb());
     expect(sides.get('j2')).toBe('b');
     expect(sides.get('j3')).toBe('b');
+  });
+});
+
+describe('the labels of a lead with a spliced end', () => {
+  const lines = (id: string): string[] => deriveLabels(design, db).find((l) => l.id === id)!.lines;
+
+  it('names each end for what it is, the splice or the part', () => {
+    expect(lines('w3/a')).toEqual(['W3-A', 'Splice end, onto W1', 'Far end: J4']);
+    expect(lines('w3/b')).toEqual(['W3-B', 'J4 end', 'Far end: splice onto W1']);
+  });
+
+  it('names the run it is spliced onto as that run is labelled', () => {
+    // the bundle is the trunk, so `W1`, whatever its id; here it is listed last
+    const segments = [...design.instances.segments].reverse();
+    const reordered = { ...design, instances: { ...design.instances, segments } } as CableDesign;
+    const labels = deriveLabels(reordered, db);
+    expect(labels.find((l) => l.id === 'w1/a')!.lines[0]).toBe('W1-A');
+    expect(labels.find((l) => l.id === 'w3/a')!.lines).toEqual(['W2-A', 'Splice end, onto W1', 'Far end: J4']);
+  });
+
+  it('keeps to three lines of forty characters', () => {
+    for (const label of deriveLabels(design, db)) {
+      expect(label.lines.length).toBeLessThanOrEqual(3);
+      for (const line of label.lines) expect(line.length).toBeLessThanOrEqual(40);
+    }
+  });
+
+  it('leaves every other run reading source and destination', () => {
+    expect(lines('w1/a')).toEqual(['W1-A', 'Source end: J1, W3', 'Destination end: J2']);
+    expect(lines('w2/b')).toEqual(['W2-B', 'Destination end: J3', 'Source end: J1']);
+  });
+
+  it('leaves a breakout leg reading as it did', () => {
+    const y = deriveLabels(loadDesign('dc-y-splitter'), loadDb());
+    expect(y.find((l) => l.id === 'w2/a')!.lines).toEqual(['W2-A', 'Source end: W1', 'Destination end: J2']);
+  });
+
+  it('gives way to an end\'s own text', () => {
+    const segments = design.instances.segments.map((s) => (s.id === 'w3' ? { ...s, endLabels: { a: ['FAN TAP'] } } : s));
+    const own = deriveLabels({ ...design, instances: { ...design.instances, segments } } as CableDesign, db);
+    expect(own.find((l) => l.id === 'w3/a')!.lines).toEqual(['FAN TAP']);
+    expect(own.find((l) => l.id === 'w3/b')!.lines).toEqual(['W3-B', 'J4 end', 'Far end: splice onto W1']);
   });
 });
 

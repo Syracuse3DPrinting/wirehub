@@ -376,6 +376,13 @@ and the lead is built there. Each run end's strip figure is named by what it lan
 end`, `plug end` (or the part itself, `j3 end`, when both ends of the run are on parts), or
 `splice onto w1` for an end jointed onto another run.
 
+A run with a spliced end (every joint at it lands on another run's end, outside a breakout) is
+labelled for what each of its ends is, since "source end" and "destination end" do not tell the
+two labels of such a lead apart (`deriveLabels`): `W4-A`, `Splice end, onto W1`, `Far end: J4` at
+the splice and `W4-B`, `J4 end`, `Far end: splice onto W1` at the plug. The run it is spliced onto
+is named by its own designation, the one printed on its labels. Every other run keeps `Source
+end:` and `Destination end:`.
+
 A module reaches the hook through its `bench` contribution (`docs/modules.md`): either a
 `provider` with the signature above or declarative `rules` (`BenchStepRule`, in
 `@wirehub/model` `bench-types.ts`) that match on connector, family, wire or stock family and
