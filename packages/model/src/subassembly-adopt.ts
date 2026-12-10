@@ -11,6 +11,7 @@
  * Pure: designs and the library (`Db.assemblies`, with the versions' content) in, designs out.
  */
 
+import { ownStatus } from './items.ts';
 import type { CableDesign, DesignStatus, Db, Joint, TerminalRef } from './model.ts';
 import { placedDesign, releasedRevisions, subassembliesOf, subassemblyPorts, type SubassemblyPort } from './subassemblies.ts';
 
@@ -81,7 +82,7 @@ export function subassemblyAdoptImpact(db: Db, design: CableDesign, def: string,
   return {
     design: design.id,
     label: design.label,
-    ...(design.status === undefined ? {} : { status: design.status }),
+    ...(ownStatus(design) === undefined ? {} : { status: ownStatus(design)! }),
     placed: def,
     placedLabel: working?.label ?? def,
     from,

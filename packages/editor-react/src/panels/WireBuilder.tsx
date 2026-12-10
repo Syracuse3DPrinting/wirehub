@@ -1,3 +1,4 @@
+import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
 import { suggestDesignId } from '../persistence.ts';
 /**
  * The wire builder — Library › Wire stocks, a stock put together from parts
@@ -20,6 +21,7 @@ import { suggestDesignId } from '../persistence.ts';
 import type { CompiledWire, RecipeCore, StripPractice, WireLayOrder, WireLibrary, WirePart, WirePartKind, WireRecipe } from '@wirehub/model';
 import { crossSectionLayout, renderCrossSection, type CrossSection } from '@wirehub/render-svg';
 import { IconArrowsExchange, IconCopy, IconFileText, IconPlus, IconTrash } from '@tabler/icons-react';
+import { PartNumberField } from './PartNumberField.tsx';
 import { useMemo, useRef, useState, type JSX, type PointerEvent as ReactPointerEvent } from 'react';
 
 import { classes } from '../context.ts';
@@ -41,6 +43,7 @@ import {
   stepInRing,
   swapInLay,
   withArrangement,
+  type MarkingFontChoice,
   type VendorDocument,
   type VendorDocumentsAdapter,
 } from '../wire-builder.ts';
@@ -68,14 +71,12 @@ function Pick(props: {
   return (
     <label className={classes('cs-wb-field', props.wide === true && 'is-wide')} title={props.title}>
       <span>{props.label}</span>
-      <select value={props.value} aria-label={props.label} onChange={(event) => props.onChange(event.target.value)}>
-        {props.none === undefined ? null : <option value="">{props.none}</option>}
-        {props.options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
+      <Select
+        aria-label={props.label}
+        value={toNone(props.value)}
+        onValueChange={(value) => props.onChange(fromNone(value))}
+        options={[...(props.none === undefined ? [] : [{ value: NONE, label: props.none }]), ...props.options.map((option) => ({ value: toNone(option.value), label: option.label }))]}
+      />
     </label>
   );
 }
@@ -141,7 +142,7 @@ const ARRANGEMENTS: { value: WireLayOrder['arrangement']; label: string }[] = [
   { value: '7-around-1', label: '7 around 1' },
   { value: '6-around-2', label: '6 around a pair' },
   { value: 'pair', label: 'pair (round)' },
-  { value: 'figure-8', label: 'figure-8 (two legs moulded together)' },
+  { value: 'figure-8', label: 'figure-8 (two legs molded together)' },
 ];
 
 /* ------------------------------------------------------------------ *
@@ -207,22 +208,17 @@ function VendorDocs(props: {
       </ul>
       {choices === undefined ? null : (
         <div className="cs-wb-docpick">
-          <select
+          <Select
             aria-label="document to link"
             value=""
-            onChange={(event) => {
-              const doc = choices.find((c) => c.id === event.target.value);
+            placeholder={choices.length === 0 ? 'no other files held' : 'pick a file…'}
+            onValueChange={(value) => {
+              const doc = choices.find((c) => c.id === value);
               if (doc !== undefined) props.onChange(addVendorDoc(recipe, doc));
               setChoices(undefined);
             }}
-          >
-            <option value="">{choices.length === 0 ? 'no other files held' : 'pick a file…'}</option>
-            {choices.map((doc) => (
-              <option key={doc.id} value={doc.id}>
-                {doc.originalName}
-              </option>
-            ))}
-          </select>
+            options={choices.map((doc) => ({ value: doc.id, label: doc.originalName }))}
+          />
           <button type="button" className="cs-small" onClick={() => setChoices(undefined)}>
             Cancel
           </button>
@@ -647,6 +643,8 @@ export interface WireBuilderProps {
   documents?: VendorDocumentsAdapter;
   /** the bench's strip steps: the live 3D preview's presets */
   practice?: readonly StripPractice[];
+  /** the hub's fonts: the jacket marking may be printed in one (absent: no picker) */
+  fonts?: readonly MarkingFontChoice[];
 }
 
 const PREVIEW_KEY = 'cs-wb-preview';
@@ -699,7 +697,55 @@ export function WireBuilder(props: WireBuilderProps): JSX.Element {
             <div className="cs-wb-grid">
               <Text label="Name" value={recipe.label} onChange={(value) => onChange({ ...recipe, label: value, ...(props.create ? { id: suggestDesignId(value, library.recipes.filter((r) => r.id !== recipe.id).map((r) => r.id)) } : {}) })} wide placeholder="Mini Coax 6+2C 75 Ω (Vendor)" />
 
-              <Text label="Part number" value={recipe.partNumber ?? ''} mono onChange={(value) => set('partNumber', value === '' ? undefined : value)} />
+              <PartNumberField value={recipe.partNumber ?? ''} onChange={(value) => set('partNumber', value === '' ? undefined : value)} kind="wire" target={() => ({ kind: 'wire', def: compiled.wire })} />
+              <Text
+                label="Jacket marking"
+                value={recipe.jacketMarking?.text ?? ''}
+                title="The words printed or pressed on the jacket, as the drawing sheet shows them; blank = none"
+                onChange={(value) => set('jacketMarking', value === '' ? undefined : { ...recipe.jacketMarking, text: value })}
+              />
+              <Text
+                label="Marking spacing mm"
+                value={recipe.jacketMarking?.spacingMm === undefined ? '' : String(recipe.jacketMarking.spacingMm)}
+                mono
+                title="How far apart the marking repeats along the cable"
+                onChange={(value) => {
+                  if (recipe.jacketMarking === undefined) return;
+                  const { spacingMm: _old, ...rest } = recipe.jacketMarking;
+                  const mm = Number(value);
+                  set('jacketMarking', value.trim() === '' || !Number.isFinite(mm) || mm <= 0 ? rest : { ...rest, spacingMm: mm });
+                }}
+              />
+              <Pick
+                label="Marking method"
+                value={recipe.jacketMarking?.method ?? 'printed'}
+                options={[
+                  { value: 'printed', label: 'printed' },
+                  { value: 'pressed', label: 'pressed' },
+                ]}
+                onChange={(value) => {
+                  if (recipe.jacketMarking === undefined) return;
+                  set('jacketMarking', { ...recipe.jacketMarking, method: value === 'pressed' ? 'pressed' : 'printed' });
+                }}
+              />
+              {props.fonts === undefined ? null : (
+                <Pick
+                  label="Marking font"
+                  value={recipe.jacketMarking?.font ?? ''}
+                  none="Sheet font"
+                  title="The typeface the drawing prints the marking in (the hub's fonts, Settings › Branding)"
+                  options={[
+                    ...props.fonts.map((font) => ({ value: font.id, label: font.label })),
+                    // a font the hub no longer holds stays visible until it is changed; the sheet prints the marking in its own face
+                    ...(recipe.jacketMarking?.font === undefined || props.fonts.some((font) => font.id === recipe.jacketMarking?.font) ? [] : [{ value: recipe.jacketMarking.font, label: 'Font no longer held' }]),
+                  ]}
+                  onChange={(value) => {
+                    if (recipe.jacketMarking === undefined) return;
+                    const { font: _old, ...rest } = recipe.jacketMarking;
+                    set('jacketMarking', value === '' ? rest : { ...rest, font: value });
+                  }}
+                />
+              )}
               <VocabPick
                 label="Colour code"
                 list="colour-codes"
@@ -762,33 +808,28 @@ export function WireBuilder(props: WireBuilderProps): JSX.Element {
                       />
                     </td>
                     <td>
-                      <select aria-label={`${core.id} signal`} value={core.signal ?? ''} onChange={(event) => updateCore(core.id, { signal: event.target.value })}>
-                        <option value="">{`${core.colour} (colour code)`}</option>
-                        {signals.map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
+                      <Select
+                        aria-label={`${core.id} signal`}
+                        value={toNone(core.signal ?? '')}
+                        onValueChange={(value) => updateCore(core.id, { signal: fromNone(value) })}
+                        options={[{ value: NONE, label: `${core.colour} (colour code)` }, ...signals.map((s) => ({ value: s, label: s }))]}
+                      />
                     </td>
                     <td>
-                      <select aria-label={`${core.id} assembly`} value={core.part} onChange={(event) => updateCore(core.id, { part: event.target.value })}>
-                        {cores.map((part) => (
-                          <option key={part.id} value={part.id}>
-                            {part.label}
-                          </option>
-                        ))}
-                      </select>
+                      <Select
+                        aria-label={`${core.id} assembly`}
+                        value={core.part}
+                        onValueChange={(value) => updateCore(core.id, { part: value })}
+                        options={cores.map((part) => ({ value: part.id, label: part.label }))}
+                      />
                     </td>
                     <td>
-                      <select aria-label={`${core.id} conductor`} value={core.conductor ?? ''} onChange={(event) => updateCore(core.id, { conductor: event.target.value })}>
-                        <option value="">as the assembly</option>
-                        {partsOfKind(library.parts, 'conductor').map((part) => (
-                          <option key={part.id} value={part.id}>
-                            {part.label}
-                          </option>
-                        ))}
-                      </select>
+                      <Select
+                        aria-label={`${core.id} conductor`}
+                        value={toNone(core.conductor ?? '')}
+                        onValueChange={(value) => updateCore(core.id, { conductor: fromNone(value) })}
+                        options={[{ value: NONE, label: 'as the assembly' }, ...partsOfKind(library.parts, 'conductor').map((part) => ({ value: part.id, label: part.label }))]}
+                      />
                     </td>
                     <td className="cs-wb-actions">
                       <button type="button" className="cs-icon-btn cs-small" title="Build every core from this assembly" aria-label={`apply ${core.id}'s assembly to all cores`} onClick={() => onChange(applyPartToAll(recipe, core.part))}>
@@ -855,7 +896,7 @@ export function WireBuilder(props: WireBuilderProps): JSX.Element {
                   label="Web material"
                   value={recipe.web.material}
                   onChange={(material) => set('web', { ...recipe.web!, material })}
-                  title="Each leg carries its own jacket (its sheath part); the web is the moulding that joins them"
+                  title="Each leg carries its own jacket (its sheath part); the web is the molding that joins them"
                 />
                 <VocabPick label="Web colour" list="colours" value={recipe.web.color ?? 'black'} onChange={(color) => set('web', { ...recipe.web!, color })} />
                 <Text
@@ -863,7 +904,7 @@ export function WireBuilder(props: WireBuilderProps): JSX.Element {
                   value={recipe.web.gapMm === undefined ? '' : String(recipe.web.gapMm)}
                   mono
                   placeholder="0"
-                  title="Clear gap between the two legs' jackets; 0 = moulded touching"
+                  title="Clear gap between the two legs' jackets; 0 = molded touching"
                   onChange={(value) => {
                     const next = { ...recipe.web!, gapMm: num(value) };
                     if (next.gapMm === undefined) delete next.gapMm;

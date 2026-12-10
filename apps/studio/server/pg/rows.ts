@@ -33,6 +33,7 @@ export interface InsertCounts {
   docs: number;
   derived: number;
   revisions: number;
+  itemRevisions: number;
   blobs: number;
   refEdges: number;
   refDangling: number;
@@ -123,6 +124,12 @@ export async function insertRows(tx: Tx, orgId: string, rows: CatalogRows, actor
       SELECT ${orgId}::uuid, d, r, b::json, ${actorId}::uuid, ${actorId}::uuid
         FROM unnest(${batch.map((r) => idOf('design', r.design))}::uuid[], ${batch.map((r) => r.rev)}::int[], ${batch.map((r) => r.body)}::text[]) AS t(d, r, b)`.execute(tx);
   }
+  for (const batch of chunks(rows.itemRevisions)) {
+    await sql`
+      INSERT INTO studio.item_revision (org_id, item_id, rev, body, created_by)
+      SELECT ${orgId}::uuid, i, r, b::json, ${actorId}::uuid
+        FROM unnest(${batch.map((r) => idOf(r.kind, r.item))}::uuid[], ${batch.map((r) => r.rev)}::int[], ${batch.map((r) => r.body)}::text[]) AS t(i, r, b)`.execute(tx);
+  }
   for (const batch of chunks(rows.working)) {
     await sql`
       INSERT INTO studio.design_working (org_id, design_id, body)
@@ -202,6 +209,7 @@ export async function insertRows(tx: Tx, orgId: string, rows: CatalogRows, actor
     docs: rows.docs.length,
     derived: rows.derived.length,
     revisions: rows.revisions.length,
+    itemRevisions: rows.itemRevisions.length,
     blobs: rows.blobs.length,
     refEdges: edges.length,
     refDangling: dangling.length,
@@ -234,6 +242,10 @@ export async function readRows(tx: Tx): Promise<CatalogRows> {
   rows.revisions = (
     await sql<{ design: string; rev: number; body: string }>`
       SELECT e.slug AS design, v.rev, v.body::text AS body FROM studio.design_revision v JOIN studio.entity e ON e.id = v.design_id`.execute(tx)
+  ).rows;
+  rows.itemRevisions = (
+    await sql<{ kind: EntityKind; item: string; rev: number; body: string }>`
+      SELECT e.kind, e.slug AS item, v.rev, v.body::text AS body FROM studio.item_revision v JOIN studio.entity e ON e.id = v.item_id`.execute(tx)
   ).rows;
   rows.working = (
     await sql<{ design: string; body: string }>`

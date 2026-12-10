@@ -1,28 +1,32 @@
 # Revisions of library records, and compare
 
-A design saves **versions** (`specs/design-versions.md`). A library record — a connector, a board, a
-shell, a component, a wire stock, a kit, a body or a pinout — saves **revisions**: numbered
+A design saves **versions** (`specs/design-versions.md`): numbered snapshots that are labelled by the
+hub's revision-label scheme and released as a step of their own (below, "Design versions: release
+and labels"). A library record — a connector, a board, a
+shell, a component, a wire stock, a kit, a body, a pinout or a custom item — saves **revisions**: numbered
 snapshots with a note, so a shop can say which revision of a part a cable was built with, give a
 changed part the next variant number, and compare two revisions (or two parts) field by field, in
 2D and in 3D.
 
-The engine is in the base (`@wirehub/model` `record-revisions.ts`); revisions from somewhere else (a
-file share where a board's revisions live, a PLM) come in through a module (`revisionSources`) or
-the API.
+Both run on one revision engine (`@wirehub/model` `item-revisions.ts`): the same derived labels,
+the same released rule (`isReleased`) and the same explicit **Release** and **Mark target** steps.
+Revisions from somewhere else (a file share where a board's revisions live, a PLM) come in through a
+module (`revisionSources`) or the import route.
 
 ## A revision
 
-`data/revisions/<kind>/<id>.json` holds one record's history:
+`data/revisions/<kind>/<id>/<rev>.json` holds one saved revision of one record (on Postgres a
+`studio.item_revision` row, migration 0040):
 
 ```json
 {
-  "kind": "pcbas", "id": "pair-terminal-board",
-  "revisions": [
-    { "rev": 1, "note": "first release", "savedAt": "2026-10-05T12:00:00.000Z", "savedBy": "Olive Owner",
-      "partNumber": "PCA-00001", "record": { "id": "pair-terminal-board", "…": "…" },
-      "art": { "view": "board-top", "svg": "<svg …>" }, "model": { "asset": "<sha256>" } },
-    { "rev": 2, "label": "Rev B", "note": "termination moved", "partNumber": "PCA-00001-01", "record": { "…": "…" } }
-  ]
+  "format": "wirehub/item-revision@1", "type": "pcba", "id": "pair-terminal-board", "rev": 2,
+  "savedAt": "2026-10-05T12:00:00.000Z", "savedBy": "Olive Owner", "note": "termination moved",
+  "basedOnRev": 1, "sourceLabel": "Rev B", "partNumber": "PCA-00001-01",
+  "record": { "id": "pair-terminal-board", "…": "…" },
+  "art": { "view": "board-top", "svg": "<svg …>" }, "model": { "asset": "<sha256>" },
+  "release": { "at": "…", "by": "Olive Owner", "label": "Rev B" },
+  "history": [{ "action": "save", "at": "…", "by": "Olive Owner", "note": "termination moved" }, { "action": "release", "…": "…" }]
 }
 ```
 
@@ -30,10 +34,38 @@ the API.
 - `partNumber` is the record's number at that revision;
 - `art` keeps the record's drawn 2D view (SVG text, at most 512 KB) and `model` the content
   address of its 3D model, so later changes do not lose what the revision looked like;
-- `label` is how people name it when not by number.
+- `sourceLabel` is an outside system's name for it (a vendor's `Rev6`, a CAD revision): the
+  revision is labelled by it, and what follows counts on from it in its spelling (`Rev7-dev.1`, `Rev7`);
+- `release`, `target`, `approval` and `history` are the design versions' fields.
 
-`saveRecordRevision` adds the next one; `revisionOfRecord` finds the revision a record equals now
-(none: it changed since); `recordRevisionProblems` checks a history sent through the API.
+The integer `rev` is the storage key and the URL; on screen a revision has its **label**, derived
+from the record's revision list under the hub's scheme (below): `Rev 1-dev.1` for a plain save
+before any release, `Rev 1-PT1` for a marked target, `Rev 1` once released. A saved revision is
+never removed. A **released revision never changes**; an unreleased one gains only a release, a
+target mark, an approval step or a standing, each with a history line. The database guard and the
+commit refuse anything else (`itemRevisionChangeProblem`).
+
+`newItemRevision` adds the next one; `revisionOfRecord` finds the revision a record equals now
+(none: it changed since).
+
+### Histories saved before the engine
+
+Before the engine a record's whole history was one document, `data/revisions/<kind>/<id>.json`
+(`{ kind, id, revisions: [...] }`). On upgrade:
+
+- nothing is lost or renumbered: each old revision becomes an item revision with the same `rev`,
+  snapshot, note, time, author, part number, art and model; its `label` becomes `sourceLabel`; it
+  is saved, not released (`itemRevisionsFromLegacy`);
+- until it is converted, a record's old history is read through the same conversion in memory, so
+  the Revisions tab, where used and a design version's captured inputs read the same revisions
+  before and after;
+- the conversion runs once when a Postgres hub starts, and on demand with
+  `POST /api/admin/convert-revisions` (owners; `?dryRun=1` reports only): one change set,
+  idempotent, an item already on the engine is left alone (and compared);
+- the old document stays where it was, read-only (a commit that rewrites it is refused, and one
+  that removes it is refused until every revision it holds is on the engine unchanged); removing the
+  old documents is a later, separate step. Histories of records deleted from the library are not
+  converted; they stay readable.
 
 ## Part numbers and variants
 
@@ -53,6 +85,21 @@ the revision whose snapshot equals a version's frozen copy is the one that versi
 it equals one, else listed as using a state no revision recorded. The record's page shows it per
 revision.
 
+## Release
+
+A record's saved revision is released the way a design version is: **Release…** on the revision
+(approvals off; an optional comment), or **Submit…** and **Approve…** / **Reject…** with release
+approvals on (Settings › Engineering; the same approver roles and four-eyes rule). **Mark target**
+names a saved revision a working target of the next release. A release or a target never goes
+behind a newer release; a released revision cannot be released, marked or changed again. Release
+records `release.label`, so a later scheme change never renames it. Releases send the same webhook
+events as design versions (`version.released` …) with the record's kind as the subject.
+
+A **change order** (`docs/change-orders.md`) releases several revisions — library records and
+designs — together, through these same steps, and records its number on each release
+(`release.changeOrder`). With *Require a change order to release* on (Settings › Engineering), Release
+and Approve here answer 409.
+
 ## Compare
 
 The Library's **Compare** (a record's head, the list's pick-two mode, and **Compare with now** on a
@@ -70,6 +117,32 @@ A revision's model is kept by content address: stored models stay with the hub's
 are detached from the record, so an old revision still shows its model unless someone deletes that
 stored model (the revision then lists it as missing).
 
+## Design versions: release and labels
+
+A design's saved version is released deliberately: **Release…** on its page (approvals off; an
+optional comment; unresolved errors need an acknowledgement) or approving it (approvals on). A
+released version never changes and cannot be unlocked; a change is a new version. **Mark target**
+names a saved version a working target of the next release (what a sample batch was built from).
+
+Labels are derived from the design's version list (`revisionLabels`, `@wirehub/model`) under the
+scheme in Settings › Engineering, **Revision labels**:
+
+| Saved versions in order | `rev` (default) | `semver` |
+| --- | --- | --- |
+| released | `Rev 1` | `1.0.0` |
+| plain save | `Rev 2-dev.1` | `1.1.0-dev.1` |
+| marked target | `Rev 2-PT1` | `1.1.0-PT1` |
+| plain save | `Rev 2-PT1.1` | `1.1.0-PT1.1` |
+| marked target | `Rev 2-PT2` | `1.1.0-PT2` |
+| released (semver: minor) | `Rev 2` | `1.1.0` |
+
+The integer behind each (`rev`) stays the storage key and the URL (`?rev=4`); the label is shown in
+the Versions and changes drawer, on the version page, in the header chip, in the lineup, on the sheets (REV,
+or beside it when the drawing has a revision of its own) and in the API (`label`). A release keeps the label it was released under. Versions saved
+before releases were recorded are `Rev <rev>` and keep counting as they did (released on save with
+approvals off). A drawing's own revision (a vendor sheet's) is its own: saving a version never
+changes it. A library record's revisions (above) are labelled by the same scheme.
+
 ## Revisions from outside: `revisionSources`
 
 A module may answer for revisions the hub does not keep (`docs/modules.md`, module API 1.2):
@@ -85,8 +158,11 @@ revisionSources: [{
 shown beside the hub's revisions, read-only, with its `src` (a source that throws is shown as not
 readable, the page stays up). A runtime code module can contribute one; it applies live.
 
-The other way in is the API: `PUT /api/revisions/:kind/:id` replaces a record's history with one
-built elsewhere (checked first), so a script can import a file share's revision table.
+The other way in is the API: `POST /api/revisions/:kind/:id/import` appends revisions built
+elsewhere (checked first; numbered after the saved ones; each one's `label` kept as its
+`sourceLabel`), so a script can import a file share's revision table. History is **append-only**: a
+correction to a saved revision is a new revision with a note. `PUT /api/revisions/:kind/:id`, which
+replaced a whole history, is retired (410).
 
 ## Adopt a newer revision
 
@@ -96,7 +172,7 @@ treated the same way. A design places one of them by id, so a newer one changes 
 design moves to it (`@wirehub/model` `revision-adopt.ts`). Records of other kinds keep their
 revisions as snapshots of one record, and a working copy always uses the record as it is now.
 
-The newest revision still built (not `legacy` or `retired`; revisions in natural order, `Rev9` <
+The newest revision still built (not Superseded or Obsolete — `legacy` or `retired` in the old status words; revisions in natural order, `Rev9` <
 `Rev10`) is the one designs move to. For each design that places an older one, `adoptImpact` says
 what moving changes:
 
@@ -128,15 +204,20 @@ part that has one; its Adopt is an ordinary edit (Undo takes it back, Save keeps
 
 | Route | |
 | --- | --- |
-| `GET /api/revisions/:kind/:id` | the summaries, the current state, where each is used, the outside sources' revisions, the ETag |
-| `GET /api/revisions/:kind/:id/:rev` | one revision in full |
-| `POST /api/revisions/:kind/:id` | `{ note, label?, art?, model?, renumber?, force? }`: save the record as the next revision (refused, 409, when nothing changed since the last unless `force`) |
-| `PUT /api/revisions/:kind/:id` | `{ kind, id, revisions }`: replace the history (If-Match) |
+| `GET /api/revisions/:kind/:id` | the summaries (each with `label`, `labelKind`, `released`, `state`, `tag`, and on a submitted revision `blocked.approve` / `blocked.reject`: why the asking person may not take that step, so the app disables the button), the current state, `releasedRev`, `scheme`, `approvals`, where each is used, the outside sources' revisions, the ETag |
+| `GET /api/revisions/:kind/:id/:rev` | one revision in full, labelled; its tag as `ETag` |
+| `POST /api/revisions/:kind/:id` | `{ note, label?, art?, model?, renumber?, force? }`: save the record as the next revision (refused, 409, when nothing changed since the last unless `force`); `label` is kept as `sourceLabel` |
+| `POST /api/revisions/:kind/:id/import` | `{ revisions: [{ label?, note, savedAt, savedBy?, partNumber?, record, art?, model? }] }`: append outside revisions |
+| `POST /api/revisions/:kind/:id/:rev/release` | `{ comment?, bump? }` with If-Match: the revision's tag (approvals off) |
+| `POST /api/revisions/:kind/:id/:rev/target` | `{ bump? }`: mark it a working target |
+| `POST /api/revisions/:kind/:id/:rev/submit`, `/approve`, `/reject` | `{ comment }` (approvals on; approve quotes If-Match) |
+| `PUT /api/revisions/:kind/:id` | retired: 410 |
 | `GET /api/revisions/:kind/:id/next-number` | the scheme's next variant of the record's number |
+| `POST /api/admin/convert-revisions[?dryRun=1]` | owners: old histories onto the engine (one change set) |
 | `GET /api/adopt/:kind/:id` | `pcbas` or `mechanicals`: the part's revisions, the one to move to (`?to=` another), and per design on an older one its impact and ETag |
 | `POST /api/adopt/:kind/:id` | `{ to, designs: [{ id, from, etag }] }`: switch those designs' working copies in one change set; a design refused (stale, a pack's) is listed in `refused` and the rest are adopted; one someone holds an edit lock on refuses the whole request (423) |
 
-The history is a catalog document written through the unit of work, on files and on Postgres.
+Each revision is a catalog document written through the unit of work, on files and on Postgres.
 
 ## What a private source supplies
 
@@ -166,3 +247,5 @@ alias. The first existing manifest supplies all views; missing views are not mer
 from another manifest. Previews fetch pictures from that owner. Editing or uploading
 artwork on a connector continues to target that connector, leaving shared body
 artwork unchanged.
+
+Boards regrouped into one item with revisions: `docs/board-items.md`.

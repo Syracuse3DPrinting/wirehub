@@ -1,33 +1,33 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`golden breakouts > dc-y-splitter matches its depicted breakout mould and wiring 1`] = `
+exports[`golden breakouts > dc-y-splitter matches its depicted breakout mold and wiring 1`] = `
 "<g class="breakouts">
 <g class="breakout" data-breakout="bk1">
-<rect class="mould" x="231.92" y="42" width="22" height="44" rx="3"/>
-<text class="mould-label" x="231.92" y="40.8">bk1 · breakout mould</text>
-<text class="mould-sub" x="231.92" y="88.6">MEC-00001</text>
+<rect class="mold" x="231.92" y="42" width="22" height="44" rx="3"/>
+<text class="mold-label" x="231.92" y="40.8">bk1 · breakout mold</text>
+<text class="mold-sub" x="231.92" y="88.6">MEC-00001</text>
 </g>
 </g>
 <g class="breakout-wiring">
 <g class="breakout-row breakout-nc" data-row="w1:drain@b">
 <title>cut back with the foil in the mould</title>
-<text class="mould-nc" x="237.12" y="78.6">NC</text>
+<text class="mold-nc" x="237.12" y="78.6">NC</text>
 </g>
 </g>"
 `;
 
-exports[`golden breakouts > dc-y-splitter matches its plain breakout mould and wiring 1`] = `
+exports[`golden breakouts > dc-y-splitter matches its plain breakout mold and wiring 1`] = `
 "<g class="breakouts">
 <g class="breakout" data-breakout="bk1">
-<rect class="mould" x="231.92" y="42" width="22" height="44" rx="3"/>
-<text class="mould-label" x="231.92" y="40.8">bk1 · breakout mould</text>
-<text class="mould-sub" x="231.92" y="88.6">MEC-00001</text>
+<rect class="mold" x="231.92" y="42" width="22" height="44" rx="3"/>
+<text class="mold-label" x="231.92" y="40.8">bk1 · breakout mold</text>
+<text class="mold-sub" x="231.92" y="88.6">MEC-00001</text>
 </g>
 </g>
 <g class="breakout-wiring">
 <g class="breakout-row breakout-nc" data-row="w1:drain@b">
 <title>cut back with the foil in the mould</title>
-<text class="mould-nc" x="237.12" y="78.6">NC</text>
+<text class="mold-nc" x="237.12" y="78.6">NC</text>
 </g>
 </g>"
 `;

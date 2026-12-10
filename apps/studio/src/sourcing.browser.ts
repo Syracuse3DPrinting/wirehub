@@ -13,6 +13,10 @@ export const offersKey = (item: ItemRef) => ['inventory', 'offers', item.kind, i
 
 const base = '/api/inventory/offers';
 
+/** Every offer on file: the Documents tab's planning prices (`server/sourcing/pricing.ts`). */
+export const allOffersKey = ['inventory', 'offers', 'all'] as const;
+export const fetchAllOffers = (): Promise<Outcome<{ offers: Offer[] }>> => request<{ offers: Offer[] }>(base);
+
 export const fetchOffers = (item: ItemRef): Promise<Outcome<{ offers: Offer[] }>> => request<{ offers: Offer[] }>(`${base}?item=${encodeURIComponent(`${item.kind}:${item.id}`)}`);
 export const addOffer = (input: { item: ItemRef; supplier: string; offeredOn?: string; price?: number; currency?: string; unit: string; pack?: number; supplierRef?: string; note?: string }): Promise<Outcome<{ offer: Offer }>> =>
   request(base, { method: 'POST', body: input });

@@ -12,7 +12,11 @@
  * offered at first-run setup (`/setup`), and only the ones a person picks
  * have their catalog packs installed. It also bundles **board import**
  * (`modules/board-import`): importers for KiCad, Gerber and fab BOM files, with
- * no data of its own, so it is always on. A private module is added the same way:
+ * no data of its own, so it is always on. It also bundles the **costing modules** — supplier
+ * lookups (`suppliers`), FX reference rates (`fx-rates`) and operation-time estimates
+ * (`standard-work`): built in, inert until configured (no network call without credentials or a
+ * person's click), and switchable by an owner in Extensions › Installed (`switchableModules`).
+ * A private module is added the same way:
  *
  *   import { erpLink } from '@acme/wirehub-erp-link';
  *   export const modules = [pcSerial, networking, proAudio, avVideo, automotive, erpLink];
@@ -24,9 +28,12 @@ import { catalogAssets } from '@wirehub/module-catalog-assets';
 import { csvLibrary } from '@wirehub/module-csv-library';
 import { boardImport } from '@wirehub/module-board-import';
 import { example } from '@wirehub/module-example';
+import { fxRates } from '@wirehub/module-fx-rates';
 import { networking } from '@wirehub/module-networking';
 import { pcSerial } from '@wirehub/module-pc-serial';
 import { proAudio } from '@wirehub/module-pro-audio';
+import { standardWork } from '@wirehub/module-standard-work';
+import { suppliers } from '@wirehub/module-suppliers';
 import { wireviz } from '@wirehub/module-wireviz';
 import type { WireHubModule } from '@wirehub/modules';
 
@@ -42,7 +49,14 @@ function exampleFlag(): boolean {
   return node?.WIREHUB_EXAMPLE_MODULE === '1' || vite?.VITE_WIREHUB_EXAMPLE_MODULE === '1';
 }
 
-export const modules: readonly WireHubModule[] = [pcSerial, networking, proAudio, avVideo, automotive, boardImport, wireviz, csvLibrary, catalogAssets, ...(exampleFlag() ? [example] : [])];
+export const modules: readonly WireHubModule[] = [pcSerial, networking, proAudio, avVideo, automotive, boardImport, wireviz, csvLibrary, catalogAssets, suppliers, fxRates, standardWork, ...(exampleFlag() ? [example] : [])];
+
+/**
+ * The built-in modules an owner may switch off (Extensions › Installed; the choice is kept with the
+ * runtime modules' in `data/settings/code-modules.json`, so a hub that ran one of these as an
+ * uploaded module keeps its on/off choice). On by default; the others are always on.
+ */
+export const switchableModules: readonly string[] = ['suppliers', 'fx-rates', 'standard-work'];
 
 /**
  * The modules the owner lets add an item to the left rail (`placement: 'rail'` on a UI route,

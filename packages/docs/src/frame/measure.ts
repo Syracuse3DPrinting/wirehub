@@ -45,21 +45,38 @@ export function plexWidth(text: string, size: number, kind: PlexKind = 'sans', t
   return ((units / 1000) * size + count * tracking * size) * headroom;
 }
 
+/** A width measure: `plexWidth`, or `stackWidth` for text that must fit whichever face of its stack prints it. */
+export type Measure = (text: string, size: number, kind: PlexKind) => number;
+
+/**
+ * Width of `text` in the widest face its stack may set it in: the embedded Plex (or the hub's own
+ * typeface) and the Helvetica/Arial the stack names next (Liberation Sans, metric-compatible). A
+ * viewer that does not load the embedded face (an SVG previewer, some rasterisers) then still keeps it inside.
+ */
+export function stackWidth(text: string, size: number, kind: PlexKind = 'sans'): number {
+  const own = plexWidth(text, size, kind);
+  if (kind === 'mono' || kind === 'monoMedium') return own;
+  const table = (kind === 'semi' ? liberationBold : liberation).widths;
+  let units = 0;
+  for (const ch of text) units += table[ch] ?? 556;
+  return Math.max(own, (units / 1000) * size * 1.02);
+}
+
 /** `text`, cut with an ellipsis until it is at most `width` wide. */
-export function ellipsize(text: string, width: number, size: number, kind: PlexKind = 'sans'): string {
-  if (plexWidth(text, size, kind) <= width) return text;
+export function ellipsize(text: string, width: number, size: number, kind: PlexKind = 'sans', measure: Measure = plexWidth): string {
+  if (measure(text, size, kind) <= width) return text;
   const chars = [...text];
-  while (chars.length > 1 && plexWidth(`${chars.join('').trimEnd()}…`, size, kind) > width) chars.pop();
+  while (chars.length > 1 && measure(`${chars.join('').trimEnd()}…`, size, kind) > width) chars.pop();
   return `${chars.join('').trimEnd()}…`;
 }
 
 /** Break `text` at spaces into lines no wider than `width`; a single word wider than that stays whole (the caller shrinks or cuts it). */
-export function wrapLines(text: string, width: number, size: number, kind: PlexKind = 'sans'): string[] {
+export function wrapLines(text: string, width: number, size: number, kind: PlexKind = 'sans', measure: Measure = plexWidth): string[] {
   const lines: string[] = [];
   let line = '';
   for (const word of text.split(/\s+/).filter((w) => w !== '')) {
     const candidate = line === '' ? word : `${line} ${word}`;
-    if (line !== '' && plexWidth(candidate, size, kind) > width) {
+    if (line !== '' && measure(candidate, size, kind) > width) {
       lines.push(line);
       line = word;
     } else line = candidate;
@@ -78,18 +95,18 @@ export interface FittedText {
  * wide shrinks the whole text down to 80 % of `size`, and what still does not
  * fit is cut with an ellipsis. The result always measures within `width`.
  */
-export function fitText(text: string, width: number, size: number, kind: PlexKind = 'sans', maxLines = 1): FittedText {
+export function fitText(text: string, width: number, size: number, kind: PlexKind = 'sans', maxLines = 1, measure: Measure = plexWidth): FittedText {
   const value = text.replace(/\s+/g, ' ').trim();
   for (const scale of [1, 0.92, 0.85, 0.8]) {
     const s = size * scale;
-    const lines = maxLines === 1 ? [value] : wrapLines(value, width, s, kind);
-    if (lines.length <= maxLines && lines.every((l) => plexWidth(l, s, kind) <= width)) return { lines, size: s };
+    const lines = maxLines === 1 ? [value] : wrapLines(value, width, s, kind, measure);
+    if (lines.length <= maxLines && lines.every((l) => measure(l, s, kind) <= width)) return { lines, size: s };
   }
   const s = size * 0.8;
-  const wrapped = maxLines === 1 ? [value] : wrapLines(value, width, s, kind);
+  const wrapped = maxLines === 1 ? [value] : wrapLines(value, width, s, kind, measure);
   const kept = wrapped.slice(0, maxLines);
   const last = wrapped.length > maxLines ? `${kept[maxLines - 1]} ${wrapped.slice(maxLines).join(' ')}` : (kept[kept.length - 1] ?? '');
-  const lines = [...kept.slice(0, -1), ellipsize(last, width, s, kind)].map((l) => ellipsize(l, width, s, kind));
+  const lines = [...kept.slice(0, -1), ellipsize(last, width, s, kind, measure)].map((l) => ellipsize(l, width, s, kind, measure));
   return { lines, size: s };
 }
 

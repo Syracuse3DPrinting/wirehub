@@ -75,7 +75,7 @@ describe('dc-led-lead', () => {
 describe('dc-y-splitter', () => {
   const design = loadDesign('dc-y-splitter');
 
-  it('channel 1 + reaches the channel 1 plug through the mould splice', () => {
+  it('channel 1 + reaches the channel 1 plug through the mold splice', () => {
     expect(passages(design, { instance: 'j1', terminal: '1' }, 'j2:1')).toEqual([]);
   });
 

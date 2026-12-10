@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge, Button, FindingsList, ModelViewer, SegmentedControl, cx } from '@wirehub/editor-react';
 
+import { useRevName } from '../versions/shared.tsx';
 import { RunRepro } from '../repro/RunRepro.tsx';
 import { coverKey, readCover, saveCover } from '../representations.browser.ts';
 import { cancelDeviceExport, deviceExportsKey, exportsForView, readDeviceExports, startDeviceExport, type DeviceExportRun } from './device-exports.browser.ts';
@@ -20,7 +21,6 @@ const ORDER = ['device-step', 'device-glb', 'device-drawing-pdf', 'device-drawin
 
 const revOf = (run: DeviceExportRun): number | undefined => run.params.design?.rev;
 /** a run without a revision was made from the working copy as saved at that moment (`when`) */
-const madeFrom = (run: DeviceExportRun): string => (revOf(run) === undefined ? 'Working copy' : `Rev ${revOf(run)}`);
 const pad = (n: number): string => String(n).padStart(2, '0');
 /** local time, to the minute */
 const when = (iso: string): string => {
@@ -30,6 +30,8 @@ const when = (iso: string): string => {
 
 export function DeviceExports(props: { design: string; rev?: number; canExport: boolean; dirty?: boolean; save?: () => Promise<{ ok: true } | { ok: false; message: string }> }): JSX.Element {
   const { design, rev } = props;
+  const revName = useRevName(design);
+  const madeFrom = (run: DeviceExportRun): string => (revOf(run) === undefined ? 'Working copy' : revName(revOf(run)));
   const query = useQuery({
     queryKey: deviceExportsKey(design),
     queryFn: () => readDeviceExports(design),

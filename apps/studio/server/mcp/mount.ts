@@ -14,6 +14,7 @@ import type { Hono } from 'hono';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 
 import { crossSiteRefusal } from '../request-guard.ts';
+import { requestHost } from '../env.ts';
 import { inProcessClient, type Dispatch } from './api-client.ts';
 import { createWireHubMcpServer } from './tools.ts';
 
@@ -40,7 +41,7 @@ export function mountMcp(app: Hono, dispatch: Dispatch): void {
         method: c.req.method,
         origin: c.req.header('origin'),
         secFetchSite: c.req.header('sec-fetch-site'),
-        host: c.req.header('x-forwarded-host') ?? c.req.header('host') ?? new URL(c.req.url).host,
+        host: requestHost(c.req.header('x-forwarded-host'), c.req.header('host')) ?? new URL(c.req.url).host,
       });
       if (crossSite !== undefined) return c.json(crossSite.body, crossSite.status as 403);
     }

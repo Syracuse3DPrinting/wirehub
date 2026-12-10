@@ -11,7 +11,7 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useMemo, useState, type JSX } from 'react';
 import { toast } from 'sonner';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
-import { Button, Callout, Chip, DataTable, Field, FileDrop, IconButton, Input, KeyValues, Page, PageBody, Select, type DataColumn, type Tone, FindingsList } from '@wirehub/editor-react';
+import { Button, Callout, Chip, DataTable, Field, FileDrop, FilterChip, SearchBox, Toolbar, IconButton, Input, KeyValues, Page, PageBody, Select, type DataColumn, type Tone, FindingsList, glossaryTip } from '@wirehub/editor-react';
 
 import { EmptyState } from '../shell/EmptyState.tsx';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
@@ -106,14 +106,24 @@ export function FirmwareRoute(): JSX.Element {
   const list = useQuery({ queryKey: firmwareKey, queryFn: () => unwrap(fetchFirmware()), retry: false });
   const [adding, setAdding] = useState(search.board !== undefined || search.design !== undefined);
   const [form, setForm] = useState({ label: '', board: search.board ?? '', target: 'd1_mini', src: 'synthetic example' });
-  const boardLabel = (id?: string): string => (id === undefined ? '—' : studio.db.pcbas.find((b) => b.id === id)?.label ?? 'Unavailable board');
-  const shown = (list.data?.projects ?? []).filter((p) => search.board === undefined || p.board === search.board);
+  // a board as it is ordered: part number and revision (its label in the tooltip)
+  const boardOf = (id?: string) => (id === undefined ? undefined : studio.db.pcbas.find((b) => b.id === id));
+  const boardLabel = (id?: string): string => {
+    const b = boardOf(id);
+    return id === undefined ? '—' : b === undefined ? 'Unavailable board' : [b.partNumber, b.revision].filter(Boolean).join(' ') || b.label;
+  };
+  const [q, setQ] = useState('');
+  const [boards, setBoards] = useState<string[]>([]);
+  const [targets, setTargets] = useState<string[]>([]);
+  const all = (list.data?.projects ?? []).filter((p) => search.board === undefined || p.board === search.board);
+  const needle = q.trim().toLowerCase();
+  const shown = all.filter((p) => (needle === '' || `${p.label} ${boardLabel(p.board)} ${p.toolchain.target}`.toLowerCase().includes(needle)) && (boards.length === 0 || (p.board !== undefined && boards.includes(p.board))) && (targets.length === 0 || targets.includes(p.toolchain.target)));
 
   const columns = useMemo((): DataColumn<FirmwareProject>[] => [
     { id: 'label', header: 'Project', width: 240, sortValue: (p) => p.label, cell: (p) => <Link to="/firmware/$id" params={{ id: p.id }} className="font-semibold underline">{p.label}</Link> },
-    { id: 'board', header: 'Board', width: 220, sortValue: (p) => boardLabel(p.board), cell: (p) => p.board === undefined ? <span className="text-muted">none</span> : <Link to="/library/$kind/$id" params={{ kind: 'boards', id: p.board }} className="underline">{boardLabel(p.board)}</Link> },
+    { id: 'board', header: 'Board', width: 220, sortValue: (p) => boardLabel(p.board), cell: (p) => p.board === undefined ? <span className="text-muted">none</span> : <Link to="/library/$kind/$id" params={{ kind: 'boards', id: p.board }} className="underline" title={boardOf(p.board)?.label}>{boardLabel(p.board)}</Link> },
     { id: 'target', header: 'Target', width: 120, mono: true, cell: (p) => p.toolchain.target },
-    { id: 'occ', header: 'Occurrences', width: 110, numeric: true, sortValue: (p) => p.occurrences.length, cell: (p) => p.occurrences.length },
+    { id: 'occ', header: 'Occurrences', title: glossaryTip('occurrence')!, width: 110, numeric: true, sortValue: (p) => p.occurrences.length, cell: (p) => p.occurrences.length },
     { id: 'src', header: 'Files', width: 80, numeric: true, cell: (p) => p.source.length },
   ], [studio.db.pcbas]);
 
@@ -136,13 +146,18 @@ export function FirmwareRoute(): JSX.Element {
     <Page>
       <RouteHeader title="Firmware" count={list.data === undefined ? undefined : `${shown.length} project${shown.length === 1 ? '' : 's'}`}
         primary={readOnly ? undefined : <Button variant="primary" onClick={() => setAdding(true)}>New firmware project</Button>} />
-      <PageBody padded>
+      <Toolbar label="Firmware filters">
+        <SearchBox label="Filter firmware projects" value={q} onChange={setQ} />
+        <FilterChip group={{ label: 'Board', options: [...new Set(all.flatMap((p) => (p.board === undefined ? [] : [p.board])))], selected: boards, onChange: setBoards, optionLabel: boardLabel }} />
+        <FilterChip group={{ label: 'Target', options: [...new Set(all.map((p) => p.toolchain.target))].sort(), selected: targets, onChange: setTargets }} />
+      </Toolbar>
+      <PageBody>
         {search.board === undefined ? null : (
           <Callout tone="info" action={<Link to="/firmware" className="underline">Show all</Link>}>Projects for {boardLabel(search.board)}.</Callout>
         )}
         {list.error === null ? null : <Callout tone="err">{String(list.error.message)}</Callout>}
         {!adding || readOnly ? null : (
-          <fieldset className="mb-3 flex flex-wrap items-end gap-2 rounded-md border border-line p-2" data-testid="new-firmware">
+          <fieldset className="m-3 flex flex-wrap items-end gap-2 rounded-md border border-line p-2" data-testid="new-firmware">
             <legend>New firmware project</legend>
             <Field label="Name"><Input aria-label="Project name" className="w-56" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} /></Field>
             <Field label="Board">

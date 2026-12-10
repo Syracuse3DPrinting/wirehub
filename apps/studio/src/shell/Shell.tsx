@@ -36,6 +36,7 @@ import { NewCableWizardHost } from './NewCableWizardHost.tsx';
 import { Rail } from './Rail.tsx';
 import { StatusBar } from './StatusBar.tsx';
 import { TopBar } from './TopBar.tsx';
+import { HelpSheet } from '../help/HelpSheet.tsx';
 
 /** The tab title names the page (and the open design): `Designs · WireHub`. */
 function useDocumentTitle(): void {
@@ -86,6 +87,7 @@ export function Shell({ children }: { children: ReactNode }): JSX.Element {
         </div>
         <StatusBar />
         <CommandPalette />
+        <HelpSheet />
         <NewCableWizardHost />
         <MobileNavSheet open={navOpen} onClose={closeNav} />
       </div>

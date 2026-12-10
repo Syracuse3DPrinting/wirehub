@@ -12,9 +12,11 @@
  * - shows the record read-only (controls disabled, not hidden) with the
  *   banner while anyone else — another person, or this browser's other tab —
  *   holds it;
- * - gives the lease back on leaving the record (unmount), after five idle
- *   minutes with nothing unsaved, on Hand over, and on tab close (the client's
- *   `pagehide` beacon).
+ * - gives the lease back on leaving the record (unmount) — unless the host
+ *   keeps an unsaved draft of it (`keepsDraft`), then the host gives it back
+ *   when that draft goes — after five idle minutes with nothing unsaved, on
+ *   Hand over, and on tab close (the client's `pagehide` beacon; a page shown
+ *   again from the back/forward cache takes its leases back).
  *
  * Without a lock client in context it renders its children and nothing else.
  */
@@ -35,6 +37,13 @@ export interface EditLockScopeProps {
   children: ReactNode;
   /** laid out as a column (banner, then the editor filling the rest) — the default; `false` for flow content */
   fill?: boolean;
+  /**
+   * Whether an unsaved draft of `record` outlives this scope (the studio keeps
+   * a design's draft across navigation). Leaving such a record keeps its lease:
+   * the lease lasts exactly as long as the unsaved work does, and the host gives
+   * it back when the draft goes (saved, discarded, or the tab closed).
+   */
+  keepsDraft?: (record: string) => boolean;
 }
 
 export function EditLockScope(props: EditLockScopeProps): JSX.Element {
@@ -45,7 +54,9 @@ export function EditLockScope(props: EditLockScopeProps): JSX.Element {
   return <Scope {...props} client={client} />;
 }
 
-function Scope({ record: maybeRecord, children, fill = true, client }: EditLockScopeProps & { client: LockClient }): JSX.Element {
+function Scope({ record: maybeRecord, children, fill = true, keepsDraft, client }: EditLockScopeProps & { client: LockClient }): JSX.Element {
+  const keeps = useRef(keepsDraft);
+  keeps.current = keepsDraft;
   const snapshot = useLockSnapshot();
   const record = maybeRecord ?? '';
   const active = maybeRecord !== undefined;
@@ -58,6 +69,9 @@ function Scope({ record: maybeRecord, children, fill = true, client }: EditLockS
   const other = mine ? undefined : holder;
   const requested = active && (snapshot?.requested.has(record) ?? false);
   const lost = active ? snapshot?.lost.get(record) : undefined;
+  // a viewer: never asks for, renews or requests a lease — the record is simply read-only
+  const viewOnly = active && snapshot?.readOnly === true;
+  const retrying = active && !held && (snapshot?.retrying.has(record) ?? false);
   const [handedOver, setHandedOver] = useState(false);
   // a different record is a new session: nothing carries over
   const [sessionOf, setSessionOf] = useState(record);
@@ -76,7 +90,7 @@ function Scope({ record: maybeRecord, children, fill = true, client }: EditLockS
     setDirty(dirtyCount.current > 0);
   }, []);
 
-  const locked = other !== undefined || (!held && (handedOver || lost !== undefined));
+  const locked = viewOnly || other !== undefined || (!held && (handedOver || lost !== undefined));
   const session = useMemo<EditSession>(() => ({ locked, onDirtyChange }), [locked, onDirtyChange]);
 
   // take the lease: at the first change, when a request is answered by the
@@ -88,7 +102,7 @@ function Scope({ record: maybeRecord, children, fill = true, client }: EditLockS
   useEffect(() => {
     const firstChange = dirty && !wasDirty.current;
     wasDirty.current = dirty;
-    if (!active || held || other !== undefined || handedOver || lost !== undefined || inFlight.current) return;
+    if (!active || viewOnly || retrying || held || other !== undefined || handedOver || lost !== undefined || inFlight.current) return;
     if (!(firstChange || requested || (dirty && wasBlocked.current))) return;
     inFlight.current = true;
     const take = mine ? client.takeOver(record, true).then((outcome) => outcome === 'ok') : client.acquire(record);
@@ -99,7 +113,7 @@ function Scope({ record: maybeRecord, children, fill = true, client }: EditLockS
         client.forgetLost(record);
       }
     });
-  }, [client, record, active, dirty, held, other, mine, requested, handedOver, lost]);
+  }, [client, record, active, viewOnly, retrying, dirty, held, other, mine, requested, handedOver, lost]);
 
   // idle and clean: let it go, so a lease never outlives the work
   useEffect(() => {
@@ -108,8 +122,8 @@ function Scope({ record: maybeRecord, children, fill = true, client }: EditLockS
     return () => clearTimeout(timer);
   }, [client, record, active, held, dirty]);
 
-  // leaving the record gives it back
-  useEffect(() => (active ? () => void client.release(record) : undefined), [client, record, active]);
+  // leaving the record gives it back — unless its unsaved draft stays behind (see `keepsDraft`)
+  useEffect(() => (active ? () => { if (keeps.current?.(record) !== true) void client.release(record); } : undefined), [client, record, active]);
 
   // once the other side has it, "handed over" is just "someone else is editing"
   useEffect(() => {
@@ -117,7 +131,11 @@ function Scope({ record: maybeRecord, children, fill = true, client }: EditLockS
   }, [handedOver, other]);
 
   let banner: EditLockBannerState | undefined;
-  if (other !== undefined && snapshot !== undefined) {
+  if (viewOnly) {
+    banner = holder === undefined ? { kind: 'view-only' } : { kind: 'view-only', lock: holder };
+  } else if (retrying) {
+    banner = { kind: 'retrying' };
+  } else if (other !== undefined && snapshot !== undefined) {
     banner = {
       kind: 'other',
       lock: other,
@@ -161,6 +179,7 @@ function Scope({ record: maybeRecord, children, fill = true, client }: EditLockS
             setHandedOver(false);
             void client.acquire(record);
           }}
+          onRetry={() => void client.retryNow()}
         />
       )}
       <EditSessionContext.Provider value={session}>

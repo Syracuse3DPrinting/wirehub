@@ -311,7 +311,10 @@ export function boardLibraryRefs(board: Pick<KicadBoard, 'footprints'>): string[
 export function boardAssemblyPlan(
   board: KicadBoard & { tree: SExpr[] },
   libraryBytes: (libraryPath: string) => Uint8Array | undefined,
+  /** reference designators this build leaves off (`PcbaDefinition.unfitted`): their footprints place no model */
+  unfitted: readonly string[] = [],
 ): { plan: AssemblyPlan; summary: BoardModelSummary } {
+  const off = new Set(unfitted);
   const outline = board.outlines[0];
   if (outline === undefined) throw new Error('the board file has no closed Edge.Cuts outline');
   const origin = outlineCentre(outline);
@@ -331,6 +334,7 @@ export function boardAssemblyPlan(
     return models.length - 1;
   };
   for (const fp of board.footprints) {
+    if (off.has(fp.reference)) continue;
     for (const model of fp.models) {
       if (model.hidden) continue;
       const ref = kicadLibraryRef(model.path);

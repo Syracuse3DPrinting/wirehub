@@ -37,6 +37,22 @@ export const GUIDE = [
   { slug: 'self-hosting-essentials', file: 'self-hosting-essentials.md' },
 ];
 
+/** The procedures: what a person does, step by step (frontmatter as a guide page; published beside it). */
+export const PROCEDURES = [
+  { slug: 'library-and-items', file: 'library-and-items.md' },
+  { slug: 'revisions-and-releases', file: 'revisions-and-releases.md' },
+  { slug: 'structure-and-products', file: 'structure-and-products.md' },
+  { slug: 'change-control', file: 'change-control.md' },
+];
+
+/** The workshop and hub procedures: stock, builds, data in and out, running the hub, integrations (published beside the procedures). */
+export const OPERATIONS = [
+  { slug: 'workshop', file: 'workshop.md' },
+  { slug: 'getting-data-in-and-out', file: 'getting-data-in-and-out.md' },
+  { slug: 'administration', file: 'administration.md' },
+  { slug: 'integrations-and-agents', file: 'integrations-and-agents.md' },
+];
+
 /** The reference pages, generated from the repository's documents. */
 export const REFERENCE = [
   { slug: 'modules', source: 'docs/modules.md', title: 'Modules' },
@@ -44,11 +60,22 @@ export const REFERENCE = [
   { slug: 'resolver', source: 'docs/resolver.md', title: 'Resolver' },
   { slug: 'products', source: 'docs/products.md', title: 'Products' },
   { slug: 'revisions', source: 'docs/revisions.md', title: 'Revisions' },
+  { slug: 'board-items', source: 'docs/board-items.md', title: 'Boards as items' },
+  { slug: 'change-orders', source: 'docs/change-orders.md', title: 'Change orders' },
+  { slug: 'item-types', source: 'docs/item-types.md', title: 'Item types' },
+  { slug: 'structure', source: 'docs/structure.md', title: 'Structure and BOM' },
+  { slug: 'inventory', source: 'docs/inventory.md', title: 'Inventory' },
+  { slug: 'jobs-and-tool-packs', source: 'docs/jobs-and-tool-packs.md', title: 'Jobs and tool packs' },
+  { slug: 'firmware', source: 'docs/firmware.md', title: 'Firmware' },
+  { slug: 'costing-modules', source: 'docs/costing-modules.md', title: 'Costing modules' },
+  { slug: 'mcp', source: 'docs/mcp.md', title: 'Agents over MCP' },
   { slug: 'part-numbers', source: 'docs/part-numbers.md', title: 'Part numbers' },
   { slug: 'validation-rules', source: 'docs/validation-rules.md', title: 'Validation rules' },
   { slug: 'design-tags', source: 'docs/design-tags.md', title: 'Design tags' },
   { slug: 'processes', source: 'docs/processes.md', title: 'Required processes' },
   { slug: 'webhooks', source: 'docs/webhooks.md', title: 'Webhooks' },
+  { slug: 'integration', source: 'docs/integration.md', title: 'Pairing a business system' },
+  { slug: 'cad-publish', source: 'docs/cad-publish.md', title: 'CAD publish' },
   { slug: 'interop', source: 'docs/interop.md', title: 'Interop and costing' },
   { slug: 'catalog-store', source: 'docs/catalog-store.md', title: 'Catalog store' },
   { slug: 'store-hosting', source: 'docs/store-hosting.md', title: 'Store hosting' },
@@ -102,6 +129,14 @@ export function listPages(repoRoot = root) {
     const { meta } = frontmatter(read(repoRoot, `site/docs/${g.file}`));
     pages.push({ kind: 'guide', slug: g.slug, source: `site/docs/${g.file}`, title: meta.title ?? g.slug, summary: meta.summary ?? '' });
   }
+  for (const g of PROCEDURES) {
+    const { meta } = frontmatter(read(repoRoot, `site/docs/${g.file}`));
+    pages.push({ kind: 'procedure', slug: g.slug, source: `site/docs/${g.file}`, title: meta.title ?? g.slug, summary: meta.summary ?? '' });
+  }
+  for (const g of OPERATIONS) {
+    const { meta } = frontmatter(read(repoRoot, `site/docs/${g.file}`));
+    pages.push({ kind: 'operation', slug: g.slug, source: `site/docs/${g.file}`, title: meta.title ?? g.slug, summary: meta.summary ?? '' });
+  }
   for (const r of REFERENCE) pages.push({ kind: 'reference', slug: r.slug, source: r.source, title: r.title, summary: '' });
   return pages;
 }
@@ -133,9 +168,13 @@ export function renderMarkdown({ markdown, source, pages, depth, repoRoot = root
     gfm: true,
     renderer: {
       heading({ tokens, depth: level }) {
+        // `## Heading {#stable-id}`: an explicit anchor that survives a reworded heading
+        const last = tokens.at(-1);
+        const fixed = last?.type === 'text' ? /\s*\{#([a-z0-9][a-z0-9-]*)\}$/.exec(last.text) : null;
+        if (fixed !== null) tokens = [...tokens.slice(0, -1), { ...last, raw: last.raw.slice(0, last.raw.length - fixed[0].length), text: last.text.slice(0, fixed.index) }];
         const inner = this.parser.parseInline(tokens);
         const text = plain(tokens.map((t) => t.raw ?? t.text ?? '').join(''));
-        let id = slugify(text);
+        let id = fixed === null ? slugify(text) : fixed[1];
         const n = used.get(id) ?? 0;
         used.set(id, n + 1);
         if (n > 0) id = `${id}-${n}`;
@@ -191,6 +230,8 @@ export function renderMarkdown({ markdown, source, pages, depth, repoRoot = root
 
 const groupsOf = (pages) => [
   { label: 'Guide', pages: pages.filter((p) => p.kind === 'guide') },
+  { label: 'Procedures', pages: pages.filter((p) => p.kind === 'procedure') },
+  { label: 'Workshop and hub', pages: pages.filter((p) => p.kind === 'operation') },
   { label: 'Reference', pages: pages.filter((p) => p.kind === 'reference') },
 ];
 
@@ -303,6 +344,7 @@ export function buildDocsSite({ repoRoot = root, shell }) {
   const files = [];
   const search = [];
   const appIndex = [];
+  const articles = []; // each page's article body alone, for the app's own reader (docs-pages.json)
   const entry = (page, section, text) => ({ t: page.title, h: section.heading, u: `${ref(page)}${section.id === '' ? '' : `#${section.id}`}`, x: text.slice(0, 420) });
 
   // overview
@@ -311,20 +353,26 @@ export function buildDocsSite({ repoRoot = root, shell }) {
 <p class="lede">How to run WireHub, make your first design and get a build sheet out of it. Then the reference: modules, exports, the resolver, products, revisions, part numbers, rules, webhooks and the catalog store.</p>
 <h2 id="guide">Start here<a class="anchor" href="#guide" aria-label="Link to this section">#</a></h2>
 <ol class="cards">${pages.filter((p) => p.kind === 'guide').map(overviewCards).join('')}</ol>
+<h2 id="procedures">Procedures<a class="anchor" href="#procedures" aria-label="Link to this section">#</a></h2>
+<ul class="cards compact">${pages.filter((p) => p.kind === 'procedure').map(overviewCards).join('')}</ul>
+<h2 id="workshop-and-hub">Workshop and hub<a class="anchor" href="#workshop-and-hub" aria-label="Link to this section">#</a></h2>
+<ul class="cards compact">${pages.filter((p) => p.kind === 'operation').map(overviewCards).join('')}</ul>
 <h2 id="reference">Reference<a class="anchor" href="#reference" aria-label="Link to this section">#</a></h2>
 <ul class="cards compact">${pages.filter((p) => p.kind === 'reference').map(overviewCards).join('')}</ul>
 `;
+  articles.push({ path: '', title: 'WireHub documentation', html: overview });
   files.push(['index.html', layout({ repoRoot, title: 'WireHub docs', description: 'Documentation for WireHub: install, first design, concepts and reference.', depth: 0, pages, current: undefined, bodyHtml: overview, headings: [], shell })]);
   search.push({ t: 'WireHub documentation', h: '', u: '', x: 'How to run WireHub, make your first design and get a build sheet out of it.' });
 
   for (const page of pages) {
     const raw = read(repoRoot, page.source);
-    const { body } = page.kind === 'guide' ? frontmatter(raw) : { body: raw };
+    const { body } = page.kind === 'reference' ? { body: raw } : frontmatter(raw);
     const depth = page.kind === 'reference' ? 2 : 1;
-    const { html, headings, sections } = renderMarkdown({ markdown: body, source: page.source, pages, depth, repoRoot, siteRelative: page.kind === 'guide' });
+    const { html, headings, sections } = renderMarkdown({ markdown: body, source: page.source, pages, depth, repoRoot, siteRelative: page.kind !== 'reference' });
     const lead = page.kind === 'reference' ? `<p class="source-note">Reference. Generated from <a href="${REPO}/blob/main/${page.source}" rel="noopener"><code>${page.source}</code></a>.</p>\n` : '';
     // the page's own H1 is kept as the page heading
     const withLead = html.replace(/(<\/h1>\n)/, `$1${lead}`);
+    articles.push({ path: ref(page), title: page.title, group: groupsOf(pages).find((g) => g.pages.includes(page)).label, html: withLead });
     files.push([`${pageDir(page)}index.html`, layout({ repoRoot, title: `${page.title} - WireHub docs`, description: page.summary || `${page.title}: WireHub reference.`, depth, pages, current: page, bodyHtml: withLead, headings, shell })]);
     for (const s of sections) {
       const text = s.text.join(' ');
@@ -334,11 +382,21 @@ export function buildDocsSite({ repoRoot = root, shell }) {
     }
   }
   files.push(['search-index.json', `${JSON.stringify(search)}\n`]);
-  return { files, pages, appIndex };
+  return { files, pages, appIndex, articles };
 }
 
 /** The titles-and-headings index the app's command palette ships (`apps/studio/src/docs-index.json`). */
 export function docsIndexJson(repoRoot = root, shell = { favicon: '', header: () => '', footer: '' }) {
   const { appIndex } = buildDocsSite({ repoRoot, shell });
   return `[\n${appIndex.map((e) => JSON.stringify(e)).join(',\n')}\n]\n`;
+}
+
+/**
+ * Every page's article, as the app's in-app help reader shows it (`apps/studio/src/docs-pages.json`,
+ * loaded on first use): `path` is the page's place under the docs root, `html` its body as the site
+ * renders it (links relative to that place, which the reader resolves).
+ */
+export function docsPagesJson(repoRoot = root, shell = { favicon: '', header: () => '', footer: '' }) {
+  const { articles } = buildDocsSite({ repoRoot, shell });
+  return `[\n${articles.map((a) => JSON.stringify(a)).join(',\n')}\n]\n`;
 }

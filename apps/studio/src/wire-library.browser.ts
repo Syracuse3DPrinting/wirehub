@@ -5,7 +5,7 @@
  */
 
 import type { Issue, StripPractice, WireLibrary, WirePart, WireRecipe } from '@wirehub/model';
-import type { Outcome, WireLibraryAdapter } from '@wirehub/editor-react';
+import type { MarkingFontChoice, Outcome, WireLibraryAdapter } from '@wirehub/editor-react';
 import { toast } from 'sonner';
 
 import { findingsOf, withFindings } from './save-findings.ts';
@@ -53,7 +53,7 @@ async function call<T>(
  * The library's version (`ETag` over parts + recipes) as last seen, sent back
  * as `If-Match` when a stock is edited — the server refuses an edit without it.
  */
-export function workbenchWireLibrary(): WireLibraryAdapter {
+export function workbenchWireLibrary(onSaved?: (recipe: WireRecipe) => void): WireLibraryAdapter {
   let version: string | undefined;
   const remember = (response: Response): void => {
     const etag = response.headers.get('etag');
@@ -68,14 +68,21 @@ export function workbenchWireLibrary(): WireLibraryAdapter {
       withFindings((onResponse) => call<{ recipe: WireRecipe }>(
         `/api/wire-library/stocks/${encodeURIComponent(recipe.id)}`,
         'PUT',
-        { recipe, create },
+        // a stock made in the builder starts Draft (released is a later, deliberate step)
+        create ? { recipe, create, lifecycle: 'draft' } : { recipe, create },
         create ? {} : guard(),
         onResponse,
       ), remember).then((outcome) => {
         const line = findingsOf(outcome);
         if (line !== undefined) toast.warning(`Saved ${recipe.label} with ${line}`);
+        if (outcome.ok) onSaved?.(recipe);
         return outcome;
       }),
     practice: () => call<StripPractice[]>('/api/wire-library/strip-practice', 'GET'),
+    // the hub's fonts (Settings › Branding), for the jacket marking's face
+    fonts: () =>
+      call<{ fonts: { id: string; family: string; subfamily?: string }[] }>('/api/settings/branding/fonts', 'GET').then((outcome): Outcome<MarkingFontChoice[]> =>
+        outcome.ok ? { ok: true, value: outcome.value.fonts.map((f) => ({ id: f.id, label: f.subfamily === undefined || /^regular$/i.test(f.subfamily) ? f.family : `${f.family} ${f.subfamily}` })) } : outcome,
+      ),
   };
 }

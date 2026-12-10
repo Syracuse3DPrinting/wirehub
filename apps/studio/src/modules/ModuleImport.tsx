@@ -19,7 +19,7 @@ import { startImportJob, uploadImportJob } from '../jobs.browser.ts';
 import { useNotify } from '../notify.ts';
 import { designsKey } from '../queries.ts';
 import { ImportJob, PlanSummary } from './ImportJob.tsx';
-import { Button } from '@wirehub/editor-react';
+import { Button, Dialog } from '@wirehub/editor-react';
 
 interface Proposal {
   definitions: Record<string, { id: string; label: string }[]>;
@@ -65,16 +65,22 @@ export function ModuleImport({ registry, onImported, expose }: { registry: Modul
   const notify = useNotify();
   const [busy, setBusy] = useState(false);
   const [jobId, setJobId] = useState<string>();
+  // a file several importers take (a .csv: a library CSV, a fab BOM …): the person says which
+  const [choosing, setChoosing] = useState<{ file: File; importers: ReturnType<ModuleRegistry['importersFor']> }>();
   const accepts = [...new Set(registry.importers().flatMap((i) => i.accepts))];
   if (accepts.length === 0) return null;
 
   const pick = async (file: File): Promise<void> => {
     const matches = registry.importersFor(file.name);
-    const importer = matches[0];
-    if (importer === undefined) {
+    if (matches[0] === undefined) {
       notify.error(`No importer takes ${file.name}.`, `It takes ${accepts.join(', ')}.`);
       return;
     }
+    if (matches.length > 1) setChoosing({ file, importers: matches });
+    else await run(file, matches[0]);
+  };
+
+  const run = async (file: File, importer: ReturnType<ModuleRegistry['importersFor']>[number]): Promise<void> => {
     setBusy(true);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -140,6 +146,15 @@ export function ModuleImport({ registry, onImported, expose }: { registry: Modul
         <Button type="button" disabled={busy} title={`Import from a file (${accepts.join(', ')}) with a module's importer`} onClick={() => input.current?.click()}>
           Import…
         </Button>
+      )}
+      {choosing === undefined ? null : (
+        <Dialog open onOpenChange={(open) => { if (!open) setChoosing(undefined); }} title={`Import ${choosing.file.name} as`} testId="import-choose">
+          <div className="flex flex-col gap-1.5">
+            {choosing.importers.map((i) => (
+              <Button key={`${i.module}:${i.id}`} onClick={() => { const file = choosing.file; setChoosing(undefined); void run(file, i); }}>{i.label}</Button>
+            ))}
+          </div>
+        </Dialog>
       )}
       {jobId === undefined ? null : <ImportJob id={jobId} onClose={() => setJobId(undefined)} onPublished={onImported} />}
       {pending === undefined || proposal === undefined ? null : (

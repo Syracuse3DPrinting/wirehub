@@ -25,9 +25,10 @@ import { createRegistry, manifestProblems, type ModuleRegistry, type WireHubModu
  * 1.0 module relies on changed); `1.2` adds `revisionSources`; `1.3` module SQL migrations; `1.4` `PanelProps.onChange`;
  * `1.5` declared module settings (`WireHubModule.settings`, read through `request.settings` /
  * `context.settings`); `1.6` a UI route's `placement`; `1.7` required manufacturing processes in the model
- * (`Db.processes`, `CableDesign.processes`, `requiredProcesses`). A minor bump adds; a major bump breaks.
+ * (`Db.processes`, `CableDesign.processes`, `requiredProcesses`); `1.8` a cost conversion (`costing`) the
+ * base's roll-ups call. A minor bump adds; a major bump breaks.
  */
-export const MODULE_API_VERSION = '1.7';
+export const MODULE_API_VERSION = '1.8';
 
 const API_VERSION = /^(\d+)\.(\d+)$/;
 
@@ -66,6 +67,7 @@ export const EXTENSION_POINTS = [
   'bench',
   'migrations',
   'settings',
+  'costing',
 ] as const;
 
 export type ExtensionPoint = (typeof EXTENSION_POINTS)[number];
@@ -104,6 +106,7 @@ export function extensionPointsOf(m: WireHubModule): ExtensionPoint[] {
     bench: m.bench !== undefined,
     migrations: m.migrations !== undefined,
     settings: some(m.settings),
+    costing: m.costing !== undefined,
   };
   return EXTENSION_POINTS.filter((p) => used[p]);
 }

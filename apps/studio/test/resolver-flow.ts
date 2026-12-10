@@ -125,7 +125,7 @@ export async function runResolverFlow({ call }: ResolverFlowHooks): Promise<void
   expect((await call('POST', '/api/proposals/reopen', { key: supply.proposal.key }, OWNER)).status).toBe(200);
   const accepted = await call('POST', '/api/proposals/accept', { key: supply.proposal.key, id: 'usb-panel-supply-board' }, OWNER);
   expect(accepted.status, JSON.stringify(accepted.body)).toBe(201);
-  expect((await call('GET', '/api/definitions/pcbas/usb-panel-supply-board', undefined, OWNER)).body).toMatchObject({ status: 'development' });
+  expect((await call('GET', '/api/definitions/pcbas/usb-panel-supply-board', undefined, OWNER)).body).toMatchObject({ lifecycle: 'draft' });
   expect((await call('POST', '/api/proposals', { proposal: { key: 'x' } }, OWNER)).status).toBe(422);
 
   // the pack cannot go while a design's recipe names its devices; once they are gone, it takes its records along

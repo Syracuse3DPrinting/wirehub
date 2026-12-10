@@ -207,7 +207,7 @@ describe('back and forward', () => {
 });
 
 describe('the index and library routes', () => {
-  it('/ redirects to /cables', async () => {
+  it('/ opens Home, not the editor', async () => {
     render(<App router={buildRouter('/')} />);
     await waitFor(() => expect(screen.getAllByRole('link').length).toBeGreaterThan(0));
     expect(screen.queryByTestId('editor')).toBeNull();

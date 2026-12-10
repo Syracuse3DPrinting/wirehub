@@ -463,7 +463,7 @@ export function deriveCable(lib: ResolverLibrary, query: ResolveQuery, optionId?
     schemaVersion: CURRENT_SCHEMA_VERSION,
     id: opts.id ?? kebab(`${src.id}-to-${dst.id}`),
     label,
-    status: 'development',
+    lifecycle: 'draft',
     instances: {
       connectors,
       segments: [{ id: 'w1', def: wire.id, ...(opts.lengthMm === undefined ? {} : { lengthMm: opts.lengthMm }), ...(pigtails.length === 0 ? {} : { pigtails }) }],

@@ -20,6 +20,7 @@ import { useMemo, type JSX, type MouseEvent, type ReactNode } from 'react';
 import type { Facing } from '../board-art.ts';
 import { dockCaption, type ArtShape, type ConnectorArt, type ConnectorPinArt } from '../connector-art.ts';
 import { classes, useEditorApi } from '../context.ts';
+import { bondsOnNet, busPaths } from '../bridge-bus.ts';
 import { BridgeBusPaths } from './BridgeBus.tsx';
 import { GROUND_CSS, type ConnectorNodeData, type TerminalRow } from '../derive.ts';
 import { BOX, CONNECTOR_THUMB, estimateNodeSize } from '../layout-size.ts';
@@ -208,6 +209,7 @@ function PinHandle({
   x,
   y,
   nodeSelected,
+  netOnBus = false,
 }: {
   pin: ConnectorPinArt;
   row: TerminalRow;
@@ -215,6 +217,8 @@ function PinHandle({
   x: number;
   y: number;
   nodeSelected: boolean;
+  /** on the selected net through a pin bond whose bus is lit instead (`bondsOnNet`) */
+  netOnBus?: boolean;
 }): JSX.Element {
   const { dispatch, openPicker } = useEditorApi();
   const select = (event: MouseEvent): void => {
@@ -231,7 +235,7 @@ function PinHandle({
           'cs-pin-handle',
           `is-${pin.form}`,
           row.used && 'is-used',
-          row.onSelectedNet && 'is-on-net',
+          row.onSelectedNet && !netOnBus && 'is-on-net',
           row.selected && 'is-selected',
         )}
         style={{ left: x, top: y }}
@@ -303,6 +307,12 @@ export function ConnectorArtNode({
     return out;
   }, [art.pins, data.rows]);
   const busOptions = useMemo(() => ({ gap: 4, toward: { x: art.width / 2, y: art.height / 2 } }), [art.width, art.height]);
+  // a bond on the selected net lights as a bus; its pins' handles skip the net ring (`bondsOnNet`)
+  const bus = useMemo(() => {
+    const laid = data.bridges === undefined || data.bridges.length === 0 ? [] : busPaths(busPoints, data.bridges, busOptions);
+    const onNet = new Set(data.rows.filter((row) => row.onSelectedNet).map((row) => row.key));
+    return bondsOnNet(laid, (key) => onNet.has(key));
+  }, [busPoints, data.bridges, busOptions, data.rows]);
   const describe = [data.title, data.subtitle, data.role, art.approximate ? 'pin positions approximate' : undefined]
     .filter((part) => part !== undefined && part !== '')
     .join(' · ');
@@ -320,7 +330,7 @@ export function ConnectorArtNode({
         <ConnectorDrawing
           art={art}
           paint={paint}
-          bus={<BridgeBusPaths points={busPoints} bridges={data.bridges} options={busOptions} />}
+          bus={<BridgeBusPaths points={busPoints} bridges={data.bridges} paths={bus.paths} />}
           leads={leads}
         />
       </svg>
@@ -336,6 +346,7 @@ export function ConnectorArtNode({
             x={layout.ox + pin.x}
             y={layout.oy + pin.y}
             nodeSelected={selected}
+            netOnBus={bus.quiet.has(row.key)}
           />
         );
       })}

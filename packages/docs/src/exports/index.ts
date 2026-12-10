@@ -19,6 +19,7 @@ import { massJson } from './mass-json.ts';
 import { deriveProcessesExport, processesJson } from './processes-json.ts';
 import { bomTable, crimpListTable, cutListTable, wireListTable, type ExportOptions } from './rows.ts';
 import { sheetFrameFor } from '../sheet-frame.ts';
+import type { TitleBlockLayoutId } from '../frame/index.ts';
 import type { TestParameters } from './test-params.ts';
 import { toCsv, toXlsx, XLSX_MIME } from './table.ts';
 
@@ -37,7 +38,10 @@ export * from './plain.ts';
 export * from './sheet-options.ts';
 export * from './test-params.ts';
 
-export interface FormatOptions extends ExportOptions, LabelSheetOptions {}
+export interface FormatOptions extends ExportOptions, LabelSheetOptions {
+  /** the title-block layout of a framed export (the label sheet's strip), for this render; absent: the hub's setting */
+  titleBlock?: TitleBlockLayoutId;
+}
 
 /** Same shape as `ExportOutput` in `@wirehub/modules`. */
 export interface FormatOutput {

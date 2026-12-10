@@ -55,7 +55,8 @@ describePg('SA1: API clients with a personal token', () => {
   it('the write and batch sessions answer identically through the API', async () => {
     const orgId = (await importCatalog(pgh.db, { org: { slug: 'starter', create: true }, files: readCatalogTree(dataPath('..')), blobs: testBlobs() })).orgId;
     const people = pgPeople(pgh.db, orgId);
-    const person = await people.ensurePerson(fixed.localUser.email, fixed.localUser.name, 'editor');
+    // an owner: the scenario turns release approvals on, which only an owner may change
+    const person = await people.ensurePerson(fixed.localUser.email, fixed.localUser.name, 'owner');
     const tokens = pgTokens(pgh.db, orgId);
     const { token, secret } = await tokens.create({ person, name: 'contract client', scopes: ['catalog:write', 'imports'], days: 1, env: 'dev' });
     // the scripted session is longer than one minute's write budget: a clock that moves on keeps the limiter out of the way
@@ -75,7 +76,11 @@ describePg('SA1: API clients with a personal token', () => {
     const api = await writeScenario({ deps, depictionDeps, transport });
     const apiBatch = await batchScenario(deps, transport.call);
     // a token's edits are attributed to the token too (`<person> via token <name>`); the in-memory reference has no token
-    const drop = (log: string[]) => log.filter((line) => !line.startsWith('export:') && !line.startsWith('read export:')).map((line) => line.replaceAll(' via token contract client', ''));
+    // a content tag (ETag, versionTag) of a record that carries that credit hashes it too: masked on those steps, both sides
+    const TOKEN = ' via token contract client';
+    const creditedSteps = new Set([...api.log, ...apiBatch].filter((line) => line.includes(TOKEN)).map((line) => line.slice(0, line.indexOf(':'))));
+    const credited = (line: string): string => (creditedSteps.has(line.slice(0, line.indexOf(':'))) ? line.replaceAll(TOKEN, '').replace(/\\?"[0-9a-f]{32}\\?"/g, '<tag>') : line);
+    const drop = (log: string[]) => log.filter((line) => !line.startsWith('export:') && !line.startsWith('read export:')).map(credited);
     expect(drop(api.log)).toEqual(drop(memory.log));
     expect(drop(apiBatch)).toEqual(drop(memoryBatch));
     const untoken = (files: typeof api.exported.files) => Object.fromEntries(Object.entries(files).map(([k, v]) => [k, typeof v === 'string' ? v.replaceAll(' via token contract client', '') : v]));

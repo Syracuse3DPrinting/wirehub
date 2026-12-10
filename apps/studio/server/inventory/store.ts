@@ -7,6 +7,8 @@
  * commit point, written atomically; `<dir>/ledger.jsonl` is the append-only ledger. A movement is
  * appended before the state that counts it is written, and a ledger line past the state's `lastSeq`
  * (a crash between the two) is dropped on the next load. One writer at a time (a promise queue).
+ * The one change to the ledger is a design rename (`renameDesign`): the item id of its lines
+ * follows the catalog, and the whole file is rewritten atomically.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -52,6 +54,13 @@ export interface InvTx {
   movements(filter: MovementFilter): Promise<Movement[]>;
   /** newest first */
   batches(filter: BatchFilter): Promise<Batch[]>;
+  batch(id: string): Promise<Batch | undefined>;
+  /** which of `serials` an earlier batch of `item` already carries (a serial is unique per item) */
+  serialsTaken(item: ItemRef, serials: readonly string[]): Promise<string[]>;
+  /** the batches, of any item, that carry this serial (an indexed lookup on Postgres) */
+  batchesWithSerial(serial: string): Promise<Batch[]>;
+  /** a design renamed in the catalog: its lots, ledger, reservations, batches (and, on Postgres, unit tests) follow it */
+  renameDesign(from: string, to: string): Promise<void>;
   putLocation(location: Location): Promise<void>;
   deleteLocation(id: string): Promise<void>;
   putLot(lot: Lot): Promise<void>;
@@ -98,9 +107,10 @@ function matchesMovement(m: Movement, filter: MovementFilter): boolean {
   return true;
 }
 
-/** A transaction over a working copy of the state; `commit` hands back what to persist. */
-function stateTx(state: State, ledger: Movement[], actor: string, now: () => string): { tx: InvTx; appended: Movement[] } {
+/** A transaction over a working copy of the state; `commit` hands back what to persist (`renamed`: the ledger itself changed). */
+function stateTx(state: State, ledger: Movement[], actor: string, now: () => string): { tx: InvTx; appended: Movement[]; ledger: () => Movement[] | undefined } {
   const appended: Movement[] = [];
+  let rewritten: Movement[] | undefined;
   const tx: InvTx = {
     actor,
     now,
@@ -120,6 +130,24 @@ function stateTx(state: State, ledger: Movement[], actor: string, now: () => str
         .filter((b) => (filter.item === undefined || itemKey(b.item) === itemKey(filter.item)) && (filter.reservation === undefined || b.reservation === filter.reservation))
         .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
       return clone(filter.limit === undefined ? all : all.slice(0, filter.limit));
+    },
+    batch: async (id) => clone(state.batches.find((b) => b.id === id)),
+    serialsTaken: async (item, serials) => {
+      const wanted = new Set(serials);
+      return [...new Set(state.batches.filter((b) => itemKey(b.item) === itemKey(item)).flatMap((b) => b.serials).filter((s) => wanted.has(s)))];
+    },
+    batchesWithSerial: async (serial) => clone(state.batches.filter((b) => b.serials.includes(serial))),
+    renameDesign: async (from, to) => {
+      const follow = (item: ItemRef): ItemRef => (item.kind === 'designs' && item.id === from ? { kind: 'designs', id: to } : item);
+      for (const lot of state.lots) lot.item = follow(lot.item);
+      for (const b of state.batches) b.item = follow(b.item);
+      for (const r of state.reservations) {
+        if (r.design === from) r.design = to;
+        for (const line of r.lines) line.item = follow(line.item);
+      }
+      for (const m of appended) m.item = follow(m.item);
+      if (ledger.some((m) => m.item.kind === 'designs' && m.item.id === from)) rewritten = ledger.map((m) => ({ ...m, item: follow(m.item) }));
+      if (rewritten !== undefined) ledger.splice(0, ledger.length, ...rewritten);
     },
     putLocation: async (location) => {
       const at = state.locations.findIndex((l) => l.id === location.id);
@@ -150,7 +178,7 @@ function stateTx(state: State, ledger: Movement[], actor: string, now: () => str
       state.batches.push(clone(batch));
     },
   };
-  return { tx, appended };
+  return { tx, appended, ledger: () => rewritten };
 }
 
 /** In memory: tests and a hub with no place to keep it. */
@@ -164,8 +192,10 @@ export function memoryInventoryStore(now: () => string = () => new Date().toISOS
     transact: (actor, fn) => {
       const run = queue.then(async () => {
         const working = clone(state);
-        const { tx, appended } = stateTx(working, ledger, actor, now);
+        const { tx, appended, ledger: rewritten } = stateTx(working, [...ledger], actor, now);
         const out = await fn(tx);
+        const renamed = rewritten();
+        if (renamed !== undefined) ledger.splice(0, ledger.length, ...renamed);
         ledger.push(...appended);
         state = working;
         return out;
@@ -209,9 +239,12 @@ export function fileInventoryStore(dir: string, now: () => string = () => new Da
     transact: (actor, fn) => {
       const run = queue.then(async () => {
         const { state, ledger } = load();
-        const { tx, appended } = stateTx(state, ledger, actor, now);
+        const { tx, appended, ledger: rewritten } = stateTx(state, ledger, actor, now);
         const out = await fn(tx);
         mkdirSync(dir, { recursive: true });
+        // a rename rewrites the ledger whole (atomically), then appends as usual
+        const renamed = rewritten();
+        if (renamed !== undefined) writeFileAtomic(ledgerPath, renamed.map((m) => `${JSON.stringify(m)}\n`).join(''));
         if (appended.length > 0) appendFileSync(ledgerPath, appended.map((m) => `${JSON.stringify(m)}\n`).join(''));
         writeFileAtomic(statePath, `${JSON.stringify(state, null, 1)}\n`);
         return out;

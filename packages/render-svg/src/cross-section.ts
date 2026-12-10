@@ -244,6 +244,7 @@ export function renderCrossSectionPanel(cs: CrossSection): string {
     text(cs.subtitle, { class: 'xs-sub', x: cs.titleX, y: cs.subtitleY }),
     cs.outline === undefined ? renderRing(cs.jacket, true) : renderOutline(cs),
   ];
+  for (const wrap of cs.wraps ?? []) parts.push(renderRing(wrap));
   if (cs.overallShield !== undefined) parts.push(renderRing(cs.overallShield));
   for (const core of cs.cores) parts.push(renderCore(core));
   for (const core of cs.cores) parts.push(renderCallout(core));

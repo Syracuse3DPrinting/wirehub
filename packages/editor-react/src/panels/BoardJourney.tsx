@@ -17,7 +17,7 @@
  * - **Guides**: the entry-guide editor (the Library's Artwork pane).
  *
  * `useBoardJourney` holds what the steps share (the art, the build file and
- * its draft); `BoardJourneyStrip` is the step bar and `BoardJourneyStep` the
+ * its draft); `BoardJourneyChecklist` is the Overview checklist and `BoardJourneyStep` the
  * open step, so the Library places them without restructuring its detail.
  */
 
@@ -418,42 +418,44 @@ function StateIcon(props: { state: StepStatus['state'] }): JSX.Element {
   return <IconCircleDashed size={13} stroke={2} className="cs-bj-st is-todo" aria-hidden="true" />;
 }
 
-export function BoardJourneyStrip(props: { journey: BoardJourney; tab: string; onTab: (tab: string) => void }): JSX.Element {
+/** A step's state icon, for the Definition tab's step tabs. */
+export function JourneyStateIcon(props: { journey: BoardJourney; tab: string }): JSX.Element | null {
+  if (!props.journey.loaded) return null;
+  const step = JOURNEY_STEPS.find((s) => s.tab === props.tab);
+  const status = step === undefined ? undefined : props.journey.steps.find((s) => s.id === step.id);
+  return status === undefined ? null : <StateIcon state={status.state} />;
+}
+
+/**
+ * The board's setup as a compact checklist on its Overview: each step with its state and one-word
+ * note; a step opens in the Definition tab.
+ */
+export function BoardJourneyChecklist(props: { journey: BoardJourney; onStep: (tab: string) => void }): JSX.Element {
   const { journey } = props;
-  const ready = journey.steps.length > 0 && journey.steps.every((s) => s.state === 'done' || s.state === 'none');
+  const left = journey.steps.filter((s) => s.state === 'todo' || s.state === 'warn').length;
+  const ready = journey.steps.length > 0 && left === 0;
   return (
-    <nav className="cs-bj-strip" aria-label="board steps">
-      <ol>
-        {JOURNEY_STEPS.map((step, n) => {
-          // neutral until the art and build files are in: no state, no picked step
+    <Section
+      id="board-setup"
+      title="Setup"
+      testId="board-setup"
+      summary={!journey.loaded ? '…' : <span className={ready ? 'cs-bj-ready' : 'cs-bj-left'} title={ready ? 'Every step is done: the builder draws this board from its art, pads and builds' : 'Steps left to do'}>{ready ? 'ready' : `${left} to do`}</span>}
+    >
+      <ul className="cs-bj-check">
+        {JOURNEY_STEPS.map((step) => {
           const status = journey.loaded ? journey.steps.find((s) => s.id === step.id) : undefined;
           return (
             <li key={step.id}>
-              <button
-                type="button"
-                aria-current={journey.loaded && props.tab === step.tab ? 'step' : undefined}
-                className={classes(journey.loaded && props.tab === step.tab && 'is-on', status !== undefined && `is-${status.state}`)}
-                title={status?.title}
-                onClick={() => props.onTab(step.tab)}
-              >
-                <span className="cs-bj-n">{n + 1}</span>
+              <button type="button" className={classes(status !== undefined && `is-${status.state}`)} title={status?.title} onClick={() => props.onStep(step.tab)}>
+                {status === undefined ? <span className="cs-bj-st" /> : <StateIcon state={status.state} />}
                 <span className="cs-bj-name">{step.label}</span>
-                {status === undefined ? null : <StateIcon state={status.state} />}
                 <span className="cs-bj-note">{status?.note}</span>
               </button>
             </li>
           );
         })}
-      </ol>
-      {!journey.loaded ? null : (
-        <span className={classes('cs-chip', ready && 'is-done')} title={ready ? 'Every step is done: the builder draws this board from its art, pads and builds' : 'Steps left to do'}>
-          {ready ? 'ready' : `${journey.steps.filter((s) => s.state === 'todo' || s.state === 'warn').length} to do`}
-        </span>
-      )}
-      <button type="button" className={classes('cs-bj-deftab', props.tab === 'definition' && 'is-on')} aria-pressed={props.tab === 'definition'} onClick={() => props.onTab('definition')}>
-        Definition
-      </button>
-    </nav>
+      </ul>
+    </Section>
   );
 }
 

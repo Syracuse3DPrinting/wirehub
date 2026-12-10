@@ -47,6 +47,8 @@ import { pgLockStore } from './locks.ts';
 import { pgPrefsStore } from './user-prefs.ts';
 import { memoryPrefsStore } from '../user-prefs.ts';
 import { pgInventoryStore } from './inventory.ts';
+import { pgChangeStore } from './changes.ts';
+import { memoryChangeStore } from '../changes/store.ts';
 import { memoryInventoryStore } from '../inventory/store.ts';
 import { pgUnitTestStore } from './unit-tests.ts';
 import { memoryUnitTestStore } from '../units/store.ts';
@@ -65,7 +67,12 @@ import { moduleJobKinds } from '../jobs/module-queues.ts';
 import { bossJobRunner, lastBeat, pgJobHandlers, pgJobStore, startBoss } from './jobs.ts';
 import { deliveredEventHub, type EventHub } from '../events.ts';
 import { blobObjectKey } from './keys.ts';
-import { SnapshotCache, type Snapshot } from './snapshot.ts';
+import { nextDailyRun, readPendingCleanup } from './gc.ts';
+import { SnapshotCache, loadSnapshot, type Snapshot } from './snapshot.ts';
+import { pgSearchIndex } from './search.ts';
+import { pgIdempotencyStore } from './idempotency.ts';
+import { ensureItemAttrs, matchItemAttrs } from './item-attrs.ts';
+import { WORKING, ensureLines, storedLines, whereUsedDesigns } from './structure.ts';
 import type { RuntimeSettings } from '../runtime-settings.ts';
 import {
   pgAssetStore,
@@ -137,6 +144,8 @@ export function pgWorkbenchDeps(options: PgDepsOptions): WorkbenchDeps {
     ...(options.db === undefined ? {} : { moduleMigrationStatus: (id: string, files: readonly { path: string; sha256: string }[]) => pendingPinnedMigrations(options.db!, id, files.map((f) => ({ name: f.path.split('/').at(-1)!.slice(0, -4), sha256: f.sha256 }))) }),
     loadDb: async () => (await cache.get()).catalog.loadDb(),
     catalogVersion: () => cache.version(),
+    // every change set moves the head version: the snapshot holds the whole catalog
+    snapshotVersion: () => cache.version(),
     // which records came from a pack: the install record (packs.json) the database holds beside the catalog
     installedPacks: async () => {
       const text = (await cache.get()).source.read('packs.json');
@@ -177,6 +186,22 @@ export function pgWorkbenchDeps(options: PgDepsOptions): WorkbenchDeps {
     inventory: options.db !== undefined ? pgInventoryStore(options.db, cache.orgId) : memoryInventoryStore(),
     unitTests: options.db !== undefined ? pgUnitTestStore(options.db, cache.orgId) : memoryUnitTestStore(),
     offers: options.db !== undefined ? pgOfferStore(options.db, cache.orgId) : memoryOfferStore(),
+    changes: options.db !== undefined ? pgChangeStore(options.db, cache.orgId) : memoryChangeStore(),
+    // where used and stored structure lines, from the 0041 projection while it is current at the read's version
+    ...(options.db === undefined
+      ? {}
+      : {
+          structure: {
+            whereUsed: async (kind: string, id: string) => whereUsedDesigns(options.db!, cache.orgId, kind, id, await cache.version()),
+            lines: async (kind: string, id: string, rev?: number) => storedLines(options.db!, cache.orgId, kind as never, id, rev ?? WORKING, await cache.version()),
+          },
+          // attribute filters, from the 0042 index while it is current at the read's version
+          itemAttrs: { match: async (filters) => matchItemAttrs(options.db!, cache.orgId, filters, await cache.version()) },
+          // GET /api/search over the record indexes (search.ts)
+          search: pgSearchIndex(options.db, cache.orgId),
+          // stored answers of retried POSTs (idempotency.ts)
+          idempotency: pgIdempotencyStore(options.db, cache.orgId),
+        }),
     ...(options.events === undefined ? {} : { events: options.events }),
     modules: options.modules ?? registry,
   };
@@ -278,6 +303,18 @@ export async function openPgBackend(env: Record<string, string | undefined>, opt
         throw new PgConfigError(`The catalog holds ${snapshot.rows.blobs.length} binary file(s) in the blob store; set WIREHUB_BLOBS (s3 or fs:<dir>) to serve them.`);
       }
       if (options.listen !== false) await cache.listen(config.url, events).catch((error: unknown) => console.warn(`[pg] LISTEN unavailable: ${error instanceof Error ? error.message : String(error)}`));
+      // structure lines (0041): built once for a hub that has none current; until then where-used asks the model
+      void ensureLines(handle.db, id, async (version) => ((await cache.get()).version === version ? (await cache.get()).catalog : (await loadSnapshot(handle.db, id)).catalog))
+        .then((done) => {
+          if (done === 'built') console.log('[pg] structure lines built');
+        })
+        .catch((error: unknown) => console.warn(`[pg] structure lines not built: ${error instanceof Error ? error.message : String(error)}`));
+      // the attribute index (0042): built once for a hub that has none current; until then filters read the records
+      void ensureItemAttrs(handle.db, id)
+        .then((done) => {
+          if (done === 'built') console.log('[pg] attribute index built');
+        })
+        .catch((error: unknown) => console.warn(`[pg] attribute index not built: ${error instanceof Error ? error.message : String(error)}`));
       const real = pgWorkbenchDeps({ cache, db: handle.db, events, ...(options.blobs === undefined ? {} : { blobs: options.blobs }), ...(options.depictionsDir === undefined ? {} : { depictionsDir: options.depictionsDir }) });
       // jobs (Phase C): recorded in job_run; run by the worker through pg-boss, or here
       const store = pgJobStore(handle.db, id);
@@ -306,6 +343,11 @@ export async function openPgBackend(env: Record<string, string | undefined>, opt
         runner,
         kinds,
         ...(jobMode === 'worker' ? { worker: () => lastBeat(handle.db, id) } : {}),
+        cleanup: async () => {
+          const pending = await readPendingCleanup(handle.db, id);
+          const next = nextDailyRun(liveEnv().WIREHUB_GC_CRON ?? '30 4 * * *', new Date(), liveEnv().TZ ?? 'UTC');
+          return { ...pending, ...(next === undefined ? {} : { nextRunAt: next.toISOString() }) };
+        },
         stageInput: async (bytes) => ({ ...(await stageImportInput(bytes, options.blobs, id)) }),
         // a job naming a design records the exact inputs it starts from
         captureInputs: jobInputCapture(() => real),

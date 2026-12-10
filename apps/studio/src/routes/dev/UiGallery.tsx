@@ -9,10 +9,11 @@ import { IconBolt, IconCopy, IconPlus, IconSearch, IconTrash } from '@tabler/ico
 import {
   Badge, BeamArt, Button, Callout, Checkbox, Chip, Combobox, ConfirmDialog, DataTable, Dialog, Drawer, EmptyState, Field, FileDrop, FilterMenu, HelpTip, IconButton, Input, Kbd, KeyValues, Menu, NumberInput,
   PageHeader, Popover, PortalContainerContext, RadioGroup, SegmentedControl, Select, SidePanel, Skeleton, StatusDot, Switch, Tab, TabList, TabPanel, Tabs, Textarea, Toolbar, Tooltip, notify,
-  FindingsChip, FindingsList, Section, SectionAdds,
+  FindingsChip, FindingsList, LifecycleChip, LifecycleMenu, Section, SectionAdds,
   type ControlSize, type DataColumn, type Finding,
 } from '@wirehub/editor-react';
 import { useState, type JSX, type ReactNode } from 'react';
+import { LIFECYCLE_STATES, type LifecycleState } from '@wirehub/model';
 
 const GAUGES = [
   { value: '22', label: '22 AWG' },
@@ -122,6 +123,7 @@ function Sampler(): JSX.Element {
   const [confirm, setConfirm] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [tags, setTags] = useState(['shielded', 'twisted']);
+  const [lifecycle, setLifecycle] = useState<LifecycleState>('draft');
   const [picked, setPicked] = useState<string>('');
   const sizes: ControlSize[] = ['xs', 'sm', 'md'];
 
@@ -182,6 +184,12 @@ function Sampler(): JSX.Element {
           <TabPanel value="parts" style={{ padding: '8px 0', fontSize: 'var(--fs-sm)', color: 'var(--dim)' }}>Connectors, boards and components.</TabPanel>
           <TabPanel value="wires" style={{ padding: '8px 0', fontSize: 'var(--fs-sm)', color: 'var(--dim)' }}>Four wires.</TabPanel>
         </Tabs>
+      </Row>
+      <Row title="LifecycleChip, LifecycleMenu">
+        {LIFECYCLE_STATES.map((state) => <LifecycleChip key={state} lifecycle={state} />)}
+        <LifecycleChip lifecycle="released" revision="Rev 3" />
+        <LifecycleMenu lifecycle={lifecycle} onChange={setLifecycle} revision="Rev 4-PT1" />
+        <LifecycleMenu lifecycle={lifecycle} onChange={setLifecycle} owner />
       </Row>
       <Row title="Chip, Badge, StatusDot">
         <Chip>connector</Chip>

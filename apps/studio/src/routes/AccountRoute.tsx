@@ -13,6 +13,7 @@ import { request } from '../persistence.browser.ts';
 import { useStudio } from '../studio-context.tsx';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
 import { TokensPanel } from './TokensPanel.tsx';
+import { NotificationPrefs } from '../changes/NotificationPrefs.tsx';
 
 const ROLE: Readonly<Record<string, string>> = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' };
 
@@ -73,6 +74,7 @@ function MyAccount({ error }: { error?: string }): JSX.Element {
           ))}
         </div>
       )}
+      <NotificationPrefs />
       <div className="flex gap-2">
         <Link to="/account/tokens" className="cs-ui-btn no-underline" data-variant="secondary">
           API tokens

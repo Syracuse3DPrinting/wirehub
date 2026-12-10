@@ -17,10 +17,10 @@ import { newRecordId } from '../display.ts';
 import { InfoTip } from '../shell/InfoTip.tsx';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, type JSX } from 'react';
 import { toast } from 'sonner';
-import { deriveCable, resolve, resolveDevice, suggestStocks, validateDesign, type CableOption, type ConditioningRecipe, type DeviceProfile, type ResolveQuery } from '@wirehub/model';
+import { deriveCable, lifecycleOf, resolve, resolveDevice, suggestStocks, validateDesign, type CableOption, type ConditioningRecipe, type DeviceProfile, type ResolveQuery } from '@wirehub/model';
 
 import { dbKey } from '../queries.ts';
 import { decideProposal, fetchPairProposals, fetchProposalDecisions, resolverKey, resolverQuery, saveResolverList, saveResolverPolicy, type ProposalRow, type ResolverList, type ResolverView } from '../resolver.browser.ts';
@@ -38,7 +38,9 @@ const SUGGESTED = '__suggested__';
 type Tab = 'which' | 'proposals' | 'library';
 
 export function ResolverRoute(): JSX.Element {
-  const [tab, setTab] = useState<Tab>('which');
+  const navigate = useNavigate();
+  const tab: Tab = (useSearch({ strict: false }) as { tab?: Tab }).tab ?? 'which';
+  const setTab = (next: Tab): void => void navigate({ to: '/resolver', search: next === 'which' ? {} : { tab: next } });
   return (
     <Page testId="resolver">
       <RouteHeader title="Find a design" />
@@ -142,7 +144,7 @@ function FindCable({ onOpenDevices }: { onOpenDevices: () => void }): JSX.Elemen
   const studio = useStudio();
   const navigate = useNavigate();
   const db = studio.db;
-  const ends = useMemo(() => (db.devices ?? []).filter((d) => resolveDevice(db.devices, d.id)?.board === undefined && d.status !== 'retired'), [db.devices]);
+  const ends = useMemo(() => (db.devices ?? []).filter((d) => resolveDevice(db.devices, d.id)?.board === undefined && lifecycleOf(d) !== 'obsolete'), [db.devices]);
   const [src, setSrc] = useState({ device: '', port: '' });
   const [dst, setDst] = useState({ device: '', port: '' });
   const [chosen, setChosen] = useState<string | undefined>(undefined);

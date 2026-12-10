@@ -11,6 +11,7 @@
  */
 
 import { McpServer, ResourceTemplate, type CallToolResult } from '@modelcontextprotocol/server';
+import { PAPER_IDS, TITLE_BLOCK_CHOICES } from '@wirehub/docs';
 import * as z from 'zod';
 
 import type { ApiAnswer, ApiClient } from './api-client.ts';
@@ -18,7 +19,7 @@ import type { ApiAnswer, ApiClient } from './api-client.ts';
 export const MCP_SERVER_NAME = 'wirehub';
 export const MCP_SERVER_VERSION = '0.1.0';
 
-const DEFINITION_KINDS = ['connectors', 'components', 'wires', 'pcbas', 'bodies', 'interfaces', 'mechanicals', 'kits'] as const;
+const DEFINITION_KINDS = ['connectors', 'components', 'wires', 'pcbas', 'bodies', 'interfaces', 'mechanicals', 'kits', 'items'] as const;
 /** a text document bigger than this is cut, with a note and the address to fetch it whole */
 const MAX_TEXT = 200_000;
 /** a binary document bigger than this is not inlined, only addressed */
@@ -40,8 +41,21 @@ export const GUIDE = `WireHub over MCP — how the tools fit together.
 - Every committed write is a change set in History, attributed to the token's person; any record can be
   restored from there. Saving a version or releasing stays a person's deliberate act in the app.
 - Documents (schematic, build-sheet, bom, test-spec, drawing, labels, formboard) render from the stored
-  design: generate_document returns text formats inline and small binaries as embedded resources.
+  design: generate_document returns text formats inline and small binaries as embedded resources;
+  generate_wire_spec renders a wire stock's spec sheet. Both take titleBlock (studio, ansi, iso) to
+  preview a sheet in another title block layout without saving anything. generate_cutaway renders the
+  cable cutaway alone (svg with outlined text, transparent png, pdf; callouts false for the bare picture).
+- Items and structure: list_item_types and list_items read every type's records; get_structure reads a
+  design's, kit's or board's indented BOM, compare_structure what changed between two versions or revisions.
+- Change control: list_changes and get_change read change orders and deviations (impact: where used,
+  stock); submitting, approving and releasing one stays a person's act in the app.
 - Jobs: list_jobs, get_job, submit_job, cancel_job. A job runs in the background; poll get_job.
+- Tool runs: run_tool starts a record's tool stage (board-outputs, enclosure, firmware, slice,
+  device-export) and returns its job; poll get_job, then get_tool_outputs lists the runs and output
+  files. A tool-run grant (scope tools:run) starts these and cancels jobs, and changes no records.
+- CAD publish: publish_cad sends a CAD tool's reviewed revision as library records (dryRun first; scope
+  imports:write). It never releases anything. get_fit_context reads what a mold or shell has to fit;
+  a part published with that context's sha256 is bound to the slot (never placed in the design: a person does).
 - Your writes form one checkpoint in History (all change sets made with this token): the person reviews
   them together and can undo them together. whoami names it. You cannot undo it yourself.
 - Explore: explore lists ranked combinations for a requirement (connect two devices, or enclose a board),
@@ -95,7 +109,7 @@ export function mergePatch(target: unknown, patch: unknown): unknown {
 
 /** The fields of a library record worth showing in a list. */
 function itemRow(kind: string, record: Record<string, unknown>, etag?: string): Record<string, unknown> {
-  const keep = ['id', 'label', 'name', 'partNumber', 'mpn', 'manufacturer', 'revision', 'family', 'status'];
+  const keep = ['id', 'label', 'name', 'partNumber', 'mpn', 'manufacturer', 'revision', 'family', 'status', 'lifecycle'];
   const row: Record<string, unknown> = { kind };
   for (const key of keep) if (record[key] !== undefined && typeof record[key] !== 'object') row[key] = record[key];
   if (etag !== undefined) row['etag'] = etag;
@@ -122,6 +136,89 @@ function coverOf(answer: ApiAnswer | undefined): Record<string, unknown> | undef
 const etagSchema = z.string().min(1).describe('The etag you read with the record (sent as If-Match).');
 const dryRunSchema = z.boolean().optional().describe('Preview the change set without writing anything (default false).');
 const designId = z.string().min(1).max(120).describe('A design id (kebab-case).');
+
+/* ------------------------------ tool runs ------------------------------ */
+
+/** The tool stages `run_tool` starts: the same POST a record's panel sends in the app. */
+/** The title block layout one render is drawn in (the API's `?titleBlock=`). */
+const titleBlockSchema = z
+  .enum(TITLE_BLOCK_CHOICES)
+  .optional()
+  .describe('Draw this render\'s frame in another title block layout: studio, ansi or iso; default (or leaving it out) is the hub\'s setting (Settings › Documents). Nothing is saved.');
+
+function withQuery(path: string, params: Record<string, string | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined) query.set(k, v);
+  return query.size > 0 ? `${path}?${query}` : path;
+}
+
+/** The route `generate_document` renders through. */
+export function documentPath(id: string, kind: string, options: { format?: string | undefined; rev?: string | undefined; titleBlock?: string | undefined } = {}): string {
+  return withQuery(`/api/designs/${encodeURIComponent(id)}/documents/${encodeURIComponent(kind)}`, { format: options.format, rev: options.rev, titleBlock: options.titleBlock });
+}
+
+/** The route `generate_wire_spec` renders through. */
+export function wireSpecPath(id: string, options: { format?: string | undefined; paper?: string | undefined; titleBlock?: string | undefined } = {}): string {
+  return withQuery(`/api/definitions/wires/${encodeURIComponent(id)}/wire-spec`, { format: options.format, paper: options.paper, titleBlock: options.titleBlock });
+}
+
+/** The route `generate_cutaway` renders through: a stock's, or what a design's drawing prints. */
+export function cutawayPath(options: { wire?: string | undefined; design?: string | undefined; segment?: string | undefined; rev?: string | undefined; format?: string | undefined; callouts?: boolean | undefined; scale?: number | undefined }): string {
+  const query = { format: options.format, callouts: options.callouts === false ? '0' : undefined, scale: options.scale === undefined ? undefined : String(options.scale) };
+  if (options.design !== undefined) return withQuery(`/api/designs/${encodeURIComponent(options.design)}/cutaway`, { ...query, segment: options.segment, rev: options.rev });
+  return withQuery(`/api/definitions/wires/${encodeURIComponent(options.wire ?? '')}/cutaway`, query);
+}
+
+/** A rendered sheet as a tool answer: text inline (cut when huge), small binaries embedded, big ones addressed. */
+function rendered(answer: ApiAnswer, at: { id: string; kind: string; path: string; uri: string; caveats?: unknown }): CallToolResult {
+  const { id, kind, path, uri } = at;
+  const extra = at.caveats === undefined ? {} : { caveats: at.caveats };
+  const mimeType = answer.contentType.split(';')[0] ?? 'application/octet-stream';
+  const bytes = answer.bytes ?? new TextEncoder().encode(JSON.stringify(answer.body));
+  const textual = /^(text\/|image\/svg|application\/(json|xml))/.test(mimeType);
+  if (textual) {
+    const text = new TextDecoder().decode(bytes);
+    const cut = text.length > MAX_TEXT;
+    return {
+      content: [
+        { type: 'text', text: JSON.stringify({ id, kind, mimeType, bytes: bytes.byteLength, path, ...extra, ...(cut ? { truncated: true, hint: `Fetch ${path} with the same token for the whole file.` } : {}) }) },
+        { type: 'resource', resource: { uri, mimeType, text: cut ? text.slice(0, MAX_TEXT) : text } },
+      ],
+    };
+  }
+  if (bytes.byteLength > MAX_BLOB) return json({ id, kind, mimeType, bytes: bytes.byteLength, path, ...extra, hint: `Too big to inline: fetch ${path} with the same token.` });
+  return {
+    content: [
+      { type: 'text', text: JSON.stringify({ id, kind, mimeType, bytes: bytes.byteLength, path, ...extra }) },
+      { type: 'resource', resource: { uri, mimeType, blob: Buffer.from(bytes).toString('base64') } },
+    ],
+  };
+}
+
+export const TOOL_STAGES = ['board-outputs', 'enclosure', 'firmware', 'slice', 'device-export'] as const;
+export type ToolStage = (typeof TOOL_STAGES)[number];
+
+/** Where a tool stage runs (POST), where its record's runs and outputs are read (GET), and the record in the app. */
+export function toolStageRoute(stage: ToolStage, id: string): { run: string; outputs: string; uiPath: string } {
+  const e = encodeURIComponent(id);
+  switch (stage) {
+    case 'board-outputs':
+      return { run: `/api/tool-outputs/pcbas/${e}`, outputs: `/api/tool-outputs/pcbas/${e}`, uiPath: `/library/pcbas/${e}` };
+    case 'enclosure':
+      return { run: `/api/enclosures/${e}/generate`, outputs: `/api/enclosures/${e}`, uiPath: `/library/mechanicals/${e}` };
+    case 'firmware':
+      return { run: `/api/firmware/${e}/compile`, outputs: `/api/firmware/${e}`, uiPath: `/firmware/${e}` };
+    case 'slice':
+      return { run: `/api/print/mechanicals/${e}`, outputs: `/api/print/mechanicals/${e}`, uiPath: `/library/mechanicals/${e}` };
+    case 'device-export':
+      return { run: `/api/devices/${e}/exports`, outputs: `/api/devices/${e}/exports`, uiPath: `/cables/${e}` };
+  }
+}
+
+const stageSchema = z
+  .enum(TOOL_STAGES)
+  .describe('board-outputs (a board: KiCad renders, 3D, fabrication files), enclosure (a shell generated from its saved parameters), firmware (a firmware project compiled), slice (a printable part sliced, FDM or resin), device-export (a device design\'s assembly exported).');
+const stageIdSchema = z.string().min(1).max(120).describe('The record: a board (pcbas) id, a shell (mechanicals) id, a firmware project id, a mechanical id to slice, or a device design id.');
 
 /* ------------------------------ the server ------------------------------ */
 
@@ -174,7 +271,7 @@ export function createWireHubMcpServer(api: ApiClient): McpServer {
       const max = limit ?? 100;
       return json({
         total: rows.length,
-        designs: rows.slice(0, max).map((d) => ({ id: d['id'], label: d['label'], status: d['status'], source: d['source'], destination: d['destination'], uiPath: `/cables/${String(d['id'])}` })),
+        designs: rows.slice(0, max).map((d) => ({ id: d['id'], label: d['label'], status: d['status'], lifecycle: d['lifecycle'], source: d['source'], destination: d['destination'], uiPath: `/cables/${String(d['id'])}` })),
         ...(rows.length > max ? { truncated: true } : {}),
       });
     },
@@ -184,11 +281,25 @@ export function createWireHubMcpServer(api: ApiClient): McpServer {
     'search_library',
     {
       title: 'Search the library',
-      description: `Library items (${DEFINITION_KINDS.join(', ')}) whose id, label, part number, maker or description contain all the words.`,
+      description: `Library items (${DEFINITION_KINDS.join(', ')}) that answer to the query, best first: part number, name, id, maker and customer numbers, aliases, tags and attribute values (on a Postgres hub, the server's search, GET /api/search); on a file hub, those whose id, label, part number, maker or description contain all the words.`,
       inputSchema: z.object({ query: z.string().optional(), kind: z.enum(DEFINITION_KINDS).optional(), limit: z.number().int().min(1).max(500).optional() }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ query, kind, limit }) => {
+      const max = limit ?? 50;
+      // the server's ranked search where the hub has one (Postgres); a file hub answers 501 and is filtered here
+      if (query !== undefined && query.trim() !== '') {
+        const searched = await api.call('GET', `/api/search?q=${encodeURIComponent(query.trim())}&limit=${Math.min(max, 500)}`);
+        if (searched.ok) {
+          const body = (searched.body ?? {}) as { total?: number; results?: Record<string, unknown>[] };
+          const rows = (body.results ?? [])
+            .map((r) => ({ r, list: /^\/library\/([^/]+)\//.exec(String(r['ui'] ?? ''))?.[1] }))
+            .filter(({ list }) => list !== undefined && (kind === undefined || list === kind))
+            .map(({ r, list }) => ({ kind: list, type: r['type'], id: r['id'], label: r['label'], ...(r['partNumber'] === undefined ? {} : { partNumber: r['partNumber'] }), lifecycle: r['lifecycle'], match: r['match'], uiPath: r['ui'] }));
+          return json({ total: rows.length, items: rows, ...((body.total ?? 0) > max ? { truncated: true } : {}) });
+        }
+        if (searched.status !== 501) return refused(searched, 'searching the library');
+      }
       const kinds = kind === undefined ? DEFINITION_KINDS : [kind];
       const found: Record<string, unknown>[] = [];
       for (const k of kinds) {
@@ -197,7 +308,6 @@ export function createWireHubMcpServer(api: ApiClient): McpServer {
         const body = (answer.body ?? {}) as { records?: Record<string, unknown>[]; etags?: Record<string, string> };
         for (const record of body.records ?? []) if (matches(record, query ?? '')) found.push(itemRow(k, record, body.etags?.[String(record['id'])]));
       }
-      const max = limit ?? 50;
       return json({ total: found.length, items: found.slice(0, max), ...(found.length > max ? { truncated: true } : {}) });
     },
   );
@@ -382,43 +492,71 @@ export function createWireHubMcpServer(api: ApiClient): McpServer {
     'generate_document',
     {
       title: 'Generate a document',
-      description: 'Render one document of a design (schematic, build-sheet, bom, test-spec, drawing, labels, formboard) as the editor would download it. Text formats (svg, html, csv) come back inline; pdf/png come back as an embedded resource when small.',
+      description: 'Render one document of a design (schematic, build-sheet, bom, test-spec, drawing, labels, formboard) as the editor would download it. Text formats (svg, html, csv) come back inline; pdf/png come back as an embedded resource when small. A drawing also answers `caveats`: the text of its CHECK block (what the sheet could not settle). titleBlock draws this one render\'s frame in another title block layout (a preview: nothing is saved, and a saved revision is rendered fresh rather than served from its stored release render).',
       inputSchema: z.object({
         id: designId,
         kind: z.string().min(1),
         format: z.enum(['html', 'svg', 'pdf', 'csv', 'png', 'lbx']).optional(),
         rev: z.string().optional().describe('A saved revision, or "latest"; default the working copy.'),
+        titleBlock: titleBlockSchema,
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ id, kind, format, rev }) => {
-      const query = new URLSearchParams();
-      if (format !== undefined) query.set('format', format);
-      if (rev !== undefined) query.set('rev', rev);
-      const path = `/api/designs/${encodeURIComponent(id)}/documents/${encodeURIComponent(kind)}${query.size > 0 ? `?${query}` : ''}`;
+    async ({ id, kind, format, rev, titleBlock }) => {
+      const path = documentPath(id, kind, { format, rev, titleBlock });
       const answer = await api.call('GET', path);
       if (!answer.ok) return refused(answer, `rendering ${kind} of ${id}`);
-      const mimeType = answer.contentType.split(';')[0] ?? 'application/octet-stream';
-      const uri = `wirehub://designs/${id}/documents/${kind}${format === undefined ? '' : `.${format}`}`;
-      const bytes = answer.bytes ?? new TextEncoder().encode(JSON.stringify(answer.body));
-      const textual = /^(text\/|image\/svg|application\/(json|xml))/.test(mimeType);
-      if (textual) {
-        const text = new TextDecoder().decode(bytes);
-        const cut = text.length > MAX_TEXT;
-        return {
-          content: [
-            { type: 'text', text: JSON.stringify({ id, kind, mimeType, bytes: bytes.byteLength, path, ...(cut ? { truncated: true, hint: `Fetch ${path} with the same token for the whole file.` } : {}) }) },
-            { type: 'resource', resource: { uri, mimeType, text: cut ? text.slice(0, MAX_TEXT) : text } },
-          ],
-        };
-      }
-      if (bytes.byteLength > MAX_BLOB) return json({ id, kind, mimeType, bytes: bytes.byteLength, path, hint: `Too big to inline: fetch ${path} with the same token.` });
-      return {
-        content: [
-          { type: 'text', text: JSON.stringify({ id, kind, mimeType, bytes: bytes.byteLength, path }) },
-          { type: 'resource', resource: { uri, mimeType, blob: Buffer.from(bytes).toString('base64') } },
-        ],
-      };
+      // a drawing sheet: the text of its CHECK block's caveats too (a stored revision's are the manifest's)
+      const caveats = kind === 'drawing' ? await api.call('GET', withQuery(`/api/designs/${encodeURIComponent(id)}/documents/drawing/caveats`, { rev })) : undefined;
+      const caveatList = caveats?.ok === true ? (caveats.body as { caveats?: unknown } | undefined)?.caveats : undefined;
+      return rendered(answer, { id, kind, path, uri: `wirehub://designs/${id}/documents/${kind}${format === undefined ? '' : `.${format}`}`, ...(caveatList === undefined ? {} : { caveats: caveatList }) });
+    },
+  );
+
+  server.registerTool(
+    'generate_wire_spec',
+    {
+      title: 'Generate a wire spec sheet',
+      description: 'Render a wire stock\'s spec sheet (the Library\'s Spec tab) as the editor would download it. html and svg come back inline; pdf as an embedded resource when small. titleBlock draws this one render\'s frame in another title block layout (a preview: nothing is saved).',
+      inputSchema: z.object({
+        id: z.string().min(1).max(160).describe('The wire stock\'s id (library kind wires).'),
+        format: z.enum(['html', 'svg', 'pdf']).optional(),
+        paper: z.enum(PAPER_IDS).optional().describe('Default: the hub\'s setting.'),
+        titleBlock: titleBlockSchema,
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ id, format, paper, titleBlock }) => {
+      const path = wireSpecPath(id, { format, paper, titleBlock });
+      const answer = await api.call('GET', path);
+      if (!answer.ok) return refused(answer, `rendering the spec sheet of wire ${id}`);
+      return rendered(answer, { id, kind: 'wire-spec', path, uri: `wirehub://wires/${id}/wire-spec${format === undefined ? '' : `.${format}`}` });
+    },
+  );
+
+  server.registerTool(
+    'generate_cutaway',
+    {
+      title: 'Generate the cable cutaway art',
+      description: 'Render the cable cutaway on its own — a wire stock\'s (wire), or the one a design\'s drawing prints (design; segment for another run than the trunk, rev for a saved revision). svg (text outlined, opens anywhere) comes back inline; png (transparent) and pdf as an embedded resource when small. callouts false leaves off the labelled leaders.',
+      inputSchema: z.object({
+        wire: z.string().min(1).max(160).optional().describe('The wire stock\'s id (library kind wires).'),
+        design: designId.optional(),
+        segment: z.string().min(1).max(160).optional(),
+        rev: z.string().optional().describe('With design: a saved revision, or "latest"; default the working copy.'),
+        format: z.enum(['svg', 'png', 'pdf']).optional(),
+        callouts: z.boolean().optional(),
+        scale: z.number().min(0.5).max(16).optional().describe('PNG pixels per point (default 4).'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ wire, design, segment, rev, format, callouts, scale }) => {
+      if ((wire === undefined) === (design === undefined)) return { isError: true, content: [{ type: 'text', text: 'Give wire or design (one of them).' }] };
+      const path = cutawayPath({ wire, design, segment, rev, format, callouts, scale });
+      const answer = await api.call('GET', path);
+      const id = wire ?? design ?? '';
+      if (!answer.ok) return refused(answer, `rendering the cutaway of ${id}`);
+      return rendered(answer, { id, kind: 'cutaway', path, uri: `wirehub://${wire === undefined ? 'designs' : 'wires'}/${id}/cutaway.${format ?? 'svg'}` });
     },
   );
 
@@ -501,6 +639,92 @@ export function createWireHubMcpServer(api: ApiClient): McpServer {
         if (!/no job/i.test(body.error ?? '')) return { isError: true, content: [{ type: 'text', text: 'This hub cannot cancel jobs yet; the job runs to its end.' }] };
       }
       return answer.ok ? json(answer.body) : refused(answer, `cancelling job ${id}`);
+    },
+  );
+
+  server.registerTool(
+    'run_tool',
+    {
+      title: 'Run a tool stage',
+      description:
+        'Start a tool-stage run on a record, as its panel in the app does: board outputs, enclosure generation, a firmware compile, print slicing or a device export. Needs a token with tools:run (or catalog:write). Returns the queued job and links; poll get_job, then read the results with get_tool_outputs.',
+      inputSchema: z.object({
+        stage: stageSchema,
+        id: stageIdSchema,
+        options: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe('The stage\'s own request body. board-outputs: { ops? } (default the outputs). enclosure: { design? }. firmware: { occurrence?: { design, instance }, network? }. slice: { parts?, orientation?: "as-designed"|"flat", slicer?: "prusaslicer"|"orcaslicer", printer?, material?, process?, adjustments? }. device-export: { rev? } (a saved version; default the working copy).'),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ stage, id, options }) => {
+      const route = toolStageRoute(stage, id);
+      const answer = await api.call('POST', route.run, { body: options ?? {} });
+      if (!answer.ok) return refused(answer, `starting ${stage} on ${id}`);
+      const { job, ...rest } = (answer.body ?? {}) as { job?: { id?: string; status?: string } } & Record<string, unknown>;
+      return json({
+        stage,
+        id,
+        ...(job === undefined ? {} : { job: { id: job.id, status: job.status }, jobHref: `/api/jobs/${String(job.id)}` }),
+        ...rest,
+        outputsHref: route.outputs,
+        uiPath: route.uiPath,
+        next: 'Poll get_job with the job id until it is done, then get_tool_outputs.',
+      });
+    },
+  );
+
+  server.registerTool(
+    'get_tool_outputs',
+    {
+      title: 'Read a record\'s tool runs',
+      description: 'A record\'s tool stage as its panel shows it: whether the stage can run on this hub, its recent runs with their output files (download links) and logs, and the newest job.',
+      inputSchema: z.object({ stage: stageSchema, id: stageIdSchema }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ stage, id }) => {
+      const route = toolStageRoute(stage, id);
+      const answer = await api.call('GET', route.outputs);
+      return answer.ok ? json({ stage, id, ...((answer.body ?? {}) as Record<string, unknown>), uiPath: route.uiPath }) : refused(answer, `reading ${stage} of ${id}`);
+    },
+  );
+
+  server.registerTool(
+    'publish_cad',
+    {
+      title: 'Publish a CAD revision',
+      description:
+        'Publish a saved, reviewed revision from a CAD tool as library records (boards, shells, mechanical parts, molds, wire stocks), per docs/cad-publish.md. A wire item carries stock: structure (fillers, binders and tapes as insulation with role filler | binder | tape), odMm, profile, layOrder (where cores sit), layPitch { lengthMm, hand: right | left, src } (the twist pitch; not "lay"), bendRadius { staticMm, dynamicMm, basis: rated | default, src }, bonded, colourCode, jacketMarking, massPerLength { gPerM, basis?: measured | calculated | lower-bound, src? } (a lower bound is shown as ≥). A mold item may carry mold: { body: inner | outer, pairWith: the other mold item\'s key in this same publish (stored as its record id), material, shotMassG, exits: [{ end, positionMm, direction: [x, y, z] }] }, positions and directions in the mold part\'s own STEP frame (direction is scaled to a unit vector; zero is refused). An item made against a fit context (get_fit_context) names it in fitContext and is bound to that slot (binding current or stale); publishing never places the part in the design, a person does. Send dryRun first: it writes nothing and lists the files the hub still needs (needs); then publish with data only for those. Never releases, deletes or buys. Needs a token with imports:write (or catalog:write).',
+      inputSchema: z.object({
+        manifest: z.record(z.string(), z.unknown()).describe('A wirehub.cad-publish/1 manifest: { schema, source: { system, project, revision, revisionLabel?, url?, reviewedBy? }, items: [{ key, kind, label, partNumber?, stock? (wire: structure, odMm?, profile?, layOrder?, layPitch?, bendRadius?, bonded?, colourCode?, jacketMarking?, massPerLength?), mold? (mold: body, pairWith? item key, material?, shotMassG?, exits?: [{ end, positionMm, direction }]), fitContext?: { design, target, sha256, revision? }, files: [{ role, name, sha256, bytes, data? }] }] }.'),
+        dryRun: z.boolean().optional().describe('Plan only (default false).'),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ manifest, dryRun }) => {
+      const answer = await api.call('POST', dryRun === true ? '/api/imports/cad?dryRun=1' : '/api/imports/cad', { body: manifest });
+      return answer.ok ? json(answer.body) : refused(answer, dryRun === true ? 'planning the CAD publish' : 'publishing the CAD revision');
+    },
+  );
+
+  server.registerTool(
+    'get_fit_context',
+    {
+      title: 'Read what a part has to fit',
+      description:
+        'The fit context (wirehub.fit-context/1, docs/fit-context.md) of one slot of a design, read from a saved revision (default the latest; released or a number; never the working copy): the stocks (structure, odMm, layOrder, layPitch, bendRadius with minBendRadiusMm = its static radius, massPerLength with basis, lower-bound meaning ≥), cable ends, conductor fates, housed parts and connectors (envelope { bodyMm, backshellZoneMm } and mating { face, clearanceMm? } in the frame of the connector\'s own model), each 3D model by content (model.sha256 is the hash of the served bytes, built models included). Its sha256 covers only target, stocks, ends, conductors, housed, connectors and processes, so a new revision that changes none of them leaves bound parts current. Design the part against it and publish it with publish_cad naming fitContext: { design, target, sha256 }. Unknown facts are null, never guessed; ends[].exit is always null (how a cable leaves is a CAD design choice).',
+      inputSchema: z.object({
+        id: z.string().min(1).describe('The design id.'),
+        target: z.string().min(1).describe('The slot: breakout:<breakout id>, end:<segment id>@<a|b> or shell:<mechanical instance id>.'),
+        rev: z.union([z.number().int().min(0), z.literal('latest'), z.literal('released')]).optional().describe('The saved revision: latest (the default), released, or a number. There is no working-copy option.'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ id, target, rev }) => {
+      const query = new URLSearchParams({ target, ...(rev === undefined ? {} : { rev: String(rev) }) });
+      const answer = await api.call('GET', `/api/designs/${encodeURIComponent(id)}/fit-context?${query.toString()}`);
+      return answer.ok ? json(answer.body) : refused(answer, `reading the fit context of ${target} on ${id}`);
     },
   );
 
@@ -599,6 +823,128 @@ export function createWireHubMcpServer(api: ApiClient): McpServer {
       if (dryRun === true) return json({ written: false, preview: preview(answer.body) });
       const body = (answer.body ?? {}) as { picked?: { kind: string; id: string }; uiPath?: string; combo?: unknown };
       return json({ written: true, picked: body.picked, combo: body.combo, etag: answer.etag, uiPath: body.uiPath });
+    },
+  );
+
+  server.registerTool(
+    'list_item_types',
+    {
+      title: 'List item types',
+      description: 'Every item type of this hub (the built-ins and the hub\'s own custom types): its list, numbering, attributes, lifecycle states and how many records it has.',
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      const answer = await api.call('GET', '/api/item-types');
+      if (!answer.ok) return refused(answer, 'listing item types');
+      const types = ((answer.body ?? {}) as { types?: Record<string, unknown>[] }).types ?? [];
+      return json({ types: types.map(({ etag: _etag, ...t }) => t) });
+    },
+  );
+
+  server.registerTool(
+    'list_items',
+    {
+      title: 'List items',
+      description: 'Summaries of the items of every type (library records, designs and custom items), filtered by type ids, lifecycle states and words; paged with cursor. A custom item\'s full record: get_library_item with kind items.',
+      inputSchema: z.object({
+        type: z.array(z.string().min(1).max(80)).optional().describe('Item type ids (connector, kit, cable, a custom type).'),
+        lifecycle: z.array(z.enum(['draft', 'released', 'superseded', 'obsolete'])).optional(),
+        query: z.string().max(200).optional(),
+        limit: z.number().int().min(1).max(1000).optional(),
+        cursor: z.string().max(80).optional(),
+        attributes: z.record(z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), z.string().max(200)).optional().describe('Attribute filters by key: a value list (red,blue) or a range (10..20, 10mm..2cm).'),
+        sort: z.string().max(80).optional().describe('label, partNumber, type, lifecycle or attr.<key>; a leading - sorts descending.'),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ type, lifecycle, query, limit, cursor, attributes, sort }) => {
+      const params = new URLSearchParams();
+      if (type !== undefined && type.length > 0) params.set('type', type.join(','));
+      if (lifecycle !== undefined && lifecycle.length > 0) params.set('lifecycle', lifecycle.join(','));
+      if (query !== undefined && query.trim() !== '') params.set('q', query);
+      if (limit !== undefined) params.set('limit', String(limit));
+      if (cursor !== undefined) params.set('cursor', cursor);
+      for (const [key, value] of Object.entries(attributes ?? {})) params.set(`attr.${key}`, value);
+      if (sort !== undefined && sort !== '') params.set('sort', sort);
+      const answer = await api.call('GET', `/api/items${params.size === 0 ? '' : `?${params}`}`);
+      if (!answer.ok) return refused(answer, 'listing items');
+      return json(answer.body);
+    },
+  );
+
+  const structureType = z.string().min(1).max(80).describe('The item type: cable, subassembly, kit, pcba, assembly (or a custom type with lines).');
+  const structureSide = z.union([z.number().int().min(0), z.literal('working')]);
+
+  server.registerTool(
+    'get_structure',
+    {
+      title: 'Read an item\'s structure',
+      description: 'The indented multi-level BOM of a design, kit or board: each row\'s level, item (label, part number), quantity, extended quantity and unit. rev reads a saved design version or library revision instead of the working copy.',
+      inputSchema: z.object({ type: structureType, id: z.string().min(1).max(160), rev: z.number().int().min(0).optional(), levels: z.number().int().min(1).max(50).optional().describe('Default: all levels.') }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ type, id, rev, levels }) => {
+      const params = new URLSearchParams();
+      if (rev !== undefined) params.set('rev', String(rev));
+      if (levels !== undefined) params.set('levels', String(levels));
+      const answer = await api.call('GET', `/api/structure/${encodeURIComponent(type)}/${encodeURIComponent(id)}${params.size === 0 ? '' : `?${params}`}`);
+      if (!answer.ok) return refused(answer, `reading the structure of ${type} ${id}`);
+      return json(answer.body);
+    },
+  );
+
+  server.registerTool(
+    'compare_structure',
+    {
+      title: 'Compare two structures',
+      description: 'What changed between two saved versions of a design (or two saved revisions of a kit or board), or one and the working copy: per child item added, removed or changed (quantity, pinned revision, designators).',
+      inputSchema: z.object({ type: structureType, id: z.string().min(1).max(160), a: structureSide, b: structureSide.optional().describe('Default: the working copy.') }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ type, id, a, b }) => {
+      const params = new URLSearchParams({ a: String(a), b: String(b ?? 'working') });
+      const answer = await api.call('GET', `/api/structure/${encodeURIComponent(type)}/${encodeURIComponent(id)}/compare?${params}`);
+      if (!answer.ok) return refused(answer, `comparing the structure of ${type} ${id}`);
+      return json(answer.body);
+    },
+  );
+
+  server.registerTool(
+    'list_changes',
+    {
+      title: 'List change orders and deviations',
+      description: 'Change orders (CO-…) and deviations (DEV-…) with their status, affected items and reviewers; filtered by kind, status or one affected record (design:<id>, definition:<kind>:<id>). Read only: review and release stay a person\'s act in the app.',
+      inputSchema: z.object({
+        kind: z.enum(['order', 'deviation']).optional(),
+        status: z.enum(['draft', 'review', 'approved', 'released', 'rejected', 'cancelled']).optional(),
+        record: z.string().max(240).optional(),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ kind, status, record }) => {
+      const params = new URLSearchParams();
+      if (kind !== undefined) params.set('kind', kind);
+      if (status !== undefined) params.set('status', status);
+      if (record !== undefined && record !== '') params.set('record', record);
+      const answer = await api.call('GET', `/api/changes${params.size === 0 ? '' : `?${params}`}`);
+      return answer.ok ? json(answer.body) : refused(answer, 'listing changes');
+    },
+  );
+
+  server.registerTool(
+    'get_change',
+    {
+      title: 'Read a change order or deviation',
+      description: 'One change order or deviation by number: its items (from and to revision labels), reviews, thread; with impact true also where each item is used, its stock and open builds.',
+      inputSchema: z.object({ number: z.string().min(1).max(40), impact: z.boolean().optional() }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ number, impact }) => {
+      const answer = await api.call('GET', `/api/changes/${encodeURIComponent(number)}`);
+      if (!answer.ok) return refused(answer, `reading ${number}`);
+      if (impact !== true) return json(answer.body);
+      const effects = await api.call('GET', `/api/changes/${encodeURIComponent(number)}/impact`);
+      return effects.ok ? json({ ...(answer.body as object), impact: effects.body }) : refused(effects, `reading the impact of ${number}`);
     },
   );
 

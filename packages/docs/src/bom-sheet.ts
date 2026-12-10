@@ -27,11 +27,11 @@ import {
 import type { DepictionSource } from '@wirehub/layout';
 import { catalogDepictions } from '@wirehub/layout';
 
-import { costLineOf, deriveCost, formatMoney, type CostSummary } from './cost.ts';
+import { costLineOf, deriveCost, formatMoney, type CostPricing, type CostSummary } from './cost.ts';
 import { deriveBom, type BomCategory, type BomLine } from './bom.ts';
 import { deriveMass, hasMassData, wireMassAt, type DesignMass, type LineMass } from './mass.ts';
 import { footHtml, headerFrameCss, headerHtml, sheetHeader, type DocumentFacts, type SheetHeader } from './bench/header.ts';
-import type { PaperId, TitleBlockStandard } from './frame/index.ts';
+import type { PaperId, TitleBlockLayoutId } from './frame/index.ts';
 import { trunkSides } from './bench/model.ts';
 import { trunkSegment, type DrawingMeta } from './drawing/model.ts';
 import { brandSheetCss } from './drawing/brand-font.ts';
@@ -39,12 +39,13 @@ import { SHEET_STYLESHEET } from './styles.ts';
 import { BENCH_STYLESHEET } from './bench/styles.ts';
 import { compareStrings, escapeHtml, escapeMarkdownCell, facts } from './text.ts';
 import { num } from './units.ts';
+import { cutWithRuns, runsOfTrunk } from './runs.ts';
 
 /* ------------------------------------------------------------------ *
  * Model
  * ------------------------------------------------------------------ */
 
-export type BomSection = 'subassemblies' | 'boards' | 'connectors' | 'terminations' | 'wire' | 'shells' | 'discretes';
+export type BomSection = 'subassemblies' | 'boards' | 'connectors' | 'terminations' | 'wire' | 'shells' | 'discretes' | 'items';
 
 export const BOM_SECTIONS: readonly { id: BomSection; title: string }[] = [
   { id: 'subassemblies', title: 'Sub-assemblies' },
@@ -54,6 +55,8 @@ export const BOM_SECTIONS: readonly { id: BomSection; title: string }[] = [
   { id: 'wire', title: 'Wire' },
   { id: 'shells', title: 'Shells & hardware' },
   { id: 'discretes', title: 'Discrete parts' },
+  // an assembly's other children (labels, packaging, documents, kits): a design's BOM never has one
+  { id: 'items', title: 'Other items' },
 ];
 
 const SECTION_OF: Readonly<Record<BomCategory, BomSection>> = {
@@ -137,6 +140,8 @@ export interface BomSheet {
   cost?: CostSummary;
   /** derived mass per line and for one unit; absent when no part has a recorded mass */
   mass?: DesignMass;
+  /** what the sheet is of, for its wording (`design` when absent; an item BOM says `item`) */
+  subject?: string;
 }
 
 export interface BomSheetOptions {
@@ -156,9 +161,11 @@ export interface BomSheetOptions {
   explode?: boolean;
   /** cables in the build: quantity breaks in the cost roll-up are read at this (default 1) */
   buildQty?: number;
+  /** planning prices for the cost roll-up (`CostPricing`): live sheets only, never a saved revision's */
+  pricing?: CostPricing;
   /** the paper the sheet prints on, the title-block layout and the checker (the shared frame, `frame/`) */
   paper?: PaperId;
-  titleBlock?: TitleBlockStandard;
+  titleBlock?: TitleBlockLayoutId;
   checked?: string;
   /** internal: the designs whose BOM is being costed above this one (a sub-assembly's roll-up), a cycle guard */
   assemblyStack?: readonly string[];
@@ -211,7 +218,8 @@ export function sheetHeaderOf(design: CableDesign, db: Db, options: BomSheetOpti
 
 export function deriveBomSheet(design: CableDesign, db: Db, options: BomSheetOptions = {}): BomSheet {
   const header = sheetHeaderOf(design, db, options, 'BILL OF MATERIALS');
-  const bom = deriveBom(design, db, options.explode === true ? { explode: true } : {});
+  // identical parts share a line, as on the drawing sheet; a revision released before (its sidecar carries `rules`) keeps the fold it was released with
+  const bom = deriveBom(design, db, { ...(options.explode === true ? { explode: true } : {}), ...(options.drawing?.rules === undefined || options.drawing.rules === 'bands-1' || options.drawing.rules === 'bands-2' || options.drawing.rules === 'bands-3' || options.drawing.rules === 'bands-4' || options.drawing.rules === 'bands-5' || options.drawing.rules === 'bands-6' || options.drawing.rules === 'bands-7' ? { groupParts: true } : {}) });
   const source = depictionSourceOf(options.depictions);
   const variations = header.variation !== undefined ? [header.variation] : header.variations.filter(() => header.family !== undefined);
   const products = header.productPn !== undefined ? [header.productPn] : variations.map((v) => v.pn);
@@ -261,16 +269,22 @@ export function deriveBomSheet(design: CableDesign, db: Db, options: BomSheetOpt
     // a line folded from several places (two occurrences of one board) names an end only when they all sit there
     const placed = new Set(line.provenance.map((p) => sides.get(placeOf(p))));
     const side = placed.size === 1 ? sides.get(id) : undefined;
+    // a grouped line of one part at both ends says so (its places are listed by instance)
+    if (placed.size > 1 && line.grouped === true && [...placed].every((p) => p === 'a' || p === 'b')) return 'Both ends';
     if (placed.size > 1) return line.location;
     const end = side === 'a' ? 'Source end' : side === 'b' ? 'Destination end' : undefined;
-    const role = design.instances.connectors.find((c) => c.id === id)?.role;
+    // a line of one part serving several roles (two identical plugs grouped) names the end alone
+    const roles = [...new Set(line.provenance.map((p) => design.instances.connectors.find((c) => c.id === placeOf(p))?.role))];
+    const role = roles.length === 1 ? roles[0] : undefined;
     return facts([end, line.category === 'connector' || line.category === 'termination' ? role : undefined]) || line.location;
   };
 
   const trunkId = trunkSegment(design, db)?.id;
+  const trunkRuns = runsOfTrunk(design, db, trunkId ?? '');
   const annotate = (line: BomLine, variation?: { pn: string; mm: number }): BomSheetLine => {
     const isWire = line.category === 'wire';
-    const mm = isWire ? (variation?.mm ?? line.totalMm ?? line.length?.mm) : undefined;
+    // a family's trunk at one variation: that length plus its longest pass-through run, as the BOM cuts it
+    const mm = isWire ? (variation === undefined ? (line.totalMm ?? line.length?.mm) : cutWithRuns(variation.mm, trunkRuns)) : undefined;
     // feet to the hundredth (500 mm is 1.64 ft, not 2): `num` alone rounds to whole units
     const quantity = isWire && mm !== undefined ? num(mm / MM_PER_FT, 2).replace(/\.?0+$/, '') : String(line.qty);
     const out: BomSheetLine = {
@@ -358,10 +372,11 @@ export function deriveBomSheet(design: CableDesign, db: Db, options: BomSheetOpt
       depictions: false,
       buildQty: buildQty * Number(line.quantity),
       assemblyStack: [...stack, opened.placed.design.id],
+      ...(options.pricing === undefined ? {} : { pricing: options.pricing }),
     });
     subassemblies.set(line.sourceKey, own.cost);
   }
-  const cost = deriveCost(design, db, lines, { ...(options.buildQty === undefined ? {} : { buildQty: options.buildQty }), ...(subassemblies.size === 0 ? {} : { subassemblies }) });
+  const cost = deriveCost(design, db, lines, { ...(options.buildQty === undefined ? {} : { buildQty: options.buildQty }), ...(subassemblies.size === 0 ? {} : { subassemblies }), ...(options.pricing === undefined ? {} : { pricing: options.pricing }) });
   // mass: per line (a family's trunk at its variation's length) and the design's own total
   const derived = deriveMass(design, db, { bom, explode: options.explode === true, assemblyStack: stack });
   const mass = hasMassData(derived) ? derived : undefined;
@@ -421,7 +436,9 @@ function describe(line: BomSheetLine): string {
 
 function costCells(sheet: BomSheet, line: BomSheetLine): string {
   const priced = costLineOf(sheet.cost, line);
-  return priced === undefined ? '<td class="cs-num">—</td><td class="cs-num">—</td>' : `<td class="cs-num">${escapeHtml(formatMoney(priced.unitPrice))}${priced.unit === 'm' ? '/m' : ''}</td><td class="cs-num">${escapeHtml(formatMoney(priced.extended, priced.currency))}</td>`;
+  // a planning price says where it came from on hover (absent on a record-price roll-up: its bytes stay as they were)
+  const from = priced?.source === 'offer' ? ` title="${escapeHtml(`${priced.supplier ?? 'offer'}, ${priced.offeredOn ?? ''}${priced.bought === undefined ? '' : `; buys ${priced.bought}`}`)}"` : priced?.bought !== undefined ? ` title="${escapeHtml(`minimum order: buys ${priced.bought}`)}"` : '';
+  return priced === undefined ? '<td class="cs-num">—</td><td class="cs-num">—</td>' : `<td class="cs-num"${from}>${escapeHtml(formatMoney(priced.unitPrice))}${priced.unit === 'm' ? '/m' : ''}</td><td class="cs-num">${escapeHtml(formatMoney(priced.extended, priced.currency))}</td>`;
 }
 
 /** A line's mass as printed: `16.4 g`, `≥ 39 g`, or a dash. */
@@ -429,11 +446,11 @@ function massCellText(mass: LineMass | undefined): string {
   return mass === undefined ? '—' : (formatMassValue({ g: mass.g, bound: mass.bound }) ?? '—');
 }
 
-/** What the summary names as without a mass: the line's label and its instances. */
-function massGapsText(mass: DesignMass): string {
+/** What the summary names as without a mass (or, `floors`, only at least): the line's label and its instances. */
+function massGapsText(mass: DesignMass, floors = false): string {
   const label = new Map(mass.lines.map((l) => [l.key, l.label]));
   const out: string[] = [];
-  for (const m of mass.missing) {
+  for (const m of mass.missing.filter((x) => (x.reason === 'lower-bound') === floors)) {
     const what = m.line === undefined ? m.record : (label.get(m.line) ?? m.record);
     const why = m.reason === 'no-length' ? 'no length' : m.reason === 'no-definition' ? 'not in the library' : m.reason === 'subassembly' ? (m.detail ?? 'sub-assembly') : undefined;
     const text = `${what} (${[m.instances.join(' '), why].filter((x) => x !== undefined && x !== '').join(', ')})`;
@@ -445,7 +462,9 @@ function massGapsText(mass: DesignMass): string {
 /** `Mass, one unit: ≥ 182.4 g — without a mass: …` */
 export function massSummaryText(mass: DesignMass): string {
   const total = formatMassValue(mass.total) ?? 'unknown';
-  return `Mass, one unit: ${total}${mass.missing.length === 0 ? '' : ` — without a mass: ${massGapsText(mass)}`}`;
+  const gaps = massGapsText(mass);
+  const floors = massGapsText(mass, true);
+  return `Mass, one unit: ${total}${gaps === '' ? '' : ` — without a mass: ${gaps}`}${floors === '' ? '' : ` — at least (a lower bound per metre): ${floors}`}`;
 }
 
 function sectionHtml(sheet: BomSheet, section: BomSection, title: string): string {
@@ -478,7 +497,7 @@ export function bomSheetBody(sheet: BomSheet): string {
   const parts: string[] = ['<div class="cs-root cs-sheet cs-bench wh-sheet-col">', `<style>${SHEET_STYLESHEET}${BENCH_STYLESHEET}${headerFrameCss(sheet.header)}${brandSheetCss()}</style>`, headerHtml(sheet.header)];
   if (sheet.header.productPn === undefined && sheet.header.family === undefined) {
     parts.push(
-      `<p class="cs-callout">No part number for this design.${
+      `<p class="cs-callout">No part number for this ${escapeHtml(sheet.subject ?? 'design')}.${
         sheet.productProposal === undefined ? '' : ` Proposed: <strong>${escapeHtml(sheet.productProposal.pn)}</strong> <span class="cs-meta">${escapeHtml(sheet.productProposal.explanation)}</span>`
       }</p>`,
     );

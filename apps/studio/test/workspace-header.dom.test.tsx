@@ -43,6 +43,7 @@ const handle: EditorHandle = {
   placeSubassembly: vi.fn(),
   findPin: vi.fn(),
   connectKnownPins: vi.fn(),
+  showRecipe: vi.fn(),
 };
 
 const seen = vi.hoisted(() => ({

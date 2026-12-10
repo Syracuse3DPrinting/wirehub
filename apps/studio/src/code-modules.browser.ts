@@ -91,18 +91,25 @@ export function createRuntimeLoader(options: RuntimeLoaderOptions): { sync(): Pr
   /** what runs here, by id: the integrity of its entry and the module */
   const running = new Map<string, { integrity: string; module: WireHubModule; commitHook: boolean; style?: HTMLLinkElement }>();
   let chain: Promise<RuntimeLoadResult> = Promise.resolve({ loaded: [], failed: [], needsRefresh: [], changed: false });
+  /** the built-in modules an owner switched off, as the server last said */
+  let off: string[] = [];
   const once = async (): Promise<RuntimeLoadResult> => {
     let entries: BrowserModuleEntry[];
+    let nextOff: string[];
     try {
       const response = await fetchImpl(`${base}/code-modules/browser`, { credentials: 'same-origin' });
       if (!response.ok) return { loaded: [...running.keys()], failed: [], needsRefresh: [], changed: false };
-      entries = ((await response.json()) as { modules?: BrowserModuleEntry[] }).modules ?? [];
+      const body = (await response.json()) as { modules?: BrowserModuleEntry[]; off?: string[] };
+      entries = body.modules ?? [];
+      nextOff = Array.isArray(body.off) ? body.off.filter((id): id is string => typeof id === 'string') : [];
     } catch {
       return { loaded: [...running.keys()], failed: [], needsRefresh: [], changed: false };
     }
     const failed: { id: string; error: string }[] = [];
     const needsRefresh: string[] = [];
-    let changed = false;
+    // a built-in switched off or on: its (bundled) code stays, the registry leaves it out or takes it back
+    let changed = nextOff.join(',') !== off.join(',');
+    off = nextOff;
     // gone or replaced: out of the registry now; its code stays in the page until a refresh
     for (const [id, was] of [...running]) {
       const now = entries.find((e) => e.id === id);
@@ -135,7 +142,7 @@ export function createRuntimeLoader(options: RuntimeLoaderOptions): { sync(): Pr
       }
     }
     if (changed) {
-      const composed = composeRegistry(options.builtins, [...running.values()].map((r) => r.module));
+      const composed = composeRegistry(options.builtins.filter((m) => !off.includes(m.id)), [...running.values()].map((r) => r.module));
       for (const refused of composed.refused) failed.push({ id: refused.id, error: refused.problems.join('; ') });
       options.live.replace(composed.registry);
     }
@@ -176,6 +183,9 @@ export interface CodeModulesView {
   apiVersion: string;
   allowed: { env: boolean; settings: boolean; effective: boolean };
   builtins: string[];
+  /** built-ins an owner may switch off, and those switched off */
+  switchable?: string[];
+  off?: string[];
   supervised: boolean;
   modules: CodeModuleStatusView[];
   keys: { key: string; keyId: string; fingerprint: string; label?: string; by?: string; on?: string }[];

@@ -31,6 +31,7 @@ import {
   type SourceKind,
 } from './model.ts';
 import { escapeXml } from './svg.ts';
+import { isLocalReference, reachesOutside, scanSvg, type SvgAttribute } from './svg-scan.ts';
 
 /* ------------------------------------------------------------------ *
  * Format classification
@@ -251,85 +252,52 @@ export interface NormalizeSvgResult {
   error?: string;
 }
 
-/** Elements whose whole subtree is dropped on import. */
-const STRIP_ELEMENTS = [
-  'script',
-  'style',
-  'metadata',
-  'foreignObject',
-  'image',
-  'animate',
-  'animateMotion',
-  'animateTransform',
-  'set',
-  'audio',
-  'video',
-  'iframe',
-];
-
-function stripElements(svg: string): { body: string; removed: string[] } {
-  let out = svg;
-  const removed: string[] = [];
-  for (const name of STRIP_ELEMENTS) {
-    const selfClosing = new RegExp(`<${name}\\b[^>]*/>`, 'gi');
-    const paired = new RegExp(`<${name}\\b[\\s\\S]*?</${name}\\s*>`, 'gi');
-    const before = out;
-    out = out.replace(selfClosing, '').replace(paired, '');
-    if (out !== before) removed.push(name);
-  }
-  return { body: out, removed };
-}
-
 /**
  * The safety half of `sanitizeSvgBody` on its own, for an SVG that is kept as the
- * author drew it (a pack's depictions: no repaint, no rescale): scripts, styles,
- * foreign content, images and animation are dropped, so are event handlers, style
- * attributes and external references (only `#fragment` and `data:` ones stay), and a
- * DOCTYPE / entity declaration is refused. Returns what it removed, by name.
+ * author drew it (a pack's depictions: no repaint, no rescale): only SVG drawing
+ * elements are kept (`svg-scan.ts`: scripts, styles, foreign content, images,
+ * animation and anything namespace-prefixed go with their contents), so are event
+ * handlers, style attributes and external references (only `#fragment` and embedded
+ * raster `data:` ones stay), and a DOCTYPE / entity declaration is refused. Returns
+ * what it removed, by name.
  */
 export function stripUnsafeSvg(svg: string): { svg?: string; removed: string[]; error?: string } {
   if (/<!ENTITY/i.test(svg)) return { removed: [], error: 'it declares an XML entity' };
-  const stripped = stripElements(svg);
-  const removed = [...stripped.removed];
+  const removed: string[] = [];
   let handlers = 0;
   let external = 0;
-  const out = stripped.body
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<\?xml[\s\S]*?\?>/g, '')
-    .replace(/<!DOCTYPE[^>]*>/gi, '')
-    .replace(/<([a-zA-Z][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/g, (_m, name: string, rawAttrs: string, close: string) => {
-      const kept: string[] = [];
-      for (const attr of rawAttrs.matchAll(/([a-zA-Z][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g)) {
-        const key = (attr[1] ?? '').toLowerCase();
-        const value = attr[2] ?? attr[3];
-        if (/^on[a-z]+$/.test(key)) {
-          handlers += 1;
-          continue;
-        }
-        if (key === 'style') {
-          removed.push('style attribute');
-          continue;
-        }
-        if (value === undefined) {
-          kept.push(attr[1] ?? '');
-          continue;
-        }
-        if ((key === 'href' || key === 'xlink:href') && !value.startsWith('#') && !/^data:image\/(png|jpe?g|webp);base64,/i.test(value)) {
-          external += 1;
-          continue;
-        }
-        if (/url\(\s*['"]?\s*(?!#)/i.test(value) || /^\s*javascript:/i.test(value)) {
-          external += 1;
-          continue;
-        }
-        kept.push(`${attr[1]}="${value.replace(/"/g, '&quot;')}"`);
+  let styles = 0;
+  const scanned = scanSvg(svg, (_element, attrs) =>
+    attrs.filter(({ name, value }) => {
+      const key = name.toLowerCase();
+      if (/^on/.test(key)) {
+        handlers += 1;
+        return false;
       }
-      return `<${name}${kept.length === 0 ? '' : ` ${kept.join(' ')}`}${close}>`;
-    });
+      if (key === 'style') {
+        styles += 1;
+        return false;
+      }
+      if (value === undefined) return true;
+      if (key === 'href' || key === 'xlink:href') {
+        if (isLocalReference(value)) return true;
+        external += 1;
+        return false;
+      }
+      if (reachesOutside(value)) {
+        external += 1;
+        return false;
+      }
+      return true;
+    }),
+  );
+  removed.push(...scanned.removed);
+  if (styles > 0) removed.push('style attribute');
   if (handlers > 0) removed.push('event handlers');
   if (external > 0) removed.push('external references');
-  if (!/<svg[\s>]/i.test(out)) return { removed, error: 'it has no <svg> element' };
-  return { svg: `${out.trim()}\n`, removed: [...new Set(removed)] };
+  if (scanned.foreignAttributes > 0) removed.push('foreign attributes');
+  if (!/<svg[\s>/]/.test(scanned.body)) return { removed, error: 'it has no <svg> element' };
+  return { svg: `${scanned.body.trim()}\n`, removed: [...new Set(removed)] };
 }
 
 const KEEP_PAINT = new Set(['none', 'currentcolor', 'inherit', 'transparent']);
@@ -367,13 +335,6 @@ export function sanitizeSvgBody(
   options: { mmPerUnit: number; keepStrokeWidths?: boolean },
 ): { body: string; warnings: string[] } {
   const warnings: string[] = [];
-  const stripped = stripElements(body);
-  if (stripped.removed.length > 0) {
-    warnings.push(
-      `removed ${stripped.removed.join(', ')} element(s) — assets must be inert and self-contained`,
-    );
-  }
-
   const counts = {
     handlers: 0,
     external: 0,
@@ -384,81 +345,86 @@ export function sanitizeSvgBody(
     snapped: 0,
   };
 
-  const out = stripped.body
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<\?xml[\s\S]*?\?>/g, '')
-    .replace(/<!DOCTYPE[^>]*>/gi, '')
-    .replace(
-      /<([a-zA-Z][\w:.-]*)((?:"[^"]*"|[^>"])*?)(\/?)>/g,
-      (_match, rawName: string, rawAttrs: string, close: string) => {
-        const name = rawName.toLowerCase();
-        const isText = TEXT_ELEMENTS.has(name);
-        const kept: string[] = [];
-        for (const attr of rawAttrs.matchAll(/([a-zA-Z][\w:.-]*)\s*=\s*"([^"]*)"/g)) {
-          const key = (attr[1] ?? '').toLowerCase();
-          const value = attr[2] ?? '';
-          if (/^on[a-z]+$/.test(key)) {
-            counts.handlers += 1;
-            continue;
-          }
-          if (key === 'class') continue;
-          if (key === 'style') {
-            counts.styles += 1;
-            continue;
-          }
-          if (key === 'href' || key === 'xlink:href') {
-            if (!value.startsWith('#') && !value.startsWith('data:')) {
-              counts.external += 1;
-              continue;
-            }
-            kept.push(`${key}="${value}"`);
-            continue;
-          }
-          if (key === 'font-family') {
-            counts.fonts += 1;
-            kept.push('font-family="sans-serif"');
-            continue;
-          }
-          if (key === 'fill') {
-            const paint = value.trim().toLowerCase();
-            if (KEEP_PAINT.has(paint)) {
-              kept.push(`fill="${paint === 'transparent' ? 'none' : value}"`);
-            } else if (isText) {
-              counts.repainted += 1;
-              kept.push('fill="currentColor"');
-            } else {
-              counts.unfilled += 1;
-              kept.push('fill="none"');
-            }
-            continue;
-          }
-          if (key === 'stroke') {
-            const paint = value.trim().toLowerCase();
-            if (KEEP_PAINT.has(paint) || paint.startsWith('url(')) {
-              kept.push(`stroke="${paint.startsWith('url(') || paint === 'transparent' ? 'none' : value}"`);
-            } else {
-              counts.repainted += 1;
-              kept.push('stroke="currentColor"');
-            }
-            continue;
-          }
-          if (key === 'stroke-width' && options.keepStrokeWidths !== true) {
-            const length = parseLength(value);
-            if (length === undefined) {
-              kept.push(`stroke-width="${value}"`);
-              continue;
-            }
-            const house = houseStrokeWidth(length.value * options.mmPerUnit);
-            const snapped = round(house / options.mmPerUnit);
-            if (snapped !== length.value) counts.snapped += 1;
-            kept.push(`stroke-width="${snapped}"`);
-            continue;
-          }
-          kept.push(`${key}="${value}"`);
+  // one pass: only SVG drawing elements, attributes decoded (svg-scan.ts); the house rules below
+  const scanned = scanSvg(body, (element, attrs) => {
+    const isText = TEXT_ELEMENTS.has(element.toLowerCase());
+    const kept: SvgAttribute[] = [];
+    for (const { name, value: raw } of attrs) {
+      const key = name.toLowerCase();
+      if (/^on/.test(key)) {
+        counts.handlers += 1;
+        continue;
+      }
+      if (key === 'class') continue;
+      if (key === 'style') {
+        counts.styles += 1;
+        continue;
+      }
+      if (raw === undefined) continue;
+      const value = raw;
+      if (key === 'href' || key === 'xlink:href') {
+        if (!isLocalReference(value)) {
+          counts.external += 1;
+          continue;
         }
-        return `<${rawName}${kept.length === 0 ? '' : ` ${kept.join(' ')}`}${close}>`;
-      },
+        kept.push({ name, value });
+        continue;
+      }
+      if (key === 'font-family') {
+        counts.fonts += 1;
+        kept.push({ name: 'font-family', value: 'sans-serif' });
+        continue;
+      }
+      if (key === 'fill') {
+        const paint = value.trim().toLowerCase();
+        if (KEEP_PAINT.has(paint)) {
+          kept.push({ name: 'fill', value: paint === 'transparent' ? 'none' : value });
+        } else if (isText) {
+          counts.repainted += 1;
+          kept.push({ name: 'fill', value: 'currentColor' });
+        } else {
+          counts.unfilled += 1;
+          kept.push({ name: 'fill', value: 'none' });
+        }
+        continue;
+      }
+      if (key === 'stroke') {
+        const paint = value.trim().toLowerCase();
+        if (KEEP_PAINT.has(paint) || paint.startsWith('url(')) {
+          kept.push({ name: 'stroke', value: paint.startsWith('url(') || paint === 'transparent' ? 'none' : value });
+        } else {
+          counts.repainted += 1;
+          kept.push({ name: 'stroke', value: 'currentColor' });
+        }
+        continue;
+      }
+      if (reachesOutside(value)) {
+        counts.external += 1;
+        continue;
+      }
+      if (key === 'stroke-width' && options.keepStrokeWidths !== true) {
+        const length = parseLength(value);
+        if (length === undefined) {
+          kept.push({ name: key, value });
+          continue;
+        }
+        const house = houseStrokeWidth(length.value * options.mmPerUnit);
+        const snapped = round(house / options.mmPerUnit);
+        if (snapped !== length.value) counts.snapped += 1;
+        kept.push({ name: key, value: String(snapped) });
+        continue;
+      }
+      // the name as written: SVG's camel-case attributes (viewBox, clipPathUnits) are case-sensitive
+      kept.push({ name, value });
+    }
+    return kept;
+  });
+  if (scanned.removed.length > 0) {
+    warnings.push(
+      `removed ${scanned.removed.join(', ')} element(s) — assets must be inert and self-contained`,
     );
+  }
+  const out = scanned.body;
 
   if (counts.handlers > 0) warnings.push(`removed ${counts.handlers} event-handler attribute(s)`);
   if (counts.external > 0) {

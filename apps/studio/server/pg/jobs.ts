@@ -28,6 +28,7 @@ import { putDerivedModel } from './model-cache.ts';
 import type { SnapshotCache } from './snapshot.ts';
 import { describeMirror, gitMirrorConfigFromEnv, runGitMirrorJob } from '../history/mirror.ts';
 import { backupMaxAgeHours } from '../runtime-settings.ts';
+import { queueExpirySeconds } from '../jobs/queue-expiry.ts';
 
 export const BOSS_SCHEMA = 'pgboss';
 
@@ -239,7 +240,12 @@ export async function startBoss(url: string, role: 'studio' | 'worker', log: (li
   await boss.start();
   // a module's queues (`<module>:<queue>`, §3.13) are made beside the base's, so the studio can send before the worker has started
   for (const kind of [...JOB_KINDS, ...moduleKinds]) {
-    if ((await boss.getQueue(bossQueueName(kind))) === null) await boss.createQueue(bossQueueName(kind), { retryLimit: 0, expireInSeconds: kind === 'model-cache' ? 6 * 3600 : 1800, deleteAfterSeconds: 7 * 24 * 3600 }).catch(() => undefined);
+    const name = bossQueueName(kind);
+    const expireInSeconds = queueExpirySeconds(kind);
+    const queue = await boss.getQueue(name);
+    if (queue === null) await boss.createQueue(name, { retryLimit: 0, expireInSeconds, deleteAfterSeconds: 7 * 24 * 3600 }).catch(() => undefined);
+    // a queue made by an older version keeps its old bound until told (a long tool run expired at 30 min)
+    else if (queue.expireInSeconds !== expireInSeconds) await boss.updateQueue(name, { expireInSeconds }).catch((error: unknown) => log(`[jobs] pg-boss: could not update ${name}: ${error instanceof Error ? error.message : String(error)}`));
   }
   return boss;
 }
@@ -360,6 +366,9 @@ export function pgHousekeepingHandlers(options: HousekeepingOptions): JobHandler
       const outcome = await runBackupJob(context, { db, orgId, staleHours: backupMaxAgeHours(envNow()), ...(backupDir === undefined ? {} : { dir: backupDir }), ...(marker === undefined ? {} : { marker }), ...(alerts === undefined ? {} : { notify: alerts }) });
       const { unattributed } = await watchAudit({ db, orgId, ...(auditAlerts === undefined ? {} : { notify: auditAlerts }) });
       await context.step(`${unattributed} unattributed audit write(s) in the last day`);
+      // a failed dump, snapshot, mirror or restore check also fails the job: the deep health check counts failed jobs
+      const failed = outcome.result['failed'];
+      if (Array.isArray(failed) && failed.length > 0) throw new Error(`backup problem(s): ${[...new Set(failed)].join(', ')} (alerts sent; see the job's steps)`);
       return { ...outcome, result: { ...outcome.result, unattributed } };
     },
   };

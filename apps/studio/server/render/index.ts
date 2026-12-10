@@ -25,6 +25,7 @@
 import { renderSchematic } from '@wirehub/render-svg';
 import {
   baseExport,
+  type CostPricing,
   effectivePaper,
   frameFontStyle,
   framedSchematicSvg,
@@ -34,7 +35,7 @@ import {
   sheetFrameFor,
   type PaperId,
   type RevisionRow,
-  type TitleBlockStandard,
+  type TitleBlockLayoutId,
   buildSheetMarkdown,
   deriveFormboard,
   deriveLabels,
@@ -48,6 +49,7 @@ import {
   renderBomMarkdown,
   renderBomSheet,
   renderBuildSheet,
+  drawingSheetsSvg,
   renderDrawingSheet,
   renderTestSpecSheet,
   sheetRenderOptions,
@@ -55,6 +57,7 @@ import {
   deriveTestSpec,
   resolveTestParameters,
   printedState,
+  revisionCell,
   registerDrawingArt,
   type DrawingArt,
   type DrawingMeta,
@@ -62,7 +65,7 @@ import {
   type FormatOutput,
   type TestParameters,
 } from '@wirehub/docs';
-import type { CableDesign, Db, KnownPartNumber, PartNumberScheme } from '@wirehub/model';
+import { withMouldSpelling, type CableDesign, type Db, type KnownPartNumber, type PartNumberScheme } from '@wirehub/model';
 import type { DepictionSource } from '@wirehub/render-svg';
 
 import type { PdfEngine } from './browser-pdf.ts';
@@ -118,8 +121,8 @@ export interface DocumentRequest {
   /** the saved revision being rendered */
   revisionNumber?: number;
   paper?: PaperId;
-  /** the title-block layout (`ansi` or `iso`), when the hub sets one */
-  titleBlock?: TitleBlockStandard;
+  /** the title-block layout for this render (`?titleBlock=`): over the hub's setting, its studio block included; absent: the hub's setting */
+  titleBlock?: TitleBlockLayoutId;
   /** who checked it (the approver, when approvals are on) */
   checked?: string;
   /** the drawing's revision table: the saved revisions, oldest first */
@@ -138,6 +141,8 @@ export interface DocumentRequest {
   scale?: number;
   /** cables in the build, for the BOM's quantity breaks */
   buildQty?: number;
+  /** planning prices for the BOM's cost (`sourcing/pricing.ts`): the working copy only, never a saved revision */
+  pricing?: CostPricing;
   /** the BOM lists each sub-assembly's parts instead of one line for it */
   explode?: boolean;
   /** the organisation's default test parameters */
@@ -156,6 +161,8 @@ export interface DocumentRequest {
   branding?: DrawingArt;
   /** the browser engine the HTML sheets are printed to PDF with (`browser-pdf.ts`); absent: the plain PDFs */
   pdfEngine?: PdfEngine;
+  /** a revision released before the documents spelled it mold: its sheets keep "mould" (`withMouldSpelling`) */
+  legacyMould?: boolean;
 }
 
 /** How a PDF was made: `browser` is the HTML sheet printed by the engine; `fallback` says why a sheet that could be was not. */
@@ -185,6 +192,10 @@ export function svgPagesHtml(title: string, pages: readonly string[], width: num
 
 /** Run a synchronous sheet render with the hub's branding registered, and only then (the registry is shared). */
 export function withBranding<T>(art: DrawingArt | undefined, render: () => T): T {
+  return withSheetArt(art, render);
+}
+
+function withSheetArt<T>(art: DrawingArt | undefined, render: () => T): T {
   if (art === undefined) return render();
   const off = registerDrawingArt(art);
   try {
@@ -215,6 +226,8 @@ function titleOf(request: DocumentRequest): string {
 
 export async function renderDocument(request: DocumentRequest): Promise<DocumentResult> {
   const { kind, format, design, db } = request;
+  // every synchronous part of the render runs with the revision's spelling and the hub's branding
+  const withBranding = <T>(art: DrawingArt | undefined, render: () => T): T => withMouldSpelling(request.legacyMould === true, () => withSheetArt(art, render));
   if (!FORMATS[kind].includes(format)) {
     return refuse(400, `The ${kind} cannot be rendered as ${format}.`, `It comes as ${FORMATS[kind].join(', ')}.`);
   }
@@ -244,6 +257,7 @@ export async function renderDocument(request: DocumentRequest): Promise<Document
     ...(request.labelTemplate === undefined ? {} : { template: request.labelTemplate }),
     ...(request.labelPrinter === undefined ? {} : { printer: request.labelPrinter }),
     ...(request.buildQty === undefined ? {} : { buildQty: request.buildQty }),
+    ...(request.pricing === undefined ? {} : { pricing: request.pricing }),
     ...(request.explode === true ? { explode: true } : {}),
     depictions: request.depictions ?? true,
     ...(request.partNumbers === undefined ? {} : { partNumbers: request.partNumbers }),
@@ -269,15 +283,15 @@ export async function renderDocument(request: DocumentRequest): Promise<Document
   const schematicSvg = (): string => {
     let svg: string;
     try {
-      svg = renderSchematic(design, db, request.depictions === undefined ? {} : { depictions: request.depictions });
+      svg = withBranding(undefined, () => renderSchematic(design, db, request.depictions === undefined ? {} : { depictions: request.depictions }));
     } catch {
-      svg = renderSchematic(design, db, { depictions: false });
+      svg = withBranding(undefined, () => renderSchematic(design, db, { depictions: false }));
     }
     return withBranding(request.branding, () => framedSchematicSvg(svg, schematicFrame(design, db, svg, options)));
   };
   /** the label sheet's pages, each framed */
   const labelPages = (): string[] => {
-    const labels = deriveLabels(design, db);
+    const labels = withBranding(undefined, () => deriveLabels(design, db));
     const count = labelSheetPages(labels.length, options);
     return withBranding(request.branding, () => {
       const frame = frameOf('LABELS', 'portrait', 'strip');
@@ -327,7 +341,7 @@ export async function renderDocument(request: DocumentRequest): Promise<Document
     }
     if (format === 'csv') {
       const id = { 'build-sheet': 'wire-list.csv', bom: 'bom.csv', 'test-spec': 'continuity.csv', labels: 'labels.csv' }[kind as 'bom'];
-      const made = baseExport(id)!.render(design, db, options);
+      const made = withBranding(undefined, () => baseExport(id)!.render(design, db, options));
       return { ok: true, output: { ...made, fileName: `${stem(request)}.csv` } };
     }
     switch (kind) {
@@ -339,10 +353,15 @@ export async function renderDocument(request: DocumentRequest): Promise<Document
       }
       case 'drawing': {
         if (format === 'html') return out(sheetHtml());
-        const svg = withBranding(request.branding, () => renderDrawingSheet(design, db, { ...drawingOptions, fragment: true }));
-        if (format === 'svg') return out(svg);
+        // one SVG per sheet: the drawing, then the assembly illustration when it has one (`?page=2` as SVG)
+        const sheets = withBranding(request.branding, () => drawingSheetsSvg(design, db, drawingOptions));
+        if (format === 'svg') return out(sheets[Math.min(request.page ?? 1, sheets.length) - 1]!);
         const size = paperSize(paper, 'landscape');
-        return out(pagesToPdf([await svgToPdfPage({ svg, width: toPt(size.width), height: toPt(size.height), ...(request.branding?.font === undefined ? {} : { brand: request.branding.font }) })], titleOf(request)), 'pdf', 'raster');
+        const pages: PdfPage[] = [];
+        for (const svg of sheets) {
+          pages.push(await svgToPdfPage({ svg, width: toPt(size.width), height: toPt(size.height), ...(request.branding?.font === undefined ? {} : { brand: request.branding.font }), ...(request.branding?.markingFonts === undefined ? {} : { markingFonts: request.branding.markingFonts }) }));
+        }
+        return out(pagesToPdf(pages, titleOf(request)), 'pdf', 'raster');
       }
       case 'formboard': {
         // the hub's own typeface (branding) is registered while the board is drawn and its PDF text is chosen
@@ -406,22 +425,26 @@ export async function renderDocument(request: DocumentRequest): Promise<Document
   }
 }
 
-/**
- * The sidecar as the printed sheets read it for a target: a saved revision's
- * number is the document's revision and it prints SAVED VERSION (RELEASED once
- * approved, when approvals are on) unless the sheet says otherwise; the working copy prints with a dash and UNRELEASED
- * (`undefined` target: the studio keeps no revisions, nothing is changed).
- */
 /** What the approval of the rendered revision says, when the hub requires approvals. */
 export interface ApprovalFacts {
   approval?: { state: 'submitted' | 'approved' | 'rejected'; by: string; at: string };
 }
 
-export function releaseMeta(meta: DrawingMeta, target: 'working' | number | undefined, approval?: ApprovalFacts): DrawingMeta {
+/**
+ * The sidecar as the printed sheets read it for a target: a saved revision prints SAVED VERSION
+ * (RELEASED once released or approved) unless the sheet says otherwise; the working copy prints
+ * UNRELEASED (`undefined` target: the studio keeps no revisions, nothing is changed). REV is the
+ * drawing's own revision when it has one, the design revision label beside it (`version`); without
+ * one, the design's label (short: `Rev 3` → `3`; the working copy a dash) — `revisionCell`. A
+ * revision released before that rule (`legacyRev`) prints its design label in REV, as released.
+ */
+export function releaseMeta(meta: DrawingMeta, target: 'working' | number | undefined, approval?: ApprovalFacts, facts?: { label?: { short: string }; release?: { by: string; at: string }; legacyRev?: boolean }): DrawingMeta {
   if (target === undefined) return meta;
   const { revision: _revision, ...rest } = meta.sheet ?? {};
   // one rule with the in-app preview (`printedState`, @wirehub/docs)
-  const status = printedState(target, rest.status, approval);
+  const status = printedState(target, rest.status, approval, facts?.release);
   const sheet = { ...rest, status };
-  return { ...meta, revision: target === 'working' ? '—' : String(target), sheet };
+  const cell = revisionCell(meta.revision, target, facts?.label?.short, facts?.legacyRev === true);
+  // exactly the object sheets read before when REV is the design's label (a released render stays byte for byte)
+  return cell.version === undefined ? { ...meta, revision: cell.rev, sheet } : { ...meta, revision: cell.rev, version: cell.version, sheet };
 }

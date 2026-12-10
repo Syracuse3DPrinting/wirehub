@@ -25,7 +25,9 @@ it('keeps legacy/exporter keys and explicitly separates both components and pair
     expect(sourceKey(sources, 150_000)).toBe(keys[1]);
   }
   expect(sourceKey([...files, ...art], 150_000, undefined, 'legacy')).toBe('82448e9acabae7f2afaef56aae29208d7934d10fa424765042fd61495444efd7');
-  expect(sourceKey([...files, ...art], 150_000, undefined, 'exporter')).toBe('2678e6039d8c468f64738395ff23c936592d53136ac12d41dd9bfff93990ef01');
+  // the pre-surface-sheet exporter painting keeps its key as `exporter-2`; `exporter` paints without them
+  expect(sourceKey([...files, ...art], 150_000, undefined, 'exporter-2')).toBe('2678e6039d8c468f64738395ff23c936592d53136ac12d41dd9bfff93990ef01');
+  expect(sourceKey([...files, ...art], 150_000, undefined, 'exporter')).not.toBe('2678e6039d8c468f64738395ff23c936592d53136ac12d41dd9bfff93990ef01');
   for (const [sources, build] of [
     [[{ ...files[0]!, path: 'synthetic/part.stl' }], undefined],
     [[{ ...files[0]!, path: 'synthetic/board.kicad_pcb' }], { kind: 'embedded', name: 'synthetic.step' }],

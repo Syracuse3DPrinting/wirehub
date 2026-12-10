@@ -41,6 +41,8 @@ export interface EditorApi {
   ensureAssembly?: (def: string) => Promise<Db>;
   /** open a placed design in its own editor — the host navigates (`CableEditorProps.onOpenDesign`) */
   openDesign?: (id: string) => void;
+  /** the person is the hub's owner (`CableEditorProps.owner`) */
+  owner?: boolean;
 }
 
 export const EditorContext = createContext<EditorApi | undefined>(undefined);

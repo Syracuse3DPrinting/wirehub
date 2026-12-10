@@ -21,6 +21,16 @@
  * another (`rail-voltage-differs`), and two different signals joined onto one
  * terminal (`signals-share-terminal`; a vocabulary stand-in, both audio
  * channels onto one mono pin, is fine) are warnings.
+ *
+ * Pin bonds (`ConnectorInstance.bonds`) are checked as the nodes they make:
+ * `bond-rail-short` (error) when a bond joins a ground to a supply, and
+ * `bond-rail-mismatch` (error) when it joins supplies of different voltages.
+ * What each bonded pin is on comes from the pin's own interface and what is
+ * already on its net without the bond: board pads and connector pins by their
+ * interface, conductors by their own words, lane or construction (never their
+ * colour code alone). Bonds inside placed sub-assemblies are checked too. Grounds bonded to
+ * grounds — a shell and the ground returns of a SCART — are the common case
+ * and pass; a signal tied to a ground by a bond is the design's own choice.
  */
 
 import { profileDesignTerminal, type SignalHint } from './compat.ts';
@@ -29,6 +39,8 @@ import { findConnector, findPcba, findWire, type CableDesign, type Db, type Issu
 import { resolveElementPath } from './paths.ts';
 import { readSignalWords, signalOfLane, voltageOfSignal } from './signal-words.ts';
 import { laneOfPadRole, signalOf } from './signals.ts';
+import { deriveNets } from './nets.ts';
+import { flattenSubassemblies, hasSubassemblies } from './subassemblies.ts';
 import { findInstance, terminalKey } from './validate.ts';
 import { signalIds, vocabEntry, type SignalEntry } from './vocab.ts';
 
@@ -82,7 +94,7 @@ const railName = (rail: 'power' | 'ground'): string => (rail === 'power' ? 'a su
 const conductorKey = (ref: TerminalRef): string => `${ref.instance}:${ref.terminal}`;
 
 export function railIssues(design: CableDesign, db: Db): Issue[] {
-  const issues: Issue[] = [];
+  const issues: Issue[] = bondRailIssues(design, db);
   const onTerminal = new Map<string, { signals: Set<string>; terminalSignal?: string }>();
   /** per conductor: the supply voltages it is joined to, and where */
   const supplies = new Map<string, Map<string, string>>();
@@ -157,5 +169,182 @@ export function railIssues(design: CableDesign, db: Db): Issue[] {
     if (terminalSignal !== undefined && standIns.every((s) => s === terminalSignal)) continue;
     issues.push({ code: 'signals-share-terminal', severity: 'warning', message: `${key} takes ${[...signals].join(' and ')}: two different signals joined on one terminal`, where: key });
   }
+  return issues;
+}
+
+/* ------------------------------------------------------------------ *
+ * Pin bonds
+ * ------------------------------------------------------------------ */
+
+interface RailOf {
+  ground: boolean;
+  /** supply voltages (`+5`), `?` for a supply of unknown voltage */
+  supplies: Set<string>;
+  /** where each fact came from, for the message */
+  at: { ground?: string; supply: Map<string, string> };
+}
+
+const emptyRail = (): RailOf => ({ ground: false, supplies: new Set(), at: { supply: new Map() } });
+
+function addGround(into: RailOf, key: string): void {
+  into.ground = true;
+  into.at.ground ??= key;
+}
+
+function addSupply(into: RailOf, volts: string, key: string): void {
+  into.supplies.add(volts);
+  if (!into.at.supply.has(volts)) into.at.supply.set(volts, key);
+}
+
+function mergeRail(into: RailOf, from: RailOf): void {
+  if (from.ground && from.at.ground !== undefined) addGround(into, from.at.ground);
+  for (const [volts, key] of from.at.supply) addSupply(into, volts, key);
+}
+
+/**
+ * What one terminal on a net is: a ground, a supply (with its voltage), or
+ * neither. A board pad or connector pin by its interface; a conductor only by
+ * its own words, its lane or its construction (a shield, a drain) — never by
+ * its colour code alone, which names a rail in one code and a signal in another.
+ */
+function railOfTerminal(design: CableDesign, db: Db, ref: TerminalRef, into: RailOf, kind: string): void {
+  const key = terminalKey(ref);
+  if (kind === 'segment') {
+    const reading = elementReading(design, db, ref);
+    if (reading === undefined || reading.basis === 'colour-code' || reading.basis === 'unread' || reading.basis === 'none') return;
+    if (reading.hint === 'ground') addGround(into, key);
+    else if (reading.hint === 'power') addSupply(into, (reading.signal === undefined ? undefined : voltageOfSignal(db.vocab, reading.signal)) ?? '?', key);
+    return;
+  }
+  if (kind !== 'pcba' && kind !== 'connector') return;
+  const instance = findInstance(design, ref.instance);
+  if (instance === undefined || (instance.kind !== 'pcba' && instance.kind !== 'connector')) return;
+  const signal = profileDesignTerminal(design, db, ref)?.profile.signal;
+  if (signal === 'ground') addGround(into, key);
+  else if (signal === 'power') {
+    const at = terminalSignal(design, db, ref);
+    addSupply(into, (at === undefined ? undefined : voltageOfSignal(db.vocab, at)) ?? '?', key);
+  }
+}
+
+const withoutBonds = (design: CableDesign): CableDesign => ({
+  ...design,
+  instances: {
+    ...design.instances,
+    connectors: design.instances.connectors.map((c) => {
+      if (c.bonds === undefined) return c;
+      const { bonds: _gone, ...rest } = c;
+      return rest;
+    }),
+  },
+});
+
+/**
+ * `bond-rail-short` / `bond-rail-mismatch`: a pin bond that joins a ground to
+ * a supply, or two supplies.
+ *
+ * A design placing sub-assemblies is checked flattened, so a bond inside a
+ * placed design is checked against what the parent lands on its pins. The
+ * nets are derived once without any bond; each bond is then judged against
+ * those nets joined by every other bond (a short made through two bonds is
+ * the second bond's finding), whatever the number of bonds.
+ */
+export function bondRailIssues(design0: CableDesign, db0: Db): Issue[] {
+  const flat = hasSubassemblies(design0) ? flattenSubassemblies(design0, db0) : undefined;
+  const design = flat?.design ?? design0;
+  const db = flat?.db ?? db0;
+  const bonds: { connector: string; index: number; pins: string[] }[] = [];
+  for (const c of design.instances.connectors) {
+    if (!Array.isArray(c.bonds)) continue;
+    c.bonds.forEach((b, index) => {
+      if (typeof b !== 'object' || b === null || !Array.isArray(b.pins)) return;
+      const pins = [...new Set(b.pins.filter((p): p is string => typeof p === 'string'))];
+      if (pins.length >= 2) bonds.push({ connector: c.id, index, pins });
+    });
+  }
+  if (bonds.length === 0) return [];
+
+  // nodes: each bond-less net a bonded pin is on (an unjoined pin is its own node), with its rail
+  const base = deriveNets(withoutBonds(design), db);
+  const netOf = new Map<string, number>();
+  base.forEach((net, i) => {
+    for (const t of net.terminals) netOf.set(t.key, i);
+  });
+  const rails = new Map<string, RailOf>();
+  const nodeOf = (connector: string, pin: string): string => {
+    const ref: TerminalRef = { instance: connector, terminal: pin };
+    const net = netOf.get(terminalKey(ref));
+    const id = net === undefined ? `pin:${terminalKey(ref)}` : `net:${net}`;
+    if (!rails.has(id)) {
+      const rail = emptyRail();
+      if (net === undefined) railOfTerminal(design, db, ref, rail, 'connector');
+      for (const t of net === undefined ? [] : (base[net]?.terminals ?? [])) railOfTerminal(design, db, { instance: t.instance, terminal: t.terminal }, rail, t.instanceKind);
+      rails.set(id, rail);
+    }
+    return id;
+  };
+  const bondNodes = bonds.map((b) => [...new Set(b.pins.map((p) => nodeOf(b.connector, p)))]);
+  const isRail = (r: RailOf): boolean => r.ground || r.supplies.size > 0;
+
+  /** the nodes joined by every bond but `skip`, as node → root */
+  const joinedWithout = (skip: number): ((node: string) => string) => {
+    const parent = new Map<string, string>();
+    const find = (x: string): string => {
+      let root = x;
+      while ((parent.get(root) ?? root) !== root) root = parent.get(root) as string;
+      parent.set(x, root);
+      return root;
+    };
+    bondNodes.forEach((nodes, i) => {
+      if (i === skip) return;
+      const [first, ...rest] = nodes;
+      for (const n of rest) {
+        const a = find(first as string);
+        const b = find(n);
+        if (a !== b) parent.set(b, a);
+      }
+    });
+    return find;
+  };
+
+  const issues: Issue[] = [];
+  bonds.forEach((bond, i) => {
+    const nodes = bondNodes[i] ?? [];
+    // usually no bonded pin is on a rail at all: nothing to join
+    if (nodes.length < 2) return;
+    const find = joinedWithout(i);
+    const groups = new Map<string, RailOf>();
+    let anyRail = false;
+    for (const node of rails.keys()) {
+      const root = find(node);
+      if (!nodes.some((n) => find(n) === root)) continue;
+      const rail = rails.get(node) as RailOf;
+      if (isRail(rail)) anyRail = true;
+      const group = groups.get(root) ?? emptyRail();
+      mergeRail(group, rail);
+      groups.set(root, group);
+    }
+    if (!anyRail || groups.size < 2) return;
+    const list = [...groups.values()];
+    const where = `${bond.connector}.bonds[${bond.index}]`;
+    const name = `bond ${bond.index + 1} of '${bond.connector}'`;
+    // a group that is already ground and supply is another check's finding, not this bond's
+    const ground = list.find((g) => g.ground && g.supplies.size === 0);
+    const supply = list.find((g) => g !== ground && g.supplies.size > 0 && !g.ground);
+    if (ground !== undefined && supply !== undefined) {
+      const [volts, at] = [...supply.at.supply][0] as [string, string];
+      issues.push({ code: 'bond-rail-short', severity: 'error', message: `${name} joins a ground (${ground.at.ground}) to a supply (${at}${volts === '?' ? '' : `, ${volts} V`}): a short between the supply and ground`, where });
+      return;
+    }
+    const known = new Map<string, string>();
+    for (const g of list) {
+      if (g.supplies.size !== 1) continue;
+      const [volts, at] = [...g.at.supply][0] as [string, string];
+      if (volts !== '?' && !known.has(volts)) known.set(volts, at);
+    }
+    if (known.size > 1) {
+      issues.push({ code: 'bond-rail-mismatch', severity: 'error', message: `${name} joins supplies of different voltages: ${[...known].map(([v, at]) => `${v} V at ${at}`).join(' and ')}`, where });
+    }
+  });
   return issues;
 }

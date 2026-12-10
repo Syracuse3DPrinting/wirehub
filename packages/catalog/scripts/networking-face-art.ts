@@ -117,7 +117,7 @@ export function networkingFaceArtFiles(): Record<string, string> {
       "sourceKind": "hand",
       "widthUnits": 14,
       "heightUnits": 18,
-      "src": "IEC 60603-7 modular plug: 11.68 mm width and 1.02 mm contact pitch. Original generic 8.1 mm-high mating-face illustration, latch down; moulded edge breaks and latch detail inferred, not traced from a vendor drawing. Optional shield attachment anchor is illustrative. Original WireHub drawing, CC0-1.0."
+      "src": "IEC 60603-7 modular plug: 11.68 mm width and 1.02 mm contact pitch. Original generic 8.1 mm-high mating-face illustration, latch down; molded edge breaks and latch detail inferred, not traced from a vendor drawing. Optional shield attachment anchor is illustrative. Original WireHub drawing, CC0-1.0."
     },
     "solder-side": {
       "file": "solder-side.svg",
@@ -170,13 +170,13 @@ export function networkingFaceArtFiles(): Record<string, string> {
     }
   },
   "anchorFrame": "mating-face",
-  "src": "IEC 60603-7 modular plug: 11.68 mm width and 1.02 mm contact pitch. Original generic 8.1 mm-high mating-face illustration, latch down; moulded edge breaks and latch detail inferred, not traced from a vendor drawing. Optional shield attachment anchor is illustrative. Original WireHub drawing, CC0-1.0.",
+  "src": "IEC 60603-7 modular plug: 11.68 mm width and 1.02 mm contact pitch. Original generic 8.1 mm-high mating-face illustration, latch down; molded edge breaks and latch detail inferred, not traced from a vendor drawing. Optional shield attachment anchor is illustrative. Original WireHub drawing, CC0-1.0.",
   "license": "CC0-1.0",
   "provenance": {
     "method": "derived",
     "sources": [
       {
-        "title": "IEC 60603-7 modular plug: 11.68 mm width and 1.02 mm contact pitch. Original generic 8.1 mm-high mating-face illustration, latch down; moulded edge breaks and latch detail inferred, not traced from a vendor drawing. Optional shield attachment anchor is illustrative. Original WireHub drawing, CC0-1.0.",
+        "title": "IEC 60603-7 modular plug: 11.68 mm width and 1.02 mm contact pitch. Original generic 8.1 mm-high mating-face illustration, latch down; molded edge breaks and latch detail inferred, not traced from a vendor drawing. Optional shield attachment anchor is illustrative. Original WireHub drawing, CC0-1.0.",
         "url": "https://www.molex.com/content/dam/molex/molex-dot-com/products/automated/en-us/applicationtoolingspecificationpdf/690/69008/ATS-690081124-001.pdf",
         "retrieved": "2026-10-10"
       }

@@ -7,7 +7,11 @@ import { loadDb, loadStripPractice, loadWireLibrary } from '@wirehub/catalog';
 import type { WirePart } from '@wirehub/model';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { readFileSync } from 'node:fs';
+
 import { handleWorkbenchRequest, type WorkbenchDeps } from '../server/api.ts';
+import { memoryAssetStore } from '../server/assets.ts';
+import { brandingView } from '../server/settings.ts';
 import type { DesignStore } from '../server/designs.ts';
 import { memoryWireLibraryStore, type WireLibraryStore } from '../server/wire-library.ts';
 import { withLoadedVersion } from './loaded-version.ts';
@@ -52,5 +56,27 @@ describe('/api/wire-library', () => {
     const uncited = await call('POST', '/api/wire-library/parts', { part: { ...part, id: 'c-other', src: '' } });
     expect(uncited.status).toBe(201);
     expect(uncited.headers?.['X-WireHub-Findings']).toContain('warning');
+  });
+
+  it('keeps a jacket marking font the hub holds, hands its face to the sheets, and refuses one it does not', async () => {
+    const assets = memoryAssetStore();
+    const bytes = readFileSync(new URL('../../../packages/docs/fonts/LiberationSans-Regular.ttf', import.meta.url));
+    const font = (await assets.put(bytes, 'font/ttf', 'Marking.ttf', 'test font')).id;
+    const withFonts: WorkbenchDeps = { ...deps, assets };
+    const recipe = { id: 'marking-test', label: 'Marking test', src: 'synthetic', cores: [{ id: 'core-red', colour: 'red', part: 'c-marking-test' }] };
+    const save = async (marking: object, create: boolean) =>
+      await handleWorkbenchRequest(await withLoadedVersion({ method: 'PUT', path: `/api/wire-library/stocks/${recipe.id}`, body: { recipe: { ...recipe, jacketMarking: marking }, create } }, withFonts), withFonts);
+    const refused = await save({ text: 'EXAMPLE CABLE CO', font: 'f'.repeat(64) }, true);
+    expect(refused.status).toBe(400);
+    expect((refused.body as { error: string }).error).toBe('The marking font is not one this hub holds.');
+    expect((await store.wires()).some((w) => w.id === recipe.id)).toBe(false);
+    const kept = await save({ text: 'EXAMPLE CABLE CO', method: 'pressed', font }, true);
+    expect(kept.status, JSON.stringify(kept.body)).toBe(201);
+    const wire = (await store.wires()).find((w) => w.id === recipe.id)!;
+    expect(wire.jacketMarking).toEqual({ text: 'EXAMPLE CABLE CO', method: 'pressed', font });
+    // the branding the sheets register carries the face the stock names
+    const view = await brandingView(undefined, assets, { db: { ...CATALOG, wires: await store.wires() } });
+    expect(Object.keys(view.markingFonts ?? {})).toEqual([font]);
+    expect(view.markingFonts?.[font]?.family).toBe('Liberation Sans');
   });
 });

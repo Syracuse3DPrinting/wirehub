@@ -33,6 +33,7 @@
 import {
   LAY_ARRANGEMENT_RING_COUNT,
   validateDb,
+  ownStatus,
   viaText,
   errors,
   type ComponentDefinition,
@@ -45,6 +46,7 @@ import {
   type GroupElement,
   type InsulationElement,
   type Issue,
+  type IntegratedConnectorFitting,
   type PcbaDefinition,
   type PcbaInternalLink,
   type PcbaLinkElement,
@@ -56,6 +58,9 @@ import {
   type PartCost,
   type RecordMassPerLength,
   type WireBondedSet,
+  type WireBendRadius,
+  type WireJacketMarking,
+  type WireLayPitch,
   type WireProfile,
   type WireVendorDoc,
   type PcbaPad,
@@ -64,6 +69,9 @@ import {
   type ConnectorBody,
   type Interface,
   type KitDefinition,
+  type GenericItem,
+  type AttributeValue,
+  type StructureLine,
   type KitLine,
   type KitPartKind,
   type MechanicalDefinition,
@@ -123,7 +131,7 @@ export function definitionSummary(
   record: DefinitionRecord,
   readOnly = false,
 ): DefinitionSummary {
-  const status = kind === 'pcbas' ? (record as PcbaDefinition).status : undefined;
+  const status = kind === 'pcbas' ? ownStatus(record as PcbaDefinition) : undefined;
   return {
     kind,
     id: record.id,
@@ -213,7 +221,20 @@ export function definitionDetail(kind: DefinitionKind, record: DefinitionRecord)
       const count = kit.contents.length;
       return [kit.sku, `${count} part${count === 1 ? '' : 's'}`].join(' · ');
     }
+    case 'items': {
+      const item = record as GenericItem;
+      return [item.partNumber, ...Object.values(item.attributes ?? {}).slice(0, 3).map(attributeText)].filter((bit) => bit !== undefined && bit !== '').join(' · ');
+    }
   }
+}
+
+/** One attribute value as a person reads it: `3.2 mm`, `yes`, the text itself. */
+export function attributeText(value: AttributeValue | undefined): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'boolean') return value ? 'yes' : 'no';
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  if ('unit' in value) return `${value.value} ${value.unit}`;
+  return value.id;
 }
 
 /** Every list is searchable (spec, "Non-technical UX rules"). */
@@ -695,6 +716,12 @@ export interface WireDraft {
   massPerLength?: RecordMassPerLength;
   /** the colour code on the record itself (vocab `colour-codes`), kept as read — no form control yet */
   colourCode?: string;
+  /** the jacket's legend, kept as read (edited in the wire builder) */
+  jacketMarking?: WireJacketMarking;
+  /** the smallest bend radius (`stock-facts.ts`), edited in the stock form's Fit section */
+  bendRadius?: WireBendRadius;
+  /** the lay-up's twist pitch (`stock-facts.ts`), edited in the stock form's Fit section */
+  layPitch?: WireLayPitch;
   lay?: {
     arrangement: WireLayOrder['arrangement'];
     direction: 'cw' | 'ccw';
@@ -807,9 +834,9 @@ function coreDraftOf(element: Element): CoreDraft | undefined {
   const [first, second, third, fourth, ...rest] = element.children;
   if (rest.length > 0) return undefined;
   if (first?.kind !== 'conductor') return undefined;
-  if (second !== undefined && second.kind !== 'insulation') return undefined;
+  if (second !== undefined && (second.kind !== 'insulation' || second.role !== undefined)) return undefined;
   if (third !== undefined && third.kind !== 'shield') return undefined;
-  if (fourth !== undefined && fourth.kind !== 'insulation') return undefined;
+  if (fourth !== undefined && (fourth.kind !== 'insulation' || fourth.role !== undefined)) return undefined;
   return {
     id: element.id,
     label: text(element.label),
@@ -864,7 +891,8 @@ export function wireFormOf(wire: WireDefinition): WireDraft | undefined {
       continue;
     }
     if (child.kind === 'insulation') {
-      if (jacket !== undefined) return undefined;
+      // a filler, binder or tape over the lay is more than the form holds: the JSON pane shows it
+      if (jacket !== undefined || child.role !== undefined) return undefined;
       jacket = insulationDraftOf(child);
       continue;
     }
@@ -898,6 +926,9 @@ export function wireFormOf(wire: WireDefinition): WireDraft | undefined {
       ? {}
       : { bonded: wire.bonded.map((set) => ({ members: [...set.members], src: set.src })) }),
     ...(wire.colourCode === undefined ? {} : { colourCode: wire.colourCode }),
+    ...(wire.jacketMarking === undefined ? {} : { jacketMarking: { ...wire.jacketMarking } }),
+    ...(wire.bendRadius === undefined ? {} : { bendRadius: { ...wire.bendRadius } }),
+    ...(wire.layPitch === undefined ? {} : { layPitch: { ...wire.layPitch } }),
     ...(wire.layOrder === undefined
       ? {}
       : {
@@ -1022,6 +1053,9 @@ export function wireDefinitionOf(draft: WireDraft): WireDefinition {
       ? {}
       : { bonded: draft.bonded.map((set) => ({ members: [...set.members], src: set.src })) }),
     ...(draft.colourCode === undefined ? {} : { colourCode: draft.colourCode }),
+    ...(draft.jacketMarking === undefined ? {} : { jacketMarking: { ...draft.jacketMarking } }),
+    ...(draft.bendRadius === undefined ? {} : { bendRadius: { ...draft.bendRadius } }),
+    ...(draft.layPitch === undefined ? {} : { layPitch: { ...draft.layPitch } }),
     structure,
   };
 }
@@ -1182,6 +1216,8 @@ export const linkRowsReducer = rowsReducer<LinkRow>(blankLinkRow);
 export interface IntegratedRow {
   connectorDefId: string;
   terminalPrefix: string;
+  /** `separately` when the board arrives without the connector; absent = fitted on the board */
+  fitted?: IntegratedConnectorFitting;
 }
 
 export function blankIntegratedRow(): IntegratedRow {
@@ -1197,6 +1233,8 @@ export interface PcbaDraft {
   revision: string;
   build: string;
   kicadProject: string;
+  /** the build's unfitted reference designators, as typed (`U3, R12 C7`) */
+  unfitted: string;
   src: string;
   terminals: PadRow[];
   integrated: IntegratedRow[];
@@ -1212,6 +1250,7 @@ const PCBA_FIELDS = [
   'revision',
   'build',
   'kicadProject',
+  'unfitted',
   'src',
   'terminals',
   'integratedConnectors',
@@ -1230,6 +1269,7 @@ export function pcbaDraftOf(pcba: PcbaDefinition, tags?: SignalTags): PcbaDraft 
     revision: pcba.revision ?? '',
     build: text(pcba.build),
     kicadProject: text(pcba.kicadProject),
+    unfitted: (pcba.unfitted ?? []).join(', '),
     src: pcba.src ?? '',
     terminals: pcba.terminals.map((terminal) => {
       const onRecord = terminal.role !== undefined || terminal.signal !== undefined;
@@ -1258,6 +1298,20 @@ export function pcbaDraftOf(pcba: PcbaDefinition, tags?: SignalTags): PcbaDraft 
   };
 }
 
+/** Typed reference designators (commas or spaces) → unique, in natural order (`R2` before `R10`). */
+export function unfittedOf(typed: string): string[] {
+  const refs = [...new Set(typed.split(/[\s,;]+/).map((r) => r.trim()).filter((r) => r !== ''))];
+  const key = (ref: string): [string, number, string] => {
+    const m = /^([A-Za-z_]*)(\d*)(.*)$/.exec(ref)!;
+    return [m[1]!, m[2] === '' ? -1 : Number(m[2]), m[3]!];
+  };
+  return refs.sort((a, b) => {
+    const [pa, na, ra] = key(a);
+    const [pb, nb, rb] = key(b);
+    return pa !== pb ? (pa < pb ? -1 : 1) : na !== nb ? na - nb : ra < rb ? -1 : ra > rb ? 1 : 0;
+  });
+}
+
 export function blankPcbaDraft(): PcbaDraft {
   return {
     id: '',
@@ -1266,12 +1320,13 @@ export function blankPcbaDraft(): PcbaDraft {
     revision: '',
     build: '',
     kicadProject: '',
+    unfitted: '',
     src: '',
     terminals: [blankPadRow()],
     integrated: [],
     links: [],
     // a new board starts in development: released is a later, deliberate step
-    extra: { status: 'development' },
+    extra: { lifecycle: 'draft' },
   };
 }
 
@@ -1306,6 +1361,7 @@ export function pcbaOf(draft: PcbaDraft): PcbaDefinition {
     partNumber: draft.partNumber.trim(),
     revision: draft.revision.trim(),
     ...some({ build: draft.build.trim(), kicadProject: draft.kicadProject.trim() }),
+    ...(unfittedOf(draft.unfitted).length === 0 ? {} : { unfitted: unfittedOf(draft.unfitted) }),
     src: draft.src.trim(),
     terminals,
     ...(integrated.length === 0
@@ -1314,6 +1370,8 @@ export function pcbaOf(draft: PcbaDraft): PcbaDefinition {
           integratedConnectors: integrated.map((row) => ({
             connectorDefId: row.connectorDefId.trim(),
             terminalPrefix: row.terminalPrefix.trim(),
+            // absent = on the board; the editor writes only the exception, a record's own value is kept
+            ...(row.fitted === undefined ? {} : { fitted: row.fitted }),
           })),
         }),
     internalLinks,
@@ -1618,6 +1676,61 @@ export function kitOf(draft: KitDraft): KitDefinition {
   };
 }
 
+/* ------------------------------------------------------------------ *
+ * Generic items (a custom item type's records)
+ * ------------------------------------------------------------------ */
+
+/**
+ * A generic item as a form holds it; `attributes` are the values as they will be saved.
+ */
+export interface ItemDraft {
+  id: string;
+  label: string;
+  type: string;
+  partNumber: string;
+  src: string;
+  attributes: Record<string, AttributeValue>;
+  /** a type with authored structure: its lines (`StructureLinesEditor`) */
+  structure?: StructureLine[];
+  extra?: Record<string, unknown>;
+}
+
+const ITEM_FIELDS = ['id', 'label', 'type', 'partNumber', 'attributes', 'structure', 'src'] as const;
+
+export function itemDraftOf(item: GenericItem): ItemDraft {
+  const extra = extrasOf(item, ITEM_FIELDS);
+  return {
+    id: item.id,
+    label: item.label,
+    type: item.type,
+    partNumber: text(item.partNumber),
+    src: item.src ?? '',
+    attributes: { ...(item.attributes ?? {}) },
+    ...(item.structure === undefined ? {} : { structure: [...item.structure] }),
+    ...(extra === undefined ? {} : { extra }),
+  };
+}
+
+/** A new item starts as a Draft: it is released by a person, never by its first save. */
+export function blankItemDraft(type = ''): ItemDraft {
+  return { id: '', label: '', type, partNumber: '', src: '', attributes: {}, extra: { lifecycle: 'draft' } };
+}
+
+/** The item a draft describes: empty values are left out, so a cleared field reads as unknown. */
+export function itemOf(draft: ItemDraft): GenericItem {
+  const attributes = Object.fromEntries(Object.entries(draft.attributes).filter(([, v]) => v !== null && v !== undefined && v !== ''));
+  return {
+    id: draft.id.trim(),
+    label: draft.label.trim(),
+    type: draft.type,
+    ...some({ partNumber: draft.partNumber.trim() }),
+    ...(Object.keys(attributes).length === 0 ? {} : { attributes }),
+    ...(draft.structure === undefined ? {} : { structure: draft.structure }),
+    src: draft.src.trim(),
+    ...(draft.extra ?? {}),
+  };
+}
+
 /** The kit-line kind a Library tab's records are, when a kit can ship them. */
 export const KIT_PART_KIND_OF: Partial<Record<DefinitionKind, KitPartKind>> = {
   connectors: 'connector',
@@ -1625,6 +1738,7 @@ export const KIT_PART_KIND_OF: Partial<Record<DefinitionKind, KitPartKind>> = {
   wires: 'wire',
   pcbas: 'pcba',
   mechanicals: 'mechanical',
+  items: 'item',
 };
 
 /** `kit` with one more line for `part` (qty 1), or unchanged when it already ships it. */
@@ -1653,7 +1767,8 @@ export type DefinitionDraft =
   | { kind: 'wires'; value: WireDraft }
   | { kind: 'pcbas'; value: PcbaDraft }
   | { kind: 'mechanicals'; value: MechanicalDraft }
-  | { kind: 'kits'; value: KitDraft };
+  | { kind: 'kits'; value: KitDraft }
+  | { kind: 'items'; value: ItemDraft };
 
 /**
  * A stored record as a draft, or `undefined` when this editor cannot hold it —
@@ -1680,6 +1795,8 @@ export function draftOfRecord(
       return { kind, value: mechanicalDraftOf(record as MechanicalDefinition) };
     case 'kits':
       return { kind, value: kitDraftOf(record as KitDefinition) };
+    case 'items':
+      return { kind, value: itemDraftOf(record as GenericItem) };
     // bodies and pinouts are edited inside the connector journey, never as a form of their own
     case 'bodies':
     case 'interfaces':
@@ -1693,6 +1810,8 @@ export function blankDraftOf(kind: LibraryKind): DefinitionDraft {
       return { kind, value: blankMechanicalDraft() };
     case 'kits':
       return { kind, value: blankKitDraft() };
+    case 'items':
+      return { kind, value: blankItemDraft() };
     case 'connectors':
       return { kind, value: blankConnectorDraft() };
     case 'components':
@@ -1719,6 +1838,8 @@ export function recordOfDraft(draft: DefinitionDraft): DefinitionRecord {
       return mechanicalOf(draft.value);
     case 'kits':
       return kitOf(draft.value);
+    case 'items':
+      return itemOf(draft.value);
   }
 }
 
@@ -1793,6 +1914,7 @@ export function draftFieldIssues(draft: DefinitionDraft): FieldIssue[] {
   if (draft.kind === 'mechanicals') {
     return draft.value.termination === undefined || !isTerminationKind(draft.value.kind) ? [] : terminationFormIssues(draft.value.termination);
   }
+  if (draft.kind === 'items') return [];
   if (draft.kind === 'kits') {
     return draft.value.lines.flatMap((line, index): FieldIssue[] => {
       const qty = line.qty.trim();
@@ -1841,6 +1963,8 @@ export function candidateDb(db: Db, kind: DefinitionKind, record: DefinitionReco
       return { ...db, mechanicals: swapIn(db.mechanicals ?? [], record as MechanicalDefinition) };
     case 'kits':
       return { ...db, kits: swapIn(db.kits ?? [], record as KitDefinition) };
+    case 'items':
+      return { ...db, items: swapIn(db.items ?? [], record as GenericItem) };
     case 'bodies':
       return { ...db, bodies: swapIn(db.bodies ?? [], record as ConnectorBody) };
     case 'interfaces':

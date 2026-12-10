@@ -12,12 +12,13 @@ import { Link } from '@tanstack/react-router';
 import { IconChevronDown, IconChevronRight } from '@tabler/icons-react';
 import { useState, type JSX } from 'react';
 import { toast } from 'sonner';
-import { Button, Chip, IconButton, Section, type EditorExtensions } from '@wirehub/editor-react';
+import { Button, Chip, IconButton, LifecycleChip, Section, type EditorExtensions } from '@wirehub/editor-react';
 import {
   adoptRevision,
   adoptSubassemblyRevision,
   impactNeedsLook,
   impactSummary,
+  lifecycleFromStatus,
   newerRevisionsInDesign,
   newerSubassemblyRevisions,
   subassemblyImpactSummary,
@@ -31,6 +32,8 @@ import {
 import { request } from '../definitions.browser.ts';
 import { unwrap } from '../products.browser.ts';
 import { useOptionalStudio } from '../studio-context.tsx';
+import { useRevName } from '../versions/shared.tsx';
+import { artDowngrade } from './art-tier.ts';
 
 interface AdoptView {
   kind: AdoptKind;
@@ -44,6 +47,29 @@ const path = (kind: string, id: string): string => `/api/adopt/${encodeURICompon
 const adoptKey = (kind: string, id: string) => ['adopt', kind, id] as const;
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const termName = (t: TerminalName): string => t.label ?? t.id;
+
+/** What a board's top art is drawn from (`gerber`, `kicad` …); `undefined` without art, `null` while loading or not a board. */
+function useBoardArt(kind: AdoptKind, defId: string): string | undefined | null {
+  const query = useQuery({
+    queryKey: ['depiction-art', defId],
+    queryFn: () => unwrap(request<{ meta?: { views?: Record<string, { sourceKind?: unknown }> } }>(`/api/depictions/${encodeURIComponent(defId)}`)),
+    enabled: kind === 'pcbas',
+    retry: false,
+    staleTime: 30_000,
+  });
+  if (kind !== 'pcbas' || query.data === undefined) return null;
+  const sourceKind = query.data.meta?.views?.['board-top']?.sourceKind;
+  return typeof sourceKind === 'string' ? sourceKind : undefined;
+}
+
+/** A warning line when the newer revision's board art is poorer than the placed one's (`art-tier.ts`). */
+function ArtWarning({ impact }: { impact: AdoptImpact }): JSX.Element | null {
+  const from = useBoardArt(impact.kind, impact.from.id);
+  const to = useBoardArt(impact.kind, impact.to.id);
+  const warning = artDowngrade({ name: impact.from.name, art: from }, { name: impact.to.name, art: to });
+  if (warning === undefined) return null;
+  return <span className="block pl-6 text-warn" data-testid="adopt-art-warning">{warning}</span>;
+}
 
 /** The lines behind an impact's one-line summary: names first, ids only where a terminal has no label. */
 function ImpactDetail({ impact }: { impact: AdoptImpact }): JSX.Element {
@@ -74,11 +100,12 @@ function ImpactRow({ impact, showFrom, canEdit, busy, onAdopt }: { impact: Adopt
         <IconButton size="xs" label={`What changes in ${impact.label}`} aria-expanded={open} icon={open ? <IconChevronDown size={12} aria-hidden /> : <IconChevronRight size={12} aria-hidden />} onClick={() => setOpen(!open)} />
         <Link to="/cables/$id" params={{ id: impact.design }} className="underline">{impact.label}</Link>
         {showFrom ? <Chip>{impact.from.revision}</Chip> : null}
-        {impact.status === 'retired' || impact.status === 'legacy' ? <Chip>{impact.status}</Chip> : null}
+        {impact.status === 'retired' || impact.status === 'legacy' ? <LifecycleChip lifecycle={lifecycleFromStatus(impact.status)} /> : null}
         <span className={look ? 'text-warn' : 'text-dim'} title={look ? 'Adopting removes these landings, pads or jumper states; History restores the design.' : undefined}>{impactSummary(impact)}</span>
         <span className="flex-1" />
         {canEdit && onAdopt !== undefined ? <Button size="xs" loading={busy} onClick={onAdopt}>Adopt</Button> : null}
       </div>
+      <ArtWarning impact={impact} />
       {open ? <ImpactDetail impact={impact} /> : null}
     </li>
   );
@@ -142,6 +169,7 @@ function DesignNewerRow({ impact, canEdit, onAdopt }: { impact: AdoptImpact; can
         {canEdit ? <Button size="xs" onClick={onAdopt}>Adopt</Button> : null}
       </div>
       <span className={`pl-6 ${impactNeedsLook(impact) ? 'text-warn' : 'text-dim'}`}>{impactSummary(impact)}</span>
+      <ArtWarning impact={impact} />
       {open ? <ImpactDetail impact={impact} /> : null}
     </li>
   );
@@ -163,15 +191,16 @@ function SubassemblyDetail({ impact }: { impact: SubassemblyAdoptImpact }): JSX.
   );
 }
 
-function SubassemblyNewerRow({ impact, canEdit, onAdopt }: { impact: SubassemblyAdoptImpact; canEdit: boolean; onAdopt: () => void }): JSX.Element {
+function SubassemblyNewerRow({ impact, canEdit, onAdopt }: { impact: SubassemblyAdoptImpact; canEdit: boolean; onAdopt: (toName: string) => void }): JSX.Element {
   const [open, setOpen] = useState(false);
+  const name = useRevName(impact.placed);
   return (
     <li data-testid="design-newer-row" data-subassembly={impact.placed} className="flex flex-col">
       <div className="flex items-center gap-1">
         <IconButton size="xs" label="What changes" aria-expanded={open} icon={open ? <IconChevronDown size={12} aria-hidden /> : <IconChevronRight size={12} aria-hidden />} onClick={() => setOpen(!open)} />
-        <span>{impact.placedLabel} Rev {impact.from} → <strong>Rev {impact.to}</strong></span>
+        <span>{impact.placedLabel} {name(impact.from)} → <strong>{name(impact.to)}</strong></span>
         <span className="flex-1" />
-        {canEdit ? <Button size="xs" onClick={onAdopt}>Adopt</Button> : null}
+        {canEdit ? <Button size="xs" onClick={() => onAdopt(name(impact.to))}>Adopt</Button> : null}
       </div>
       <span className={`pl-6 ${impact.lost.length > 0 ? 'text-warn' : 'text-dim'}`}>{subassemblyImpactSummary(impact)}</span>
       {open ? <SubassemblyDetail impact={impact} /> : null}
@@ -196,7 +225,7 @@ export function DesignNewerRevisions({ context }: { context: Parameters<NonNulla
             key={`${impact.placed}@${impact.from}`}
             impact={impact}
             canEdit={canEdit}
-            onAdopt={() => context.onChange?.(adoptSubassemblyRevision(context.db, context.design, impact.placed, impact.from, impact.to), `Adopt ${impact.placedLabel} Rev ${impact.to}`)}
+            onAdopt={(toName) => context.onChange?.(adoptSubassemblyRevision(context.db, context.design, impact.placed, impact.from, impact.to), `Adopt ${impact.placedLabel} ${toName}`)}
           />
         ))}
       </ul>
@@ -216,6 +245,7 @@ interface SubassemblyAdoptView {
  */
 export function SubassemblyRepin({ id, parent }: { id: string; parent: string }): JSX.Element | null {
   const studio = useOptionalStudio();
+  const name = useRevName(id);
   const client = useQueryClient();
   const query = useQuery({ queryKey: adoptKey('designs', id), queryFn: () => unwrap(request<SubassemblyAdoptView>(path('designs', id))), retry: false, staleTime: 5_000 });
   const [busy, setBusy] = useState<string | undefined>(undefined);
@@ -235,7 +265,7 @@ export function SubassemblyRepin({ id, parent }: { id: string; parent: string })
     await client.invalidateQueries({ queryKey: ['studio', 'used-in', id] });
     if (!out.ok) return void toast.error(out.message, out.hint === undefined ? {} : { description: out.hint });
     const label = (d: string): string => rows.find((r) => r.design === d)?.label ?? d;
-    if (out.value.adopted.length > 0) toast.success(`${plural(out.value.adopted.length, 'design')} now on Rev ${to}`);
+    if (out.value.adopted.length > 0) toast.success(`${plural(out.value.adopted.length, 'design')} now on ${name(to)}`);
     if (out.value.refused.length > 0) toast.error(`${plural(out.value.refused.length, 'design')} not re-pinned`, { description: out.value.refused.map((r) => `${label(r.id)}: ${r.error}`).join('\n') });
   };
   return (
@@ -247,10 +277,10 @@ export function SubassemblyRepin({ id, parent }: { id: string; parent: string })
           variant="ghost"
           disabled={!canEdit || busy !== undefined}
           loading={busy === `${impact.design}@${impact.from}`}
-          title={`Pinned to Rev ${impact.from}: re-pin to Rev ${to} (${subassemblyImpactSummary(impact)}${impact.lost.length === 0 ? '' : `: ${[...new Set(impact.lost.map((l) => l.port))].join(', ')}`})`}
+          title={`Pinned to ${name(impact.from)}: re-pin to ${name(to)} (${subassemblyImpactSummary(impact)}${impact.lost.length === 0 ? '' : `: ${[...new Set(impact.lost.map((l) => l.port))].join(', ')}`})`}
           onClick={() => void repin([impact], `${impact.design}@${impact.from}`)}
         >
-          Rev {impact.from} → {to}
+          {name(impact.from)} → {name(to)}
         </Button>
       ))}
     </span>

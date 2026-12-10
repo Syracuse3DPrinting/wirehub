@@ -396,3 +396,68 @@
 .cs-lt.is-compact .cs-lt-number-context {
   display: none;
 }
+
+/* the record page: head, the fixed tabs, each tab's panel */
+.cs-record-tabs {
+  margin: 6px 0 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cs-record-tab-n {
+  margin-left: 5px;
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+.cs-record-panel {
+  padding-top: 8px;
+}
+.cs-record-panel[hidden] { display: none; }
+.cs-rev-picker {
+  cursor: pointer;
+  gap: 3px;
+  color: var(--ink);
+}
+.cs-rev-picker:hover { border-color: var(--accent); }
+.cs-def-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0 0 8px;
+}
+.cs-def-subnav button { display: inline-flex; align-items: center; gap: 4px; }
+.cs-compare-with {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.cs-compare-with-h {
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.cs-compare-with-to { font-size: var(--fs-xs); color: var(--faint); }
+.cs-compare-with .cs-compare-with-pick { width: auto; flex: 0 1 220px; min-width: 120px; }
+.cs-record-tabs .cs-ui-tab { white-space: nowrap; flex: none; }
+
+/* an assembly's lines (StructureLinesEditor.tsx): one dense row per line, an add box below */
+.cs-lines { display: flex; flex-direction: column; gap: 6px; }
+.cs-lines-table { width: 100%; }
+.cs-lines-table td { overflow: visible; padding-right: 8px; vertical-align: middle; }
+.cs-lines-table th { padding-right: 8px; }
+.cs-lines-table .cs-num { text-align: right; }
+.cs-lines-qty { width: 84px; }
+.cs-lines-unit { width: 76px; }
+.cs-lines-actions { white-space: nowrap; width: 1%; }
+.cs-lines-add { max-width: 580px; display: flex; align-items: center; gap: 8px; }
+.cs-lines-add > :first-child { flex: 1; }
+.cs-lines-alts { display: flex; flex-direction: column; gap: 4px; min-width: 260px; padding: 6px; }
+.cs-lines-alt { display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); }
+.cs-lines-alt > :first-child { flex: 1; }

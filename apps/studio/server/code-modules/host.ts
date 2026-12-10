@@ -89,7 +89,7 @@ export interface CodeModuleHost {
   /** every installed code module and what became of it in this process */
   status(): readonly CodeModuleStatus[];
   /** the modules the browser should load (the loaded ones that ship a browser entry) */
-  browser(): Promise<{ generation: number; modules: BrowserModuleEntry[] }>;
+  browser(): Promise<{ generation: number; modules: BrowserModuleEntry[]; off: readonly string[] }>;
   /** a served file of a loaded module, by sha256 */
   file(sha: string): Promise<{ bytes: Uint8Array; mediaType: string } | undefined>;
   /**
@@ -106,12 +106,18 @@ export interface CodeModuleHost {
   markBooted(): void;
   /** the image's built-in module ids */
   readonly builtins: readonly string[];
+  /** the built-in modules an owner may switch off (`switchableModules`) */
+  readonly switchable: readonly string[];
+  /** the switchable built-ins an owner switched off (left out of the registry) */
+  off(): readonly string[];
   /** bumped by every registry swap */
   readonly generation: number;
 }
 
 export interface CodeModuleHostOptions {
   builtins: readonly WireHubModule[];
+  /** built-in module ids an owner may switch off; their choice is the settings document's `modules[id].enabled` */
+  switchable?: readonly string[];
   live: LiveModuleRegistry;
   source: CodeModuleSource;
   /** the server's own environment (the kill switch); default `process.env` */
@@ -159,6 +165,10 @@ export function createCodeModuleHost(options: CodeModuleHostOptions): CodeModule
   const log = options.log ?? ((line: string) => console.log(`[modules] ${line}`));
   const cacheDir = options.cacheDir ?? (process.env.WIREHUB_MODULE_CACHE_DIR?.trim() || join(tmpdir(), 'wirehub-code-modules'));
   const builtins = [...options.builtins];
+  const switchable = (options.switchable ?? []).filter((id) => builtins.some((b) => b.id === id));
+  /** the switchable built-ins switched off at the last sync, and the built-ins that run */
+  let off: string[] = [];
+  let active = builtins;
   installSharedModules();
 
   /** loaded instances, by `<id>@<server sha>` */
@@ -168,7 +178,7 @@ export function createCodeModuleHost(options: CodeModuleHostOptions): CodeModule
   /** what was loaded at the boot sync, by module id: a later change to a module with restart points is pending until the next start */
   let bootKeys: Map<string, string> | undefined;
   let statuses: CodeModuleStatus[] = [];
-  let registered = '';
+  let registered = '|';
   let chain: Promise<void> = Promise.resolve();
   const fileCache = new Map<string, { bytes: Uint8Array; mediaType: string }>();
   let lastPacks: readonly InstalledPack[] = [];
@@ -230,6 +240,8 @@ export function createCodeModuleHost(options: CodeModuleHostOptions): CodeModule
       return;
     }
     lastPacks = state.packs;
+    off = switchable.filter((id) => state.settings.modules[id]?.enabled === false);
+    active = builtins.filter((b) => !off.includes(b.id));
     const allowEnv = codeModulesAllowedByEnv(env());
     const allowSettings = state.settings.allow !== false;
     const next: CodeModuleStatus[] = [];
@@ -240,6 +252,12 @@ export function createCodeModuleHost(options: CodeModuleHostOptions): CodeModule
       const status = statusOf(pack, m, state.settings);
       next.push(status);
       const key = `${m.id}@${m.files.server}`;
+      // a module the image now builds in (suppliers, fx-rates …): the uploaded copy is never imported, so there is one copy
+      if (builtins.some((b) => b.id === m.id)) {
+        status.state = 'refused';
+        status.error = `${m.label} is built into this hub now; the uploaded copy is not used and its pack can be removed`;
+        continue;
+      }
       if (!status.enabled) continue;
       if (!allowEnv || !allowSettings) {
         status.state = 'off';
@@ -294,7 +312,7 @@ export function createCodeModuleHost(options: CodeModuleHostOptions): CodeModule
     }
     let composed: ReturnType<typeof composeRegistry>;
     try {
-      composed = composeRegistry(builtins, want.map((w) => w.module));
+      composed = composeRegistry(active, want.map((w) => w.module));
     } catch (error) {
       log(`the module set could not be composed (${message(error)}); the loaded set stays`);
       statuses = next;
@@ -313,17 +331,19 @@ export function createCodeModuleHost(options: CodeModuleHostOptions): CodeModule
     for (const key of [...instances.keys()]) if (!keep.has(key)) instances.delete(key);
     // Preserve restart status when a future extension point cannot be removed live.
     for (const status of next) if (bootKeys?.has(status.id) === true && status.restartPoints.length > 0 && status.state !== 'loaded') status.restartPending = true;
-    const fingerprint = accepted.map((w) => w.key).join(',');
+    const fingerprint = `${off.join(',')}|${accepted.map((w) => w.key).join(',')}`;
     if (fingerprint !== registered) {
       options.live.replace(composed.registry);
       registered = fingerprint;
-      log(`modules now: ${[...builtins.map((b) => b.id), ...accepted.map((w) => `${w.module.id} ${w.module.version} (runtime)`)].join(', ')}`);
+      log(`modules now: ${[...active.map((b) => b.id), ...accepted.map((w) => `${w.module.id} ${w.module.version} (runtime)`)].join(', ')}`);
     }
     statuses = next;
   };
 
   const host: CodeModuleHost = {
     builtins: builtins.map((b) => b.id),
+    switchable,
+    off: () => off,
     get generation() {
       return options.live.generation;
     },
@@ -360,7 +380,7 @@ export function createCodeModuleHost(options: CodeModuleHostOptions): CodeModule
         return [message(error)];
       }
       const others = statuses.filter((s) => s.state === 'loaded' && s.id !== manifest.id).map((s) => options.live.module(s.id)).filter((m): m is WireHubModule => m !== undefined);
-      const composed = composeRegistry(builtins, [...others, module]);
+      const composed = composeRegistry(active, [...others, module]);
       const refusal = composed.refused.find((r) => r.id === manifest.id);
       if (refusal !== undefined) return refusal.problems;
       instances.set(key, module);
@@ -391,7 +411,7 @@ export function createCodeModuleHost(options: CodeModuleHostOptions): CodeModule
           commitHook: loaded?.commitHook !== undefined,
         });
       }
-      return { generation: options.live.generation, modules };
+      return { generation: options.live.generation, modules, off };
     },
     async file(sha) {
       const cached = fileCache.get(sha);

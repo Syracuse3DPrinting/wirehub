@@ -97,6 +97,7 @@ describe('the language', () => {
   it('compares, combines, counts and aggregates', () => {
     expect(one({ eq: [{ path: 'pinCount' }, 10] })).toBe(0);
     expect(one({ ne: [{ path: 'pinCount' }, 10] })).toBe(2);
+    expect(one({ ne: [{ path: 'nonsense' }, 'x'] })).toBe(2);
     expect(one({ all: [{ gt: [{ path: 'pinCount' }, 9] }, { lte: [{ path: 'pinCount' }, 10] }] })).toBe(0);
     expect(one({ any: [{ lt: [{ path: 'pinCount' }, 1] }, { in: [{ path: 'family' }, ['d-sub', 'rj45']] }] })).toBe(0);
     expect(one({ not: { startsWith: [{ path: 'def' }, 'de9'] } })).toBe(2);

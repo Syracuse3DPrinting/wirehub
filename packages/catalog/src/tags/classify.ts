@@ -106,7 +106,7 @@ export function slotOfRole(kind: 'connector' | 'segment', role: string, _def: st
   const text = role.toLowerCase().replace(/\s+/g, ' ').trim();
   if (kind === 'segment') {
     if (/^trunk\b/.test(text)) return 'trunk';
-    if (/\bleg\b|\brun out of the mould\b/.test(text)) return 'leg';
+    if (/\bleg\b|\brun out of the mou?ld\b/.test(text)) return 'leg';
     return undefined;
   }
   if (/\bleg\b/.test(text)) return 'leg-plug';

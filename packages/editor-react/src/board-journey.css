@@ -18,7 +18,7 @@
 }
 
 .cs-padart:focus-visible {
-  box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 1px var(--accent);
+  box-shadow: 0 0 0 2px var(--focus);
 }
 
 .cs-padart-face {
@@ -476,8 +476,8 @@ p.cs-bj-bad {
 .cs-bj-text input:focus,
 .cs-bj-text select:focus,
 .cs-bj-text textarea:focus {
-  outline: none;
-  border-color: var(--accent);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .cs-bj-text.is-bad input {
@@ -1042,3 +1042,31 @@ fieldset.cs-lockable {
 .cs-bj-check-section details summary {
   cursor: pointer;
 }
+
+/* the board's setup checklist on its Overview */
+.cs-bj-ready { color: var(--ok); }
+.cs-bj-left { color: var(--warn); }
+.cs-bj-check {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cs-editor .cs-bj-check button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 4px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--dim);
+  border-radius: 4px;
+}
+.cs-editor .cs-bj-check button:hover { background: var(--hover); }
+.cs-bj-check .cs-bj-name { font-weight: 500; }
+.cs-bj-check button.is-warn .cs-bj-note,
+.cs-bj-check button.is-todo .cs-bj-note { color: var(--warn); }
+.cs-bj-check .cs-bj-st:empty { display: inline-block; width: 13px; }

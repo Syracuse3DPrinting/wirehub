@@ -25,6 +25,7 @@
  * Pure: library and query in, a resolution out.
  */
 
+import { ownStatus } from './items.ts';
 import {
   bindPort,
   devicePort,
@@ -653,7 +654,7 @@ function adaptersFor(lib: ResolverLibrary, port: DevicePort): { device: DevicePr
   const out: { device: DeviceProfile; mate: DevicePort; pads: DevicePort }[] = [];
   for (const raw of lib.devices ?? []) {
     const device = resolveDevice(lib.devices, raw.id);
-    if (device?.board === undefined || device.status === 'retired') continue;
+    if (device?.board === undefined || ownStatus(device) === 'retired') continue;
     const mate = device.ports.find((p) => p.interface === port.interface && p.terminals !== undefined && p.terminals !== '');
     const pads = device.ports.find((p) => p.terminals === '');
     if (mate !== undefined && pads !== undefined) out.push({ device, mate, pads });

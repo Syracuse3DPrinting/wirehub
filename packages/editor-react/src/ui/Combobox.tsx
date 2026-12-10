@@ -28,6 +28,8 @@ export interface ComboboxProps {
   id?: string;
   className?: string;
   emptyText?: string;
+  /** the options a query finds, in order (a search of the host's own); absent: options whose label or hint contain it */
+  search?: (query: string) => readonly ComboboxOption[];
   'aria-label'?: string;
 }
 
@@ -35,7 +37,7 @@ export interface ComboboxProps {
  * Search-as-you-type select, optionally with create. The WAI-ARIA combobox pattern: the input keeps
  * focus; Up/Down move the active option (`aria-activedescendant`), Enter picks, Escape closes.
  */
-export function Combobox({ options, value, onValueChange, onCreate, placeholder = 'Search...', size = 'sm', disabled, id, className, emptyText = 'No matches', ...rest }: ComboboxProps): JSX.Element {
+export function Combobox({ options, value, onValueChange, onCreate, placeholder = 'Search...', size = 'sm', disabled, id, className, emptyText = 'No matches', search, ...rest }: ComboboxProps): JSX.Element {
   const f = useFieldProps({ id });
   const container = usePortalContainer();
   const listId = useId();
@@ -47,10 +49,10 @@ export function Combobox({ options, value, onValueChange, onCreate, placeholder 
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const hits = q === '' ? [...options] : options.filter((o) => o.label.toLowerCase().includes(q) || (o.hint ?? '').toLowerCase().includes(q));
+    const hits = search !== undefined ? [...search(query.trim())] : q === '' ? [...options] : options.filter((o) => o.label.toLowerCase().includes(q) || (o.hint ?? '').toLowerCase().includes(q));
     const exact = options.some((o) => o.label.toLowerCase() === q);
     return { hits, create: onCreate !== undefined && q !== '' && !exact ? query.trim() : null };
-  }, [options, query, onCreate]);
+  }, [options, query, onCreate, search]);
   const count = rows.hits.length + (rows.create === null ? 0 : 1);
   const optionId = (i: number): string => `${listId}-${i}`;
 

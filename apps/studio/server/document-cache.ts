@@ -27,8 +27,12 @@ import { dataPath } from '@wirehub/catalog';
 import { writeFileAtomic } from './atomic-write.ts';
 import type { Awaitable } from './storage/change-set.ts';
 
-/** Part of every render key: bump it to render every saved revision again (pg: the old rows expire). */
-export const DOCUMENT_CACHE_VERSION = 'document-cache-1';
+/**
+ * Part of every render key: bump it to render every saved revision again (pg: the old rows expire).
+ * History (`docs/document-manifest.md`): `document-cache-2` re-renders everything once so every
+ * stored drawing carries its caveats.
+ */
+export const DOCUMENT_CACHE_VERSION = 'document-cache-2';
 
 /** One stored render. */
 export interface CachedDocument {
@@ -41,6 +45,11 @@ export interface CachedDocument {
   renderer?: string;
   /** why the browser engine was not used (`X-WireHub-PDF-Fallback`) */
   fallback?: string;
+  /**
+   * a drawing sheet's caveats (its CHECK block), as rendered with these bytes: what the manifest
+   * lists for agents. Absent on renders stored before caveats were kept, and on other kinds.
+   */
+  caveats?: string[];
   /** ISO time it was rendered */
   renderedAt: string;
 }
@@ -69,6 +78,7 @@ interface StoredMeta {
   fileName: string;
   renderer?: string;
   fallback?: string;
+  caveats?: string[];
   renderedAt: string;
   design: string;
   rev: number;
@@ -98,6 +108,7 @@ export function fileDocumentCache(dir = dataPath('.document-cache')): DocumentCa
         fileName: meta.fileName,
         ...(meta.renderer === undefined ? {} : { renderer: meta.renderer }),
         ...(meta.fallback === undefined ? {} : { fallback: meta.fallback }),
+        ...(Array.isArray(meta.caveats) ? { caveats: meta.caveats } : {}),
         renderedAt: meta.renderedAt,
       };
     } catch {
@@ -119,6 +130,7 @@ export function fileDocumentCache(dir = dataPath('.document-cache')): DocumentCa
         fileName: doc.fileName,
         ...(doc.renderer === undefined ? {} : { renderer: doc.renderer }),
         ...(doc.fallback === undefined ? {} : { fallback: doc.fallback }),
+        ...(doc.caveats === undefined ? {} : { caveats: doc.caveats }),
         renderedAt: doc.renderedAt,
         design: ref.design,
         rev: ref.rev,

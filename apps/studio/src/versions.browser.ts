@@ -18,8 +18,13 @@ export interface WorkingStatus {
   latestRev?: number;
   /** release approvals are on */
   approvals?: boolean;
-  /** the latest approved revision, when approvals are on */
+  approverRoles?: ('owner' | 'editor')[];
+  selfApproval?: boolean;
+  /** the latest released revision, and its label */
   releasedRev?: number;
+  releasedLabel?: string;
+  /** the label scheme, when it is not the default (Rev N) */
+  labelScheme?: 'semver';
 }
 
 export interface DraftSummary {
@@ -56,26 +61,36 @@ export const listVersions = (id: string): Promise<Outcome<VersionListing>> => re
 export const getVersion = (id: string, rev: number): Promise<Outcome<DesignVersionFile>> =>
   request<DesignVersionFile>(`${base(id)}/${rev}`);
 
+/** Save the stored working copy as a version; `designTag` is the working copy's version the editor loaded (If-Match). */
 export const saveVersion = (
   id: string,
   note: string,
-): Promise<Outcome<VersionListing & { version: VersionSummary; drawingTag?: string; captured?: { design: string; rev: number; auto: boolean }[] }>> =>
-  request(base(id), { method: 'POST', body: { note } });
+  designTag: string | undefined,
+): Promise<Outcome<VersionListing & { version: VersionSummary; drawingTag?: string; captured?: { design: string; rev: number; auto: boolean; lockedBy?: string }[] }>> =>
+  request(base(id), { method: 'POST', body: { note }, ...(designTag === undefined ? {} : { headers: { 'if-match': designTag } }) });
 
-export const unlockVersion = (id: string, rev: number, reason: string): Promise<Outcome<DesignVersionFile>> =>
-  request(`${base(id)}/${rev}/unlock`, { method: 'POST', body: { reason } });
+/** What an unlock, an unlocked edit and a re-lock quote: the revision's content tag as shown (`versionTag`, If-Match; required). */
+const quoting = (versionTag: string | undefined): { headers?: Record<string, string> } => (versionTag === undefined ? {} : { headers: { 'if-match': versionTag } });
 
-export const lockVersion = (id: string, rev: number): Promise<Outcome<DesignVersionFile>> =>
-  request(`${base(id)}/${rev}/lock`, { method: 'POST', body: {} });
+/** Unlock an unreleased version with a reason (a released one, or one a released parent pins, is refused). */
+export const unlockVersion = (id: string, rev: number, reason: string, versionTag: string | undefined): Promise<Outcome<DesignVersionFile & { versionTag?: string }>> =>
+  request(`${base(id)}/${rev}/unlock`, { method: 'POST', body: { reason }, ...quoting(versionTag) });
+
+/** Release a saved version (approvals off) or mark it a working target; `versionTag` names the content shown (If-Match). */
+export const releaseStep = (id: string, rev: number, step: 'release' | 'target', body: { comment?: string; bump?: 'major' | 'minor' | 'patch'; acknowledge?: boolean }, versionTag: string | undefined): Promise<Outcome<VersionListing & { version: VersionSummary }>> =>
+  request(`${base(id)}/${rev}/${step}`, { method: 'POST', body, ...quoting(versionTag) });
+
+export const lockVersion = (id: string, rev: number, versionTag: string | undefined): Promise<Outcome<DesignVersionFile & { versionTag?: string }>> =>
+  request(`${base(id)}/${rev}/lock`, { method: 'POST', body: {}, ...quoting(versionTag) });
 
 export type ApprovalStep = 'submit' | 'approve' | 'reject';
 
-/** submit, approve or reject a saved version; a comment is required */
-export const approvalStep = (id: string, rev: number, step: ApprovalStep, comment: string, acknowledge = false): Promise<Outcome<VersionListing & { version: VersionSummary }>> =>
-  request(`${base(id)}/${rev}/${step}`, { method: 'POST', body: { comment, ...(acknowledge ? { acknowledge: true } : {}) } });
+/** submit, approve or reject a saved version; a comment is required, and `versionTag` names the content shown (If-Match; required to approve) */
+export const approvalStep = (id: string, rev: number, step: ApprovalStep, comment: string, versionTag: string | undefined, acknowledge = false): Promise<Outcome<VersionListing & { version: VersionSummary }>> =>
+  request(`${base(id)}/${rev}/${step}`, { method: 'POST', body: { comment, ...(acknowledge ? { acknowledge: true } : {}) }, ...(versionTag === undefined ? {} : { headers: { 'if-match': versionTag } }) });
 
-export const editVersion = (id: string, rev: number, design: CableDesign): Promise<Outcome<DesignVersionFile>> =>
-  request(`${base(id)}/${rev}`, { method: 'PUT', body: { design } });
+export const editVersion = (id: string, rev: number, design: CableDesign, versionTag: string | undefined): Promise<Outcome<DesignVersionFile & { versionTag?: string }>> =>
+  request(`${base(id)}/${rev}`, { method: 'PUT', body: { design }, ...quoting(versionTag) });
 
 export const branchVersion = (id: string, rev: number): Promise<Outcome<ReplacedWorking>> =>
   request(`${base(id)}/${rev}/branch`, { method: 'POST', body: { confirm: rev } });
@@ -170,11 +185,42 @@ export const getVersionInputs = (id: string, rev: number): Promise<Outcome<Versi
  * present only when release approvals are on, so the preview's state word
  * matches the server render (`printedState`, @wirehub/docs).
  */
-export function approvalsOf(listing: VersionListing | undefined): { approvals?: (rev: number) => { approval?: NonNullable<VersionSummary['approval']> } } {
-  if (listing?.working.approvals !== true) return {};
+export function approvalsOf(listing: VersionListing | undefined): {
+  approvals?: (rev: number) => { approval?: NonNullable<VersionSummary['approval']> };
+  labels: (rev: number) => string | undefined;
+  released: (rev: number) => { by: string; at: string } | undefined;
+  legacyRev: (rev: number) => boolean;
+  legacyMould: (rev: number) => boolean;
+  legacyAssembly: (rev: number) => boolean;
+  legacyLayout: (rev: number) => 'before-bands' | 'bands-1' | 'bands-2' | 'bands-3' | 'bands-4' | 'bands-5' | 'bands-6' | 'bands-7' | undefined;
+} {
+  const of = (rev: number): VersionSummary | undefined => listing?.revisions.find((r) => r.rev === rev);
+  // the label and the recorded release, as the server's title block prints them (`releaseMeta`)
+  const shared = {
+    labels: (rev: number) => of(rev)?.label?.replace(/^Rev\s+/, ''),
+    released: (rev: number) => {
+      const r = of(rev)?.release;
+      return r === undefined ? undefined : { by: r.by, at: r.at };
+    },
+    // released before REV printed the drawing's own revision (`releaseMeta` on the server)
+    legacyRev: (rev: number) => of(rev)?.released === true && of(rev)?.release?.revCell !== 'drawing',
+    // released before the documents spelled it mold (`legacyMouldSpelling` on the server)
+    legacyMould: (rev: number) => of(rev)?.released === true && of(rev)?.release?.spelling !== 'mold',
+    // released before drawings carried the assembly illustration (`legacyAssemblySheet` on the server)
+    legacyAssembly: (rev: number) => of(rev)?.released === true && of(rev)?.release?.assembly !== 'sheet',
+    // released under an earlier sheet layout (`releasedBandsRules` on the server)
+    legacyLayout: (rev: number) => {
+      const v = of(rev);
+      const layout = v?.release?.layout;
+      if (v?.released !== true || layout === 'bands-8') return undefined;
+      return layout === 'bands' ? 'bands-1' : layout === 'bands-2' || layout === 'bands-3' || layout === 'bands-4' || layout === 'bands-5' || layout === 'bands-6' || layout === 'bands-7' ? layout : 'before-bands';
+    },
+  };
+  if (listing?.working.approvals !== true) return shared;
   return {
+    ...shared,
     approvals: (rev) => {
-      const approval = listing.revisions.find((r) => r.rev === rev)?.approval;
+      const approval = of(rev)?.approval;
       return approval === undefined ? {} : { approval };
     },
   };

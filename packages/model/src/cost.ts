@@ -117,3 +117,84 @@ export function unitPriceAt(cost: PartCost, qty: number): number {
   }
   return price;
 }
+
+/**
+ * A dated supplier price in the unit the caller prices in (a piece, a metre, a base unit): what
+ * the hub's offers (`/api/inventory/offers`) say, already converted to that unit by the caller.
+ */
+export interface PlanningOffer {
+  supplier: string;
+  /** `YYYY-MM-DD`: the day it was quoted */
+  offeredOn: string;
+  /** when it was recorded, the tie-break between two offers of one day */
+  createdAt?: string;
+  /** price per unit; not negative */
+  unitPrice: number;
+  currency?: string;
+  /** what one order unit holds (a 100 m reel, a bag of 50); absent = sold loose */
+  pack?: number;
+}
+
+/** What buying `need` costs under the one resolution order (`planningPrice`). */
+export interface PlanningPrice {
+  /** `offer`: the newest dated offer; `record`: the record's own `cost` */
+  from: 'offer' | 'record';
+  /** what was asked for */
+  need: number;
+  /** what is bought: whole packs, or at least the record's minimum order */
+  bought: number;
+  /** the price per unit that applied */
+  unitPrice: number;
+  /** `bought` x `unitPrice` */
+  amount: number;
+  currency?: string;
+  supplier?: string;
+  offeredOn?: string;
+  /** whole packs bought, and what one holds */
+  packs?: number;
+  pack?: number;
+  /** the record's price break that set `unitPrice` (`minQty`); absent = its base price */
+  tier?: number;
+}
+
+const roundQty = (n: number): number => Math.round(n * 1e6) / 1e6;
+
+/**
+ * The planning price of buying `need` units: the one price model every cost the hub shows or rolls
+ * up reads (the BOM, the product lineup, the build view's planning cost).
+ *
+ * 1. the **newest** offer on or before `today` with a price (`offers`, ties by `createdAt`), in
+ *    whole packs when it names a pack size;
+ * 2. else the record's `cost`: its price break at what is bought, and at least its minimum order
+ *    quantity (`moq`).
+ *
+ * `undefined` when neither prices it. Pure: no clock (the caller gives `today`), no exchange rates.
+ */
+export function planningPrice(need: number, sources: { offers?: readonly PlanningOffer[]; cost?: PartCost; today?: string; currency?: string }): PlanningPrice | undefined {
+  if (!(Number.isFinite(need) && need >= 0)) return undefined;
+  let newest: PlanningOffer | undefined;
+  for (const o of sources.offers ?? []) {
+    if (!(Number.isFinite(o.unitPrice) && o.unitPrice >= 0)) continue;
+    if (sources.today !== undefined && o.offeredOn > sources.today) continue;
+    if (newest === undefined || o.offeredOn > newest.offeredOn || (o.offeredOn === newest.offeredOn && (o.createdAt ?? '') > (newest.createdAt ?? ''))) newest = o;
+  }
+  if (newest !== undefined) {
+    const pack = newest.pack !== undefined && newest.pack > 0 ? newest.pack : undefined;
+    const packs = pack === undefined ? undefined : Math.ceil(roundQty(need / pack));
+    const bought = packs === undefined || pack === undefined ? need : roundQty(packs * pack);
+    const currency = newest.currency ?? sources.currency;
+    return {
+      from: 'offer', need, bought, unitPrice: newest.unitPrice, amount: bought * newest.unitPrice,
+      ...(currency === undefined ? {} : { currency }), supplier: newest.supplier, offeredOn: newest.offeredOn,
+      ...(packs === undefined || pack === undefined ? {} : { packs, pack }),
+    };
+  }
+  const cost = sources.cost;
+  if (cost === undefined) return undefined;
+  const bought = cost.moq !== undefined && cost.moq > need ? cost.moq : need;
+  const unitPrice = unitPriceAt(cost, bought);
+  const tiers = (cost.breaks ?? []).filter((b) => b.minQty <= bought);
+  const tier = tiers.length === 0 ? undefined : tiers.reduce((a, b) => (b.minQty > a.minQty ? b : a)).minQty;
+  const currency = cost.currency ?? sources.currency;
+  return { from: 'record', need, bought, unitPrice, amount: bought * unitPrice, ...(currency === undefined ? {} : { currency }), ...(tier === undefined ? {} : { tier }) };
+}

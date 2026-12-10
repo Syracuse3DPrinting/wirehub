@@ -22,12 +22,14 @@
  *
  * No code runs: a condition is JSON, a path reads a field of the subject's scope,
  * and evaluation is bounded (depth, node count and a step budget per call). A value
- * that is missing makes a comparison false, so a `require` over an unknown value
- * fails: guard optional values with `exists` in `where`. Complex cases stay code
+ * that is missing makes a comparison false — `ne` included, so `ne` never passes
+ * on a missing value (write `not eq` for "missing or different") — and a `require`
+ * over an unknown value fails: guard optional values with `exists` in `where`. Complex cases stay code
  * rules (a module's `validate`).
  *
  * Subjects (`each`), and the fields each one's scope offers besides `design`
- * (`id`, `label`, `status`, `tags`, `productRef`):
+ * (`id`, `label`, `status`, `lifecycle`, `tags`, `productRef`; `status` is the old vocabulary of
+ * `lifecycle`, `items.ts`):
  *
  * - `design` — the design itself;
  * - `connector` — `id def role label family gender construction sourcing partNumber pinCount`,
@@ -53,16 +55,26 @@
  *   but bare conductors); the "for each cable end" selector, with "the end's shell" and "the
  *   board at this end" as its lists;
  * - `signal-path` — one per pair of signal-tagged connector pins or board terminals joined through
- *   copper and parts: `signal signalKind from to` (`instance terminal def family`), `components`
- *   (`instance def kind category value label`), `componentKinds`, `componentCategories`, `hops`;
+ *   copper and parts: `signal signalKind from to` (`instance terminal def family kind joined end`:
+ *   `kind` `connector` or `pcba`, `joined` whether the design joins anything to that terminal, `end`
+ *   the cable end its part sits at — `a` the source end, `b` the destination, `''` neither or both),
+ *   `components` (`instance def kind category value label`), `componentKinds`,
+ *   `componentCategories`, `hops`, and `connectorPins`: the connector pins carrying the signal on
+ *   the copper of either end (no part in between; the ends themselves included), each `instance
+ *   terminal def family end` — a source-end connector there means the device plugged into it
+ *   drives the signal (a pass-through);
  * - library subjects, run by `validateDb`: `connector-def`, `wire-def`, `component-def`, `pcba-def`,
- *   `mechanical-def` — the definition's plain fields (`conductorCount`, `minAreaMm2`, `pinCount` added).
+ *   `mechanical-def` — the definition's plain fields (`conductorCount`, `minAreaMm2`, `pinCount` added;
+ *   boards and hardware also `lifecycle`, and `status` when they set one).
  */
 
+import { LIBRARY_RULE_SUBJECT_LIST, type LibraryRuleSubject } from './item-types.ts';
+import { connectionJoints } from './pin-bonds.ts';
 import type { CableDesign, ComponentDefinition, ConnectorDefinition, Db, Issue, MechanicalDefinition, PcbaDefinition, TerminalRef, WireDefinition } from './model.ts';
-import { findComponent, findConnector, findMechanical, findPcba, findWire, pigtailTerminal } from './model.ts';
+import { designStatus, findComponent, findConnector, findMechanical, findPcba, findWire, pigtailTerminal } from './model.ts';
+import { lifecycleOf, ownStatus, type LifecycleState } from './items.ts';
 import { pigtailMembers } from './bonds.ts';
-import { deriveNets, trace } from './nets.ts';
+import { deriveNets, tracer, type TraceStep } from './nets.ts';
 import { electricalPaths, resolveElementPath } from './paths.ts';
 import { signalOf } from './signals.ts';
 import { noteReferencesTerminal, terminalKey } from './validate.ts';
@@ -73,9 +85,10 @@ import { vocabEntry, type LaneEntry, type SignalEntry } from './vocab.ts';
  * ------------------------------------------------------------------ */
 
 export const DESIGN_RULE_SUBJECTS = ['design', 'connector', 'segment', 'conductor', 'component', 'pcba', 'mechanical', 'cable-end', 'signal-path'] as const;
-export const LIBRARY_RULE_SUBJECTS = ['connector-def', 'wire-def', 'component-def', 'pcba-def', 'mechanical-def'] as const;
-export const RULE_SUBJECTS = [...DESIGN_RULE_SUBJECTS, ...LIBRARY_RULE_SUBJECTS] as const;
-export type RuleSubject = (typeof RULE_SUBJECTS)[number];
+/** The library subjects: one per item type that has one (`item-types.ts`). */
+export const LIBRARY_RULE_SUBJECTS: readonly LibraryRuleSubject[] = LIBRARY_RULE_SUBJECT_LIST;
+export type RuleSubject = (typeof DESIGN_RULE_SUBJECTS)[number] | LibraryRuleSubject;
+export const RULE_SUBJECTS: readonly RuleSubject[] = [...DESIGN_RULE_SUBJECTS, ...LIBRARY_RULE_SUBJECTS];
 
 export type Literal = string | number | boolean | null | (string | number | boolean | null)[];
 
@@ -143,7 +156,12 @@ const MAX_MESSAGE = 300;
 /** one evaluation call (all rules over one design or library) stops here */
 const MAX_STEPS = 400_000;
 const MAX_SUBJECTS_PER_RULE = 2000;
-const MAX_SIGNAL_TERMINALS = 60;
+/**
+ * signal-tagged terminals one design traces from for `signal-path` subjects; past it the
+ * rest are left out with a `rule-truncated` warning (the graph is built once, so each
+ * terminal costs one walk of it)
+ */
+const MAX_SIGNAL_TERMINALS = 1000;
 /** a list of related records in a scope (shells, boards …) is cut here */
 const MAX_RELATED = 50;
 
@@ -348,11 +366,14 @@ function holds(cond: Condition, scope: Scope, outer: Scope | undefined, budget: 
       return !holds(value as Condition, scope, outer, budget);
     case 'eq': {
       const [a, b] = (value as [Operand, Operand]).map(read) as [unknown, unknown];
-      return a !== undefined && same(a, b);
+      return a !== undefined && b !== undefined && same(a, b);
     }
     case 'ne': {
+      // A missing value makes `ne` false too (not "different"), so a `require` of
+      // `ne` fails on a record that lacks the field; `not eq` is the "missing or
+      // different" form.
       const [a, b] = (value as [Operand, Operand]).map(read) as [unknown, unknown];
-      return !same(a, b);
+      return a !== undefined && b !== undefined && !same(a, b);
     }
     case 'gt':
     case 'gte':
@@ -426,7 +447,7 @@ function plain(record: object): Scope {
 
 function designScope(design: CableDesign): Scope {
   return {
-    ...plain({ id: design.id, label: design.label, ...(design.productRef === undefined ? {} : { productRef: design.productRef }), status: design.status ?? 'active', kind: design.kind ?? 'cable', ...(design.labourMinutes === undefined ? {} : { labourMinutes: design.labourMinutes }), ...(design.route === undefined ? {} : { route: design.route }), ...(design.maker === undefined ? {} : { maker: design.maker }) }),
+    ...plain({ id: design.id, label: design.label, ...(design.productRef === undefined ? {} : { productRef: design.productRef }), status: designStatus(design), lifecycle: lifecycleOf(design), kind: design.kind ?? 'cable', ...(design.labourMinutes === undefined ? {} : { labourMinutes: design.labourMinutes }), ...(design.route === undefined ? {} : { route: design.route }), ...(design.maker === undefined ? {} : { maker: design.maker }) }),
     tags: Array.isArray((design as { tags?: unknown }).tags) ? ((design as { tags: unknown[] }).tags.filter((t) => typeof t === 'string') as string[]) : [],
   };
 }
@@ -441,6 +462,8 @@ interface DesignFacts {
   links?: Map<string, TerminalRef[]>;
   /** segment end (`w1@a`) -> the other end of each joint on that run end */
   endLinks?: Map<string, TerminalRef[]>;
+  /** warnings about subjects that were left out (never silent) */
+  notices: Issue[];
 }
 
 const capped = <T>(list: T[]): T[] => (list.length > MAX_RELATED ? list.slice(0, MAX_RELATED) : list);
@@ -454,7 +477,7 @@ function linksOf(facts: DesignFacts): { links: Map<string, TerminalRef[]>; endLi
       if (list === undefined) map.set(key, [other]);
       else list.push(other);
     };
-    for (const joint of facts.design.joints) {
+    for (const joint of connectionJoints(facts.design)) {
       for (const [x, y] of [[joint.a, joint.b], [joint.b, joint.a]] as const) {
         push(links, x.instance, y);
         if (x.end !== undefined) push(endLinks, `${x.instance}@${x.end}`, y);
@@ -733,6 +756,37 @@ function conductorAreas(wire: WireDefinition): number[] {
   return out;
 }
 
+/**
+ * The cable end each connector and board sits at: walking the design's joints from the part
+ * through other parts (never along a cable run), the run ends it reaches — `a` (the source end)
+ * or `b` when they are all one end, `''` when none or both.
+ */
+function partEnds(facts: DesignFacts): Map<string, 'a' | 'b' | ''> {
+  const { design } = facts;
+  const { links } = linksOf(facts);
+  const segments = new Set(design.instances.segments.map((s) => s.id));
+  const out = new Map<string, 'a' | 'b' | ''>();
+  for (const part of [...design.instances.connectors, ...design.instances.pcbas]) {
+    const seen = new Set<string>([part.id]);
+    const ends = new Set<string>();
+    const queue = [part.id];
+    while (queue.length > 0) {
+      const at = queue.shift()!;
+      for (const other of links.get(at) ?? []) {
+        if (segments.has(other.instance)) {
+          if (other.end !== undefined) ends.add(other.end);
+          continue;
+        }
+        if (seen.has(other.instance)) continue;
+        seen.add(other.instance);
+        queue.push(other.instance);
+      }
+    }
+    out.set(part.id, ends.size === 1 ? ([...ends][0] as 'a' | 'b') : '');
+  }
+  return out;
+}
+
 /** Pairs of signal-tagged connector pins and board terminals joined through copper and parts. */
 function signalPaths(facts: DesignFacts): { scope: Scope; where: string }[] {
   const { design, db } = facts;
@@ -751,13 +805,54 @@ function signalPaths(facts: DesignFacts): { scope: Scope; where: string }[] {
       if (signals.length > 0) ends.push({ key: `${inst.id}:${t.id}`, instance: inst.id, terminal: t.id, def: inst.def, family: '', signals });
     }
   }
-  if (ends.length > MAX_SIGNAL_TERMINALS) ends.length = MAX_SIGNAL_TERMINALS;
+  if (ends.length > MAX_SIGNAL_TERMINALS) {
+    facts.notices.push({ code: 'rule-truncated', severity: 'warning', message: `${ends.length} signal-tagged terminals: signal-path rules checked only the first ${MAX_SIGNAL_TERMINALS}`, where: 'validation-rules' });
+    ends.length = MAX_SIGNAL_TERMINALS;
+  }
+  // only an end that shares a signal with a later end can start a pair
+  const bySignal = new Map<string, number>();
+  for (const e of ends) for (const s of new Set(e.signals)) bySignal.set(s, (bySignal.get(s) ?? 0) + 1);
+  const tracing = ends.some((e) => e.signals.some((s) => (bySignal.get(s) ?? 0) > 1)) ? tracer(design, db) : undefined;
+  // each end's reach, walked once
+  const reaches = new Map<string, Map<string, TraceStep>>();
+  const reachOf = (e: (typeof ends)[number]): Map<string, TraceStep> => {
+    let found = reaches.get(e.key);
+    if (found === undefined) {
+      found = new Map(tracing!({ instance: e.instance, terminal: e.terminal }).reached.map((r) => [r.terminal.key, r]));
+      reaches.set(e.key, found);
+    }
+    return found;
+  };
+  const placed = partEnds(facts);
+  const connectorIds = new Set(design.instances.connectors.map((c) => c.id));
+  const endScope = (e: (typeof ends)[number]): Scope => ({
+    instance: e.instance,
+    terminal: e.terminal,
+    def: e.def,
+    family: e.family,
+    kind: connectorIds.has(e.instance) ? 'connector' : 'pcba',
+    joined: facts.jointed.has(e.key),
+    end: placed.get(e.instance) ?? '',
+  });
+  // the connector pins carrying `signal` on the plain copper of x or y (no part in between)
+  const connectorPinsOn = (signal: string, x: (typeof ends)[number], y: (typeof ends)[number]): Scope[] => {
+    const rx = reachOf(x);
+    const ry = reachOf(y);
+    const onCopper = (e: (typeof ends)[number]): boolean =>
+      e.key === x.key || e.key === y.key || rx.get(e.key)?.passages.length === 0 || ry.get(e.key)?.passages.length === 0;
+    return capped(
+      ends
+        .filter((e) => connectorIds.has(e.instance) && e.signals.includes(signal) && onCopper(e))
+        .map((e) => ({ instance: e.instance, terminal: e.terminal, def: e.def, family: e.family, end: placed.get(e.instance) ?? '' })),
+    );
+  };
   const out: { scope: Scope; where: string }[] = [];
   for (const a of ends) {
-    const reached = trace(design, db, { instance: a.instance, terminal: a.terminal }).reached;
+    if (tracing === undefined || !a.signals.some((s) => (bySignal.get(s) ?? 0) > 1)) continue;
+    const reached = reachOf(a);
     for (const b of ends) {
       if (b.key <= a.key) continue;
-      const step = reached.find((r) => r.terminal.key === b.key);
+      const step = reached.get(b.key);
       if (step === undefined) continue;
       for (const signal of a.signals.filter((s) => b.signals.includes(s))) {
         const components = step.passages.filter((p) => p.kind === 'component').map((p) => {
@@ -770,18 +865,25 @@ function signalPaths(facts: DesignFacts): { scope: Scope; where: string }[] {
             design: facts.scope,
             signal,
             signalKind: signalKindOf(db, signal) ?? '',
-            from: { instance: a.instance, terminal: a.terminal, def: a.def, family: a.family },
-            to: { instance: b.instance, terminal: b.terminal, def: b.def, family: b.family },
+            from: endScope(a),
+            to: endScope(b),
             components,
             componentKinds: components.map((c) => c.kind),
             componentCategories: components.map((c) => c.category),
             hops: step.passages.length,
+            connectorPins: connectorPinsOn(signal, a, b),
           },
         });
       }
     }
   }
   return out;
+}
+
+/** A record's `lifecycle`, and its old `status` as rules have always read it (absent when it sets none). */
+function lifecycleScope(d: { status?: string; lifecycle?: LifecycleState }): Scope {
+  const status = ownStatus(d);
+  return { lifecycle: lifecycleOf(d), ...(status === undefined ? {} : { status }) };
 }
 
 function librarySubjects(each: RuleSubject, db: Db): { scope: Scope; where: string }[] {
@@ -796,9 +898,9 @@ function librarySubjects(each: RuleSubject, db: Db): { scope: Scope; where: stri
     case 'component-def':
       return db.components.map((d) => ({ where: `components/${d.id}`, scope: plain(d) }));
     case 'pcba-def':
-      return db.pcbas.map((d) => ({ where: `pcbas/${d.id}`, scope: plain(d) }));
+      return db.pcbas.map((d) => ({ where: `pcbas/${d.id}`, scope: { ...plain(d), ...lifecycleScope(d) } }));
     case 'mechanical-def':
-      return (db.mechanicals ?? []).map((d) => ({ where: `mechanicals/${d.id}`, scope: plain(d) }));
+      return (db.mechanicals ?? []).map((d) => ({ where: `mechanicals/${d.id}`, scope: { ...plain(d), ...lifecycleScope(d) } }));
     default:
       return [];
   }
@@ -818,7 +920,11 @@ function runRules(rules: readonly ValidationRule[], subjectsFor: (each: RuleSubj
     if (rule.enabled === false || ruleProblems(rule).length > 0) continue;
     let subjects = cache.get(rule.each);
     if (subjects === undefined) {
-      subjects = subjectsFor(rule.each).slice(0, MAX_SUBJECTS_PER_RULE);
+      subjects = subjectsFor(rule.each);
+      if (subjects.length > MAX_SUBJECTS_PER_RULE) {
+        issues.push({ code: 'rule-truncated', severity: 'warning', message: `${subjects.length} ${rule.each} subjects: validation rules checked only the first ${MAX_SUBJECTS_PER_RULE}`, where: 'validation-rules' });
+        subjects = subjects.slice(0, MAX_SUBJECTS_PER_RULE);
+      }
       cache.set(rule.each, subjects);
     }
     for (const subject of subjects) {
@@ -838,7 +944,7 @@ function runRules(rules: readonly ValidationRule[], subjectsFor: (each: RuleSubj
 
 function indexJoints(design: CableDesign, db: Db): Set<string> {
   const jointed = new Set<string>();
-  for (const joint of design.joints) for (const ref of [joint.a, joint.b, ...(joint.through === undefined ? [] : [joint.through])]) jointed.add(terminalKey(ref));
+  for (const joint of connectionJoints(design)) for (const ref of [joint.a, joint.b, ...(joint.through === undefined ? [] : [joint.through])]) jointed.add(terminalKey(ref));
   // a screen or drain twisted into a pigtail lands where the pigtail lands (a board GND pad, a shell pin).
   // A mass pigtail (no member list) carries every screen of the stock, except a drain a design note
   // says is cut back at that end (the drain policy note).
@@ -861,29 +967,36 @@ function indexJoints(design: CableDesign, db: Db): Set<string> {
 export function ruleIssuesForDesign(design: CableDesign, db: Db): Issue[] {
   const rules = (db.validationRules ?? []).filter((r) => !isLibrary(String(r?.each)));
   if (rules.length === 0) return [];
-  const facts: DesignFacts = { design, db, scope: designScope(design), jointed: indexJoints(design, db) };
-  return runRules(rules, (each) => subjectsOf(each, facts));
+  const facts: DesignFacts = { design, db, scope: designScope(design), jointed: indexJoints(design, db), notices: [] };
+  const issues = runRules(rules, (each) => subjectsOf(each, facts));
+  return [...issues, ...facts.notices];
 }
 
 /**
  * The subjects of `design` each selector picks, as their `where` addresses (`j1`, `w1:core-red`,
  * the design's id), in subject order; one per selector. Unusable selectors pick nothing. All
- * selectors share one evaluation budget: `exceeded` says it ran out and the lists are incomplete.
+ * selectors share one evaluation budget: `exceeded` says it ran out (or a subject list was cut at
+ * its cap) and the lists are incomplete.
  */
 export function matchingSubjects(design: CableDesign, db: Db, selectors: readonly RuleSelector[]): { subjects: string[][]; exceeded: boolean } {
   const usable = selectors.map((s) => selectorProblems(s).length === 0);
   if (!usable.some(Boolean)) return { subjects: selectors.map(() => []), exceeded: false };
-  const facts: DesignFacts = { design, db, scope: designScope(design), jointed: indexJoints(design, db) };
+  const facts: DesignFacts = { design, db, scope: designScope(design), jointed: indexJoints(design, db), notices: [] };
   const budget: Budget = { steps: 0, exceeded: false };
   const cache = new Map<RuleSubject, { scope: Scope; where: string }[]>();
   const subjects: string[][] = [];
+  let truncated = false;
   for (const [i, selector] of selectors.entries()) {
     const found: string[] = [];
     subjects.push(found);
     if (!usable[i] || budget.exceeded) continue;
     let list = cache.get(selector.each);
     if (list === undefined) {
-      list = subjectsOf(selector.each, facts).slice(0, MAX_SUBJECTS_PER_RULE);
+      list = subjectsOf(selector.each, facts);
+      if (list.length > MAX_SUBJECTS_PER_RULE) {
+        truncated = true;
+        list = list.slice(0, MAX_SUBJECTS_PER_RULE);
+      }
       cache.set(selector.each, list);
     }
     for (const subject of list) {
@@ -892,7 +1005,7 @@ export function matchingSubjects(design: CableDesign, db: Db, selectors: readonl
       if (picked) found.push(subject.where);
     }
   }
-  return { subjects, exceeded: budget.exceeded };
+  return { subjects, exceeded: budget.exceeded || facts.notices.length > 0 || truncated };
 }
 
 /** The library-scope rules over the definitions, and a warning for every rule that cannot be used. */

@@ -84,9 +84,9 @@ const ok = (v: number): boolean => Number.isFinite(v) && v >= 0 && v < 300;
 function fromName(name: string): FootprintHeightEstimate | undefined {
   const h = /_H(\d+(?:[.,]\d+)?)mm/i.exec(name);
   if (h !== null && ok(num(h[1]!))) return { mm: num(h[1]!), note: `the name states H${h[1]}mm` };
-  // KiCad's moulded tantalum/polymer names: EIA-<LLWW>-<HH>, HH the body height in 0.1 mm
+  // KiCad's molded tantalum/polymer names: EIA-<LLWW>-<HH>, HH the body height in 0.1 mm
   const eia = /^CP?_EIA-(\d{4})-(\d{2})/i.exec(name);
-  if (eia !== null && ok(num(eia[2]!) / 10)) return { mm: num(eia[2]!) / 10, note: `EIA ${eia[1]}-${eia[2]} moulded body` };
+  if (eia !== null && ok(num(eia[2]!) / 10)) return { mm: num(eia[2]!) / 10, note: `EIA ${eia[1]}-${eia[2]} molded body` };
   const elec = /^CP?_Elec_(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)/i.exec(name);
   if (elec !== null && ok(num(elec[2]!))) return { mm: num(elec[2]!), note: `SMD electrolytic ${elec[1]} × ${elec[2]} mm` };
   const buzzer = /^Buzzer_(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)/i.exec(name);

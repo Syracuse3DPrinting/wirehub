@@ -34,7 +34,8 @@ import {
 import { classes, useEditorApi } from '../context.ts';
 import { Kbd } from '../ui/Kbd.tsx';
 import { autoWireTerminal, rankDefinitions, rankTerminals } from '../picker.ts';
-import { matchesQuery, paletteEntries, subassemblyEntries, type PaletteEntry } from './Palette.tsx';
+import { EntryLifecycle, matchesQuery, paletteEntries, subassemblyEntries, visibleLifecycle, type PaletteEntry } from './Palette.tsx';
+import { ShowObsoleteToggle, useShowObsolete } from '../picker-lifecycle.tsx';
 
 /** One installable match the store offers for a search: the picker only links to its install drawer. */
 export interface PartStoreMatch {
@@ -125,6 +126,7 @@ function PickerRow({
       <span className="cs-picker-label">{entry.label}</span>
       {/* names, not ids: the record id is the row's tooltip */}
       {entry.detail === undefined || entry.detail === '' ? null : <span className="cs-picker-id">{entry.detail}</span>}
+      <EntryLifecycle entry={entry} />
     </div>
   );
 }
@@ -138,7 +140,8 @@ export function NodePicker({ anchor, design, db, designs, store, onClose }: Node
 
   useEffect(() => inputRef.current?.focus(), []);
 
-  const allEntries = useMemo(() => [...paletteEntries(db), ...subassemblyEntries(designs ?? [], design.id)], [db, designs, design.id]);
+  const [showObsolete] = useShowObsolete();
+  const allEntries = useMemo(() => visibleLifecycle([...paletteEntries(db), ...subassemblyEntries(designs ?? [], design.id)], showObsolete), [db, designs, design.id, showObsolete]);
 
   // ranked once per open against the same design/db/anchor; typing in the
   // search box only filters it
@@ -270,6 +273,7 @@ export function NodePicker({ anchor, design, db, designs, store, onClose }: Node
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onKeyDown}
           />
+          <ShowObsoleteToggle />
         </div>
         <div className="cs-picker-list" id="cs-picker-list" role="listbox" aria-label="parts">
           {flat.length === 0 ? <div className="cs-picker-empty">No matches</div> : null}

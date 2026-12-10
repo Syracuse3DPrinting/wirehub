@@ -129,7 +129,7 @@ describe('first-run setup', () => {
     serve(false);
     const r = router('/');
     render(<App router={r} />);
-    await waitFor(() => expect(r.state.location.pathname).toBe('/cables'));
+    await waitFor(() => expect(r.state.location.pathname).toBe('/'));
   });
 
   it('on a hub with no organisation, also asks for the organisation, the admin and the catalog', async () => {

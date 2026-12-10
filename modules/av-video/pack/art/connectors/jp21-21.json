@@ -13,6 +13,7 @@
   "width": 71,
   "height": 195,
   "approximate": true,
+  "sheetTurn": 180,
   "shapes": [
     {
       "el": "path",

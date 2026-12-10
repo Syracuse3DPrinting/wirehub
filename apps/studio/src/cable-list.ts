@@ -14,6 +14,7 @@
 import {
   canonicalPartNumber,
   designStatus,
+  lifecycleOf,
   findConnector,
   findInterface,
   findPcba,
@@ -28,6 +29,7 @@ import {
   type Db,
   type DesignKind,
   type DesignStatus,
+  type LifecycleState,
   type PartRoute,
   type ProductFamily,
 } from '@wirehub/model';
@@ -70,6 +72,8 @@ export interface CableListEntry {
   productSearch?: string[];
   /** production status — `active` when the design sets none (model `designStatus`) */
   status: DesignStatus;
+  /** where the design stands (`lifecycleOf`); absent on older cached rows, which `lifecycleOf(entry)` reads from `status` */
+  lifecycle?: LifecycleState;
   /** the design's free tags (`CableDesign.tags`), when it has any — the list's Tags filter and chips */
   tags?: string[];
   /** `subassembly` for a partial build finished into a cable; absent = a cable */
@@ -106,6 +110,11 @@ export interface CableListEntry {
   jointCount: number;
   /** the saved revision the working copy is based on; absent when none is saved */
   rev?: number;
+  /** its label (`Rev 3`, `Rev 4-PT1` …, `revisionLabels`) and whether it is released (`isReleased`) */
+  revLabel?: string;
+  revReleased?: boolean;
+  /** the design's released revision's label; absent when nothing is released */
+  releasedLabel?: string;
   /** the working copy differs from the revision it is based on (or nothing is saved yet) */
   unreleased?: boolean;
   /**
@@ -309,7 +318,8 @@ export function cableListEntry(design: CableDesign, db: Db, context: CableListCo
   });
   const boardLabels = dedupe(design.instances.pcbas.map((pcba) => pcba.def)).map((def) => {
     const pcba = findPcba(db, def);
-    return pcba === undefined ? def : boardName(pcba.partNumber || pcba.label, pcba.revision);
+    // a board the library no longer has is named as such, never by its record id
+    return pcba === undefined ? 'Unavailable board' : boardName(pcba.partNumber || pcba.label, pcba.revision);
   });
 
   const partCount =
@@ -329,6 +339,7 @@ export function cableListEntry(design: CableDesign, db: Db, context: CableListCo
       product.id, product.label, ...(product.aliases ?? []), variant.id, variant.label ?? '',
     ]).filter((text) => text !== '')),
     status: designStatus(design),
+    lifecycle: lifecycleOf(design),
     ...((design.tags ?? []).length === 0 ? {} : { tags: [...(design.tags as string[])] }),
     ...(design.kind === undefined ? {} : { kind: design.kind }),
     ...(design.route === undefined ? {} : { route: design.route }),

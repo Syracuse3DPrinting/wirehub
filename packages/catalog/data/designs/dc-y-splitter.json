@@ -1,7 +1,7 @@
 {
   "schemaVersion": 4,
   "id": "dc-y-splitter",
-  "label": "Terminal block → moulded Y → 2× JST XH, two-channel DC splitter",
+  "label": "Terminal block → molded Y → 2× JST XH, two-channel DC splitter",
   "productRef": "CBL-00004",
   "instances": {
     "connectors": [
@@ -68,7 +68,7 @@
         "id": "m1",
         "def": "overmold-y",
         "qty": 1,
-        "note": "the moulded Y the stem splits in"
+        "note": "the molded Y the stem splits in"
       }
     ],
     "breakouts": [
@@ -115,13 +115,13 @@
             "segment": "w1",
             "path": "foil",
             "fate": "nc",
-            "reason": "the stem’s screen ends in the mould; the legs are unscreened"
+            "reason": "the stem’s screen ends in the mold; the legs are unscreened"
           },
           {
             "segment": "w1",
             "path": "drain",
             "fate": "nc",
-            "reason": "cut back with the foil in the mould"
+            "reason": "cut back with the foil in the mold"
           },
           {
             "segment": "w2",
@@ -207,7 +207,7 @@
         "terminal": "red",
         "end": "a"
       },
-      "note": "pair 1 spliced onto the channel 1 leg in the mould"
+      "note": "pair 1 spliced onto the channel 1 leg in the mold"
     },
     {
       "a": {
@@ -232,7 +232,7 @@
         "terminal": "red",
         "end": "a"
       },
-      "note": "pair 2 spliced onto the channel 2 leg in the mould"
+      "note": "pair 2 spliced onto the channel 2 leg in the mold"
     },
     {
       "a": {
@@ -294,5 +294,5 @@
   "notes": [
     "w1:foil@a and w1:drain@a are cut back at the terminal block — the screen is not used."
   ],
-  "src": "synthetic example: two DC channels from a 4-way terminal block on a shielded two-pair stem, split in a moulded Y onto two red/black legs, each to a 2-pin JST XH plug; the screen ends in the mould; part number: synthetic example (CBL- prefix scheme)"
+  "src": "synthetic example: two DC channels from a 4-way terminal block on a shielded two-pair stem, split in a molded Y onto two red/black legs, each to a 2-pin JST XH plug; the screen ends in the mold; part number: synthetic example (CBL- prefix scheme)"
 }

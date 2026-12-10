@@ -39,7 +39,9 @@ that diverge from the interface.
 
 ## wires.json (WireDefinition)
 
-`id`, `label`, `structure` (a `group` element with `role`), `odMm?`, `colourCode?`, `layOrder?`
+`id`, `label`, `structure` (a `group` element with `role`), `odMm?`, `colourCode?`, `jacketMarking?`
+(`{ text, method?: 'printed' | 'pressed', spacingMm?, font? }`, the legend on the jacket the drawing prints;
+`font` is the id (sha256) of a font the hub holds, from `GET /api/settings/branding/fonts`, else the sheet font), `layOrder?`
 (`{ arrangement, direction, ring[], center?, inner?, src }`; every member must be an element
 path, and the ring length must match the arrangement), `bonded?`
 (`{ members[], src }[]`, members are shields or bare conductors, each in at most one set),
@@ -76,10 +78,13 @@ Checks: `kit-sku-format`, `kit-empty`, `kit-part-unknown`, `kit-qty`.
 
 ## pcbas.json (PcbaDefinition)
 
-`id`, `label`, `partNumber`, `revision`, `build?`, `terminals` (`{ id, label?, role?, signal?,
-note?, pads? }`), `integratedConnectors?` (`{ connectorDefId, terminalPrefix }`, exposes
-`<prefix>.<pin>` terminals), `internalLinks` (`{ from, to, via?, elements?, note? }`), `status?`, `src`.
-Checks: `unknown-pcba-terminal`, `unknown-connector-def`, `link-elements-via-mismatch`.
+`id`, `label`, `partNumber`, `revision`, `build?`, `unfitted?` (reference designators the build
+leaves off, unique, natural order: `["C7", "R12", "U3"]`; the board's 3D model built from its
+`.kicad_pcb` and its native 3D outputs leave them out; a STEP model is not changed), `terminals` (`{ id, label?, role?, signal?,
+note?, pads? }`), `integratedConnectors?` (`{ connectorDefId, terminalPrefix, fitted? }`, exposes
+`<prefix>.<pin>` terminals; `fitted: 'separately'` when the board arrives without the connector
+and it is bought and fitted with the cable, absent or `'on-board'` otherwise), `internalLinks` (`{ from, to, via?, elements?, note? }`), `status?`, `src`.
+Checks: `unknown-pcba-terminal`, `unknown-connector-def`, `unknown-connector-fitting`, `link-elements-via-mismatch`, `pcba-unfitted-invalid`, `pcba-unfitted-duplicate`.
 
 ## vocab/<list>.json (VocabList)
 
@@ -98,7 +103,9 @@ A pack's list of the same name is merged by entry id over the starter's.
 
 `schemaVersion`, `id` (= file name), `label` (`<source> → <destination>`), `instances`
 (`connectors`, `segments`, `components`, `pcbas`, `mechanical?`, `breakouts?`; a connector
-instance may carry `cavities?`: `{ pin, contact?, seal?, plug?, crimpHeightMm?, note? }[]`), `joints`
+instance may carry `cavities?`: `{ pin, contact?, seal?, plug?, crimpHeightMm?, note? }[]` and
+`bonds?`: `{ pins, label?, note? }[]` — pins that are simply common, such as ground returns bonded
+in the hood, written as one bond rather than a chain of same-connector joints; schema v6), `joints`
 (`{ a, b, note? }`, refs `{ instance, terminal, end? }`), `notes?`, `extensions?`, `src`.
 Common issue codes: `unknown-def`, `unknown-terminal`, `unknown-element-path`, `missing-end`,
 `unexpected-end`, `self-joint`, `duplicate-instance-id`, `terminal-not-electrical`,
@@ -106,7 +113,11 @@ Common issue codes: `unknown-def`, `unknown-terminal`, `unknown-element-path`, `
 `cavity-duplicate`, `cavity-unknown-part`, `cavity-contact-and-plug` (errors); `contact-wire-range`,
 `contact-insulation-range`, `seal-wire-range`, `cavity-part-housing`, `cavity-no-contact`,
 `cavity-no-seal`, `cavity-unplugged`, `cavity-plug-on-used`, `cavity-contact-unused`,
-`cavity-not-crimp` (warnings).
+`cavity-not-crimp` (warnings). Bonds: `invalid-bonds`, `bond-too-few-pins`, `bond-pin-unknown`,
+`bond-pin-duplicate`, `bond-pin-shared` (errors); `bond-duplicates-joint` (warning). Pins pulled
+(`removedPins`) or left in but not connected (`ncPins`, drawn "X = Not connected"): `invalid-removed-pins`,
+`removed-pin-unknown`, `removed-pin-duplicate`, `removed-pin-joined`, `invalid-nc-pins`, `nc-pin-unknown`,
+`nc-pin-duplicate`, `nc-pin-joined`, `nc-pin-removed` (errors).
 
 ## devices.json (DeviceProfile)
 

@@ -223,7 +223,7 @@ startHealthMonitor(deepHealth, notifier);
 // the container's restart policy to bring the process back. Nothing outside the app is involved.
 const inFlight = inFlightCounter();
 let server: ReturnType<typeof serve> | undefined;
-const drainSteps = (): DrainStep[] => [
+const drainSteps = (reason: 'restart' | 'stop'): DrainStep[] => [
   {
     name: 'stop accepting connections',
     run: async () => {
@@ -237,7 +237,8 @@ const drainSteps = (): DrainStep[] => [
     name: 'take the write lock',
     run: () => new Promise<void>((taken) => void withWriteLock(() => { taken(); return new Promise<never>(() => {}); })),
   },
-  ...(workbench.pg === undefined
+  // a stop leaves the worker alone: it has its own SIGTERM (worker.ts)
+  ...(workbench.pg === undefined || reason === 'stop'
     ? []
     : [{ name: 'tell the worker to restart', run: async () => (await import('./pg/control.ts')).notifyControl(workbench.pg!.db, workbench.pg!.orgId(), 'restart') }]),
   { name: 'stop following the catalog', run: async () => codeModules.stop() },
@@ -247,6 +248,14 @@ const drainSteps = (): DrainStep[] => [
 ];
 const system = createSystemControl({ steps: drainSteps, supervised: process.env.WIREHUB_RESTART_SUPERVISED === 'true' });
 deps.system = system;
+// SIGTERM / SIGINT (docker compose stop, a redeploy; node as PID 1 ignores them otherwise and is
+// killed after the grace period): stop accepting, finish the requests in flight, take the write
+// lock, close the stores, pools and pg-boss, then exit 0 — inside compose's 30 s stop_grace_period
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => void system.stop(signal));
+
+// library revision histories saved before the revision engine: converted once, in one change set (item-revisions.ts);
+// the old documents stay readable. Files are the import/export format: they keep what they hold.
+if (workbench.backend === 'pg') void import('./item-revisions.ts').then(({ convertRevisionsAtStart }) => convertRevisionsAtStart(deps));
 
 const app = createStandaloneApp({ distDir, deps, depictionDeps: workbench.depictionDeps, deepHealth, inFlight, restarting: () => system.restarting(), ...(auth === undefined ? {} : { auth }), ...(backup === undefined ? {} : { backup }) });
 

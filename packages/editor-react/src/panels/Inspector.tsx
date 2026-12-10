@@ -10,6 +10,7 @@
  * alert (`chrome="full"`) — nothing in this file handles a rejection itself.
  */
 
+import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
 import {
   cavityRows,
   contactTools,
@@ -54,6 +55,8 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX 
 
 import { classes, useEditorApi } from '../context.ts';
 import { Combobox } from '../ui/Combobox.tsx';
+import { BondsSection } from './BondsSection.tsx';
+import { RemovedPinsSection } from './RemovedPinsSection.tsx';
 import {
   connectionForSelection,
   connectionsOfInstance,
@@ -75,6 +78,8 @@ import { BreakoutPanel, SegmentBreakoutSection } from './BreakoutPanel.tsx';
 import { PartStatesSection } from './PartStatesSection.tsx';
 import { SegmentModel3d } from './SegmentModel3d.tsx';
 import { versionsOf } from '../assemblies.ts';
+import { Term } from '../ui/Term.tsx';
+import { glossaryTip } from '../glossary.ts';
 
 /* ------------------------------------------------------------------ *
  * Small shared bits
@@ -132,33 +137,31 @@ export function SubassemblySection({ state, id }: { state: EditorState; id: stri
   const versions = versionsOf(state.db.assemblies, sub.def);
   const ports = portsOfSubassembly(state.design, state.db, id);
   const value = sub.rev === undefined ? '' : String(sub.rev);
+  // the placed design by its name; its id only in the tooltip
+  const placedName = state.db.assemblies?.working.find((d) => d.id === sub.def)?.label ?? sub.def;
   return (
     <section className="cs-subassembly">
-      <h3>sub-assembly</h3>
+      <h3><Term id="sub-assembly">sub-assembly</Term></h3>
       {openDesign === undefined ? null : (
-        <button type="button" className="cs-link" onClick={() => openDesign(sub.def)} title={`open ${sub.def} in its own editor`}>
-          open {sub.def} in its own editor
+        <button type="button" className="cs-link" onClick={() => openDesign(sub.def)} title={`open ${placedName} in its own editor (${sub.def})`}>
+          open {placedName} in its own editor
         </button>
       )}
       <label className="cs-field">
         <span>version</span>
-        <select
+        <Select
           className="cs-input"
           aria-label="pinned version"
-          value={value}
-          onChange={(event) =>
-            dispatch({ type: 'update-instance', id, patch: { rev: event.target.value === '' ? undefined : Number(event.target.value) } })
+          value={toNone(value)}
+          onValueChange={(next) =>
+            dispatch({ type: 'update-instance', id, patch: { rev: fromNone(next) === '' ? undefined : Number(next) } })
           }
-        >
-          <option value="">working copy (frozen when this design's version is saved)</option>
-          {versions.map((v) => (
-            <option key={v.rev} value={String(v.rev)}>
-              Rev {v.rev}
-              {v.released ? '' : ' (not released)'}
-            </option>
-          ))}
-          {sub.rev !== undefined && !versions.some((v) => v.rev === sub.rev) ? <option value={value}>Rev {sub.rev} (not found)</option> : null}
-        </select>
+          options={[
+            { value: NONE, label: "working copy (frozen when this design's version is saved)" },
+            ...versions.map((v) => ({ value: String(v.rev), label: `Rev ${v.rev}${v.released ? '' : ' (not released)'}` })),
+            ...(sub.rev !== undefined && !versions.some((v) => v.rev === sub.rev) ? [{ value, label: `Rev ${sub.rev} (not found)` }] : []),
+          ]}
+        />
       </label>
       <InstanceField label="role" value={sub.role ?? ''} onChange={(v) => dispatch({ type: 'update-instance', id, patch: { role: v } })} />
       <InstanceField label="label" value={sub.label ?? ''} onChange={(v) => dispatch({ type: 'update-instance', id, patch: { label: v } })} placeholder={id} />
@@ -305,7 +308,7 @@ function AddJointRow({ design, db, connection, focusRequest, onFocusHandled, onL
         }
       }}
     >
-      <span className="cs-conn-add-label" title="Pick a pad and a conductor to join them">Add joint</span>
+      <span className="cs-conn-add-label" title={`Pick a pad and a conductor to join them. ${glossaryTip('joint') ?? ''}`}>Add joint</span>
       <TerminalCombobox id={padId} placeholder="pad" options={padOptions} value={padChoice} onChange={pickPad} />
       <TerminalCombobox id={wireId} placeholder="conductor" options={wireOptions} value={wireChoice} onChange={pickWire} />
     </div>
@@ -644,23 +647,20 @@ function GroupRow({
             {pigtail.id} ×{pigtail.members.length}
           </span>
           {row?.pads === undefined ? null : (
-            <select
-              className="cs-input cs-conn-pad-select"
-              aria-label={`pad for pigtail ${pigtail.id}`}
-              value={row.landingPad ?? ''}
-              onClick={(event) => event.stopPropagation()}
-              onChange={(event) =>
-                onEdit({ op: 'pad', ...at, id: pigtail.id, ...(event.currentTarget.value === '' ? {} : { pad: event.currentTarget.value }) })
-              }
-            >
-              <option value="">any pad</option>
-              {row.pads.map((pad) => (
-                <option key={pad.ref} value={pad.ref}>
-                  {pad.ref}
-                  {pad.side === undefined ? '' : ` (${pad.side})`}
-                </option>
-              ))}
-            </select>
+            <span onClick={(event) => event.stopPropagation()}>
+              <Select
+                className="cs-input cs-conn-pad-select"
+                aria-label={`pad for pigtail ${pigtail.id}`}
+                value={toNone(row.landingPad ?? '')}
+                onValueChange={(next) =>
+                  onEdit({ op: 'pad', ...at, id: pigtail.id, ...(next === NONE ? {} : { pad: next }) })
+                }
+                options={[
+                  { value: NONE, label: 'any pad' },
+                  ...row.pads.map((pad) => ({ value: pad.ref, label: `${pad.ref}${pad.side === undefined ? '' : ` (${pad.side})`}` })),
+                ]}
+              />
+            </span>
           )}
           <span className="cs-conn-note" title={pigtail.note ?? summary}>
             {pigtail.note ?? summary}
@@ -716,22 +716,14 @@ function GroupRow({
               </span>
               <span className="cs-conn-row-actions">
                 {movable.length === 0 ? null : (
-                  <select
+                  <Select
                     className="cs-input cs-conn-move-select"
                     aria-label={`move ${member} to`}
                     value=""
-                    onChange={(event) => {
-                      const to = event.currentTarget.value;
-                      if (to !== '') onEdit({ op: 'move', ...at, member, from: pigtail.id, to });
-                    }}
-                  >
-                    <option value="">move to…</option>
-                    {movable.map((sibling) => (
-                      <option key={sibling.id} value={sibling.id}>
-                        {sibling.id}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="move to…"
+                    onValueChange={(to) => onEdit({ op: 'move', ...at, member, from: pigtail.id, to })}
+                    options={movable.map((sibling) => ({ value: sibling.id, label: sibling.id }))}
+                  />
                 )}
               </span>
             </div>
@@ -752,22 +744,14 @@ function GroupRow({
                 Split ticked
               </button>
               {mergeable.length === 0 ? null : (
-                <select
+                <Select
                   className="cs-input cs-conn-merge-select"
                   aria-label={`merge pigtail ${pigtail.id} into`}
                   value=""
-                  onChange={(event) => {
-                    const into = event.currentTarget.value;
-                    if (into !== '') onEdit({ op: 'merge', ...at, from: pigtail.id, into });
-                  }}
-                >
-                  <option value="">merge into…</option>
-                  {mergeable.map((sibling) => (
-                    <option key={sibling.id} value={sibling.id}>
-                      {sibling.id}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="merge into…"
+                  onValueChange={(into) => onEdit({ op: 'merge', ...at, from: pigtail.id, into })}
+                  options={mergeable.map((sibling) => ({ value: sibling.id, label: sibling.id }))}
+                />
               )}
             </span>
             <span />
@@ -969,16 +953,16 @@ export function ConnectionPanel({
     [design, state.selection],
   );
 
-  // a breakout mould: what becomes of each conductor in it
-  const mould =
+  // a breakout mold: what becomes of each conductor in it
+  const mold =
     state.selection?.kind === 'instance' && (design.instances.breakouts ?? []).some((b) => b.id === (state.selection as { id: string }).id)
       ? state.selection.id
       : undefined;
-  if (mould !== undefined) {
+  if (mold !== undefined) {
     return (
       <div className="cs-panel cs-conn-panel">
         <div className="cs-scroll">
-          <BreakoutPanel state={state} id={mould} />
+          <BreakoutPanel state={state} id={mold} />
         </div>
       </div>
     );
@@ -1298,7 +1282,7 @@ export function BridgesSection({ state, id }: { state: EditorState; id: string }
   return (
     <section className="cs-bridges" aria-label="bridges">
       <h3>
-        bridges <span className="cs-count">{bridges.length}</span>
+        <Term id="bridge">bridges</Term> <span className="cs-count">{bridges.length}</span>
       </h3>
       {bridges.length === 0 ? (
         <p className="cs-empty">no pins bridged on this part</p>
@@ -1327,25 +1311,23 @@ export function BridgesSection({ state, id }: { state: EditorState; id: string }
         </ul>
       )}
       <div className="cs-bridge-add">
-        <select className="cs-input" aria-label="bridge from" value={from} onChange={(event) => setFrom(event.target.value)}>
-          <option value="">pin…</option>
-          {terminals.map((t) => (
-            <option key={t.key} value={t.key}>
-              {t.terminal}
-              {t.label === undefined ? '' : ` ${t.label}`}
-            </option>
-          ))}
-        </select>
+        <Select
+          className="cs-input"
+          aria-label="bridge from"
+          value={from}
+          placeholder="pin…"
+          onValueChange={setFrom}
+          options={terminals.map((t) => ({ value: t.key, label: `${t.terminal}${t.label === undefined ? '' : ` ${t.label}`}` }))}
+        />
         <span aria-hidden="true">↔</span>
-        <select className="cs-input" aria-label="bridge to" value={to} onChange={(event) => setTo(event.target.value)}>
-          <option value="">pin…</option>
-          {terminals.map((t) => (
-            <option key={t.key} value={t.key}>
-              {t.terminal}
-              {t.label === undefined ? '' : ` ${t.label}`}
-            </option>
-          ))}
-        </select>
+        <Select
+          className="cs-input"
+          aria-label="bridge to"
+          value={to}
+          placeholder="pin…"
+          onValueChange={setTo}
+          options={terminals.map((t) => ({ value: t.key, label: `${t.terminal}${t.label === undefined ? '' : ` ${t.label}`}` }))}
+        />
         <button
           type="button"
           className="cs-quiet"
@@ -1399,20 +1381,14 @@ export function CavitiesSection({ state, id }: { state: EditorState; id: string 
     const ids = contactTools(row.contact);
     const current = row.assignment?.tool ?? row.contact?.termination?.tool ?? '';
     return (
-      <select
+      <Select
         className="cs-input"
         aria-label={`tool for cavity ${row.pin}`}
-        value={current}
+        value={toNone(current)}
         disabled={row.contact === undefined || ids.length < 2}
-        onChange={(event) => pick(row.pin, 'tool', event.target.value === row.contact?.termination?.tool ? '' : event.target.value)}
-      >
-        {ids.length === 0 ? <option value="">—</option> : null}
-        {ids.map((toolId) => (
-          <option key={toolId} value={toolId}>
-            {(db.mechanicals ?? []).find((m) => m.id === toolId)?.label ?? toolId}
-          </option>
-        ))}
-      </select>
+        onValueChange={(next) => pick(row.pin, 'tool', next === row.contact?.termination?.tool ? '' : fromNone(next))}
+        options={ids.length === 0 ? [{ value: NONE, label: '—' }] : ids.map((toolId) => ({ value: toolId, label: (db.mechanicals ?? []).find((m) => m.id === toolId)?.label ?? toolId }))}
+      />
     );
   };
   const choice = (
@@ -1424,19 +1400,20 @@ export function CavitiesSection({ state, id }: { state: EditorState; id: string 
   ): JSX.Element => {
     const known = current === undefined || parts.some((p) => p.id === current);
     return (
-      <select className="cs-input" aria-label={`${slot} for cavity ${pin}`} value={current ?? ''} onChange={(event) => pick(pin, slot, event.target.value)}>
-        <option value="">—</option>
-        {known ? null : <option value={current}>{current} (does not fit)</option>}
-        {parts.map((p) => {
-          const extra = describe(p);
-          return (
-            <option key={p.id} value={p.id}>
-              {p.label}
-              {extra === undefined ? '' : ` · ${extra}`}
-            </option>
-          );
-        })}
-      </select>
+      <Select
+        className="cs-input"
+        aria-label={`${slot} for cavity ${pin}`}
+        value={toNone(current ?? '')}
+        onValueChange={(next) => pick(pin, slot, fromNone(next))}
+        options={[
+          { value: NONE, label: '—' },
+          ...(known ? [] : [{ value: current!, label: `${current} (does not fit)` }]),
+          ...parts.map((p) => {
+            const extra = describe(p);
+            return { value: p.id, label: `${p.label}${extra === undefined ? '' : ` · ${extra}`}` };
+          }),
+        ]}
+      />
     );
   };
   return (
@@ -1631,10 +1608,12 @@ export function PartPanel({ state }: { state: EditorState }): JSX.Element {
         {subassembly === undefined ? null : <SubassemblySection state={state} id={id} />}
 
         {connector === undefined ? null : <CavitiesSection state={state} id={id} />}
+        {connector === undefined ? null : <BondsSection state={state} id={id} />}
+        {connector === undefined ? null : <RemovedPinsSection state={state} id={id} />}
         {connector === undefined && pcba === undefined ? null : <BridgesSection state={state} id={id} />}
 
         <h3>
-          connections <span className="cs-count">{connections.length}</span>
+          <Term id="joint">connections</Term> <span className="cs-count">{connections.length}</span>
         </h3>
         {connections.length === 0 ? (
           <p className="cs-empty">nothing jointed</p>

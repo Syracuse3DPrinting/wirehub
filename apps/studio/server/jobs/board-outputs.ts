@@ -14,6 +14,7 @@
  * Output bytes download through `GET /api/blobs/:sha` (named after the file).
  */
 
+import { unfittedOf } from '../models/unfitted.ts';
 import { createHash } from 'node:crypto';
 
 import { parseDepictionMeta } from '@wirehub/catalog';
@@ -68,6 +69,16 @@ export interface BoardOutputsRequest {
   source: { role: 'kicad-pcb'; path: string; sha256: string; fileName?: string; input?: ImportInput };
   /** the schematic sheets the `netlist` op reads beside the board */
   schematics?: SchematicSource[];
+  /** the record's unfitted reference designators (`PcbaDefinition.unfitted`): the 3D outputs leave them off */
+  unfitted?: string[];
+}
+
+/** The ops whose outputs show the fitted parts, and so take the build's unfitted list. */
+const UNFITTED_OPS = new Set(['board-3d', 'board-render']);
+
+/** What an op is run with: the build's unfitted parts for the ops that draw parts, nothing else. */
+export function opParams(request: Pick<BoardOutputsRequest, 'unfitted'>, op: string): Record<string, unknown> {
+  return UNFITTED_OPS.has(op) && request.unfitted !== undefined && request.unfitted.length > 0 ? { unfitted: [...request.unfitted] } : {};
 }
 
 /** `{ design: id | { id, rev } }` in a start request: the design a run is made for. */
@@ -133,7 +144,8 @@ export async function runBoardOutputsJob(context: JobContext, options: BoardOutp
     try {
       const withSheets = op === 'netlist' ? sheets : [];
       const inputs = [{ path: 'board.kicad_pcb', bytes }, ...withSheets.map((s) => ({ path: `sch/${s.source.fileName}`, bytes: s.bytes }))];
-      const result = await options.runner.run({ pack: request.pack, op, params: {}, inputs, signal: cancel.signal, jobId: context.job.id });
+      const params = opParams(request, op);
+      const result = await options.runner.run({ pack: request.pack, op, params, inputs, signal: cancel.signal, jobId: context.job.id });
       const m = result.manifest;
       const run = await options.outputs.register(
         {
@@ -147,7 +159,7 @@ export async function runBoardOutputsJob(context: JobContext, options: BoardOutp
           imageId: result.image.id,
           tool: m.tool,
           op,
-          params: {},
+          params,
           status: m.status,
           findings: m.findings,
           outputs: m.outputs.map((o) => ({ path: o.path, role: o.role, mediaType: o.mediaType, size: result.files.get(o.path)!.byteLength, sha256: o.sha256 })),
@@ -266,6 +278,9 @@ export async function handleToolOutputsRequest(request: ApiRequest, deps: Workbe
   const notes: string[] = [];
   const known = await boardSource(deps, id);
   if (typeof body['base64'] === 'string') {
+    // a new source file joins the catalog: a token needs catalog:write for that, a tool-run grant runs the stored one
+    const scopes = request.user?.apiTokenScopes;
+    if (scopes !== undefined && !scopes.includes('catalog:write')) return fail(403, 'The token lacks scope catalog:write to add a board source file.', 'Run with the board\'s stored KiCad source, or ask a person to attach the file.');
     const fileName = body['fileName'];
     if (typeof fileName !== 'string' || !/^[^\\/\0]{1,200}\.kicad_pcb$/i.test(fileName.trim())) return fail(400, 'Send the board as { "fileName": "….kicad_pcb", "base64": … }.');
     const bytes = new Uint8Array(Buffer.from(body['base64'], 'base64'));
@@ -302,7 +317,8 @@ export async function handleToolOutputsRequest(request: ApiRequest, deps: Workbe
     if ('status' in picked) return picked;
     schematics = picked.sources;
   }
-  const jobRequest: BoardOutputsRequest = { board: id, record, identity, pack: PACK, packVersion: TOOL_PACKS[PACK]!.version, ops: ops as string[], source, ...(schematics === undefined || schematics.length === 0 ? {} : { schematics }) };
+  const unfitted = unfittedOf(board);
+  const jobRequest: BoardOutputsRequest = { board: id, record, identity, pack: PACK, packVersion: TOOL_PACKS[PACK]!.version, ops: ops as string[], source, ...(schematics === undefined || schematics.length === 0 ? {} : { schematics }), ...(unfitted.length === 0 ? {} : { unfitted }) };
   // a run made for a design names it, so the job records the design's effective inputs (`effective-inputs.ts`)
   const design = designOfBody(body);
   const job: JobRun = await jobs.enqueue('board-outputs', { ...jobRequest, ...(design === undefined ? {} : { design }) }, request.user);

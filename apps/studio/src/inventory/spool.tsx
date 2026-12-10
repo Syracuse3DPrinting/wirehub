@@ -31,7 +31,7 @@ export function newSpool(dim: Dimension, location: string | undefined): SpoolDra
 const slug = (text: string): string => text.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'spool';
 
 /** Make the part and receive the spool: the new lot, or a sentence saying what stopped it. */
-export function useCreateSpool(): (draft: SpoolDraft, locations: readonly Location[], extra?: { lotCode?: string; supplier?: string; supplierRef?: string; unitCost?: number }) => Promise<{ lot: Lot } | { error: string }> {
+export function useCreateSpool(): (draft: SpoolDraft, locations: readonly Location[], extra?: { lotCode?: string; supplier?: string; supplierRef?: string; unitCost?: number; currency?: string }) => Promise<{ lot: Lot } | { error: string }> {
   const { db, definitions, onDefinitionsChange } = useStudio();
   return async (draft, locations, extra = {}) => {
     const label = draft.name.trim();

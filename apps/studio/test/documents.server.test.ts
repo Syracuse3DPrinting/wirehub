@@ -52,7 +52,7 @@ const get = (path: string, d: WorkbenchDeps = deps): Promise<ApiResponse> => rou
 const text = (r: ApiResponse): string => new TextDecoder().decode(r.bytes);
 
 async function release(): Promise<void> {
-  const saved = await routeWorkbenchRequest({ method: 'POST', path: `/api/designs/${ID}/versions`, body: { note: 'first' } }, deps);
+  const saved = await routeWorkbenchRequest({ method: 'POST', path: `/api/designs/${ID}/versions`, body: { note: 'first' }, headers: { 'if-match': '*' } }, deps);
   expect(saved.status).toBe(201);
 }
 
@@ -327,7 +327,7 @@ describe('GET /api/designs/:id/documents/formboard', () => {
     expect(pdf.pages).toBe(2);
     expect(pdf.images).toBe(0);
     const content = pdf.streams.join('\n');
-    // lines and the rounded mould outlines are path operators, the labels are the embedded Liberation Sans, as glyph ids
+    // lines and the rounded mold outlines are path operators, the labels are the embedded Liberation Sans, as glyph ids
     expect(content).toMatch(/ m [\d. -]+ l\n/);
     expect(content).toMatch(/\bBT \/E[12] [\d.]+ Tf 1 0 0 -1 [\d. -]+ Tm <[0-9a-f]+> Tj ET/);
     expect(content).toContain(' re W n');
@@ -448,7 +448,7 @@ describe('artwork and part-number proposals in the headless sheets (cs-5k1.23)',
     versions.writeArtwork = async (_id, blobs) => void Object.entries(blobs).forEach(([k, v]) => files.set(k, v));
     versions.readArtworkBlob = async (_id, blob) => files.get(blob);
     const d: WorkbenchDeps = { ...deps, versions };
-    expect((await routeWorkbenchRequest({ method: 'POST', path: `/api/designs/${ID}/versions`, body: { note: 'with art' } }, { ...d, depictions: store })).status).toBe(201);
+    expect((await routeWorkbenchRequest({ method: 'POST', path: `/api/designs/${ID}/versions`, body: { note: 'with art' }, headers: { 'if-match': '*' } }, { ...d, depictions: store })).status).toBe(201);
     // today the live tree has no marker; the revision still carries it
     const rev = text(await get(`/api/designs/${ID}/documents/schematic?rev=1`, d));
     expect(rev).toContain('uploaded-marker');

@@ -60,15 +60,15 @@ describe('the Y splitter (a trunk and two legs)', () => {
     expect(breakout).toEqual(board.runs[0]?.to);
   });
 
-  it('names the connector at each free end and the mould at the breakout', () => {
+  it('names the connector at each free end and the mold at the breakout', () => {
     expect(board.termini.map((t) => [t.segment, t.end, t.joined.map((j) => j.label)])).toEqual([
       ['w1', 'a', ['J1']],
       ['w2', 'b', ['J2']],
       ['w3', 'b', ['J3']],
     ]);
-    expect(board.moulds).toHaveLength(1);
-    expect(board.moulds[0]?.breakout).toBe('bk1');
-    expect(board.moulds[0]?.label).toMatch(/Y/);
+    expect(board.molds).toHaveLength(1);
+    expect(board.molds[0]?.breakout).toBe('bk1');
+    expect(board.molds[0]?.label).toMatch(/Y/);
   });
 
   it('carries the wire-label markers at their offsets, on the runs', () => {
@@ -218,7 +218,7 @@ describe('more than two legs, nested breakouts, missing lengths, sleeves', () =>
     const w2 = board.runs.find((r) => r.segment === 'w2');
     expect(w4?.from).toEqual(w2?.to);
     expect(w4?.parent).toBe('w2');
-    expect(board.moulds.map((m) => m.breakout)).toEqual(['bk1', 'bk2']);
+    expect(board.molds.map((m) => m.breakout)).toEqual(['bk1', 'bk2']);
   });
 });
 

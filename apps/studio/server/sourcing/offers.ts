@@ -138,6 +138,11 @@ export interface OfferStore {
   add(offer: Offer): Promise<void>;
   /** false when there was no such offer */
   remove(id: string): Promise<boolean>;
+  /**
+   * A design renamed in the catalog: its offers follow it (`inventory/design-ids.ts`). Absent on
+   * Postgres, where the inventory's `renameDesign` (`studio.inv_rename_design`) carries them.
+   */
+  renameDesign?(from: string, to: string): Promise<void>;
 }
 
 const order = (a: Offer, b: Offer): number => b.offeredOn.localeCompare(a.offeredOn) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id);
@@ -160,6 +165,11 @@ function over(load: () => Offer[], save: (all: Offer[]) => void): OfferStore {
       const left = all.filter((o) => o.id !== id);
       if (left.length !== all.length) save(left);
       return left.length !== all.length;
+    }),
+    renameDesign: (from, to) => serial(() => {
+      const all = load();
+      if (!all.some((o) => o.item.kind === 'designs' && o.item.id === from)) return;
+      save(all.map((o) => (o.item.kind === 'designs' && o.item.id === from ? { ...o, item: { kind: 'designs', id: to } } : o)));
     }),
   };
 }

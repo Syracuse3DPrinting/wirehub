@@ -20,7 +20,7 @@
  */
 
 import { loadDb, loadDesigns } from '@wirehub/catalog';
-import type { Db } from '@wirehub/model';
+import { connectionJoints, type Db } from '@wirehub/model';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { transactingDepictionDeps, type WorkbenchDeps } from '../server/api.ts';
@@ -662,7 +662,8 @@ describe('pins the designs actually use', () => {
       for (const id of ids) {
         const d = designs.find((x) => x.id === id)!;
         const inst = new Set(d.instances.connectors.filter((c) => c.def === CONNECTOR).map((c) => c.id));
-        expect(d.joints.some((j) => [j.a, j.b].some((e) => inst.has(e.instance) && e.terminal === terminal))).toBe(true);
+        // a pin counts when a joint or a pin bond reaches it
+        expect(connectionJoints(d).some((j) => [j.a, j.b].some((e) => inst.has(e.instance) && e.terminal === terminal))).toBe(true);
       }
     }
   });
@@ -670,7 +671,9 @@ describe('pins the designs actually use', () => {
   it('counts an alias under its terminal id', async () => {
     const design = designs.find((d) => d.instances.connectors.some((c) => c.def === CONNECTOR))!;
     const inst = design.instances.connectors.find((c) => c.def === CONNECTOR)!.id;
-    const one = { ...design, joints: [{ a: { instance: inst, terminal: 'twenty' }, b: { instance: inst, terminal: '20' } }] };
+    // only this one joint: the design's own pin bonds are left out
+    const connectors = design.instances.connectors.map(({ bonds: _bonds, ...c }) => c);
+    const one = { ...design, instances: { ...design.instances, connectors }, joints: [{ a: { instance: inst, terminal: 'twenty' }, b: { instance: inst, terminal: '20' } }] };
     expect(usedTerminals([one], CONNECTOR, [{ id: '20', aliases: ['twenty'] }])).toEqual({ '20': [design.id] });
   });
 

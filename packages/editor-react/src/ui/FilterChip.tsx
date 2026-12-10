@@ -4,6 +4,8 @@ import { IconChevronDown, IconFilter } from '@tabler/icons-react';
 import type { JSX } from 'react';
 
 import { Checkbox } from './Controls.tsx';
+import { Input } from './Field.tsx';
+import { NumberInput } from './NumberInput.tsx';
 import { cx } from './cx.ts';
 import { Popover } from './Overlays.tsx';
 
@@ -58,6 +60,38 @@ export function FilterChip({ group }: { group: FilterGroup }): JSX.Element {
   );
 }
 
+/** A range chip: a minimum and a maximum (either may be left open), in the column's unit. */
+export function RangeChip({ label, unit, value, onChange }: { label: string; unit?: string; value: { min?: number; max?: number }; onChange: (next: { min?: number; max?: number }) => void }): JSX.Element {
+  const active = value.min !== undefined || value.max !== undefined;
+  const said = `${value.max === undefined ? `≥ ${value.min}` : value.min === undefined ? `≤ ${value.max}` : `${value.min}–${value.max}`}${unit === undefined ? '' : ` ${unit}`}`;
+  const set = (key: 'min' | 'max', n: number | null): void => {
+    const { [key]: _old, ...rest } = value;
+    onChange(n === null ? rest : { ...rest, [key]: n });
+  };
+  return (
+    <Popover
+      aria-label={`${label} filter`}
+      trigger={
+        <button type="button" title={`Filter by ${label.toLowerCase()}`} className={cx('cs-ui-filter-chip', active && 'is-active')}>
+          {label}
+          {active ? <strong>{said}</strong> : null}
+          <IconChevronDown size={12} aria-hidden />
+        </button>
+      }
+    >
+      <div role="group" aria-label={`${label} range`} className="cs-ui-filter-range">
+        <NumberInput aria-label={`${label} from`} placeholder="from" value={value.min ?? null} {...(unit === undefined ? {} : { unit })} onChange={(n) => set('min', n)} />
+        <NumberInput aria-label={`${label} to`} placeholder="to" value={value.max ?? null} {...(unit === undefined ? {} : { unit })} onChange={(n) => set('max', n)} />
+        {active ? (
+          <button type="button" className="cs-ui-filter-clear" onClick={() => onChange({})}>
+            Clear
+          </button>
+        ) : null}
+      </div>
+    </Popover>
+  );
+}
+
 export function FilterMenu({ groups }: { groups: readonly FilterGroup[] }): JSX.Element {
   const count = groups.reduce((n, g) => n + g.selected.length, 0);
   return (
@@ -81,5 +115,15 @@ export function FilterMenu({ groups }: { groups: readonly FilterGroup[] }): JSX.
         ))}
       </div>
     </Popover>
+  );
+}
+
+/** The list search: the same box on every list toolbar (the Designs list's, as a component). */
+export function SearchBox({ value, onChange, label, title }: { value: string; onChange: (next: string) => void; label: string; title?: string }): JSX.Element {
+  return (
+    <div className="cs-ui-searchbox">
+      <IconFilter size={14} className="cs-ui-searchbox-icon" aria-hidden />
+      <Input value={value} onChange={(event) => onChange(event.target.value)} placeholder={label} aria-label={label} {...(title === undefined ? {} : { title })} />
+    </div>
   );
 }

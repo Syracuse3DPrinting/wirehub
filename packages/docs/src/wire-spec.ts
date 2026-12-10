@@ -28,10 +28,13 @@
  * files) is a citation only; the manufacturer is a field of the stock.
  */
 
+import { spell } from '@wirehub/model';
 import {
   canonicalPartNumber,
+  formatMassPerLength,
   isGroup,
   resolveElementPath,
+  roledLayers,
   signalWordsOf,
   type ConductorElement,
   type Element,
@@ -46,7 +49,7 @@ import { renderCrossSection } from '@wirehub/render-svg';
 
 import { registeredTitleBlock } from './drawing/assets.ts';
 import { brandSheetCss } from './drawing/brand-font.ts';
-import { flowFooter, frameCss, frameSpecFor, parsePaper, titleBlockHtml, type PaperId, type SheetFrameSpec, type TitleBlockStandard } from './frame/index.ts';
+import { flowFooter, frameCss, frameSpecFor, parsePaper, titleBlockHtml, type PaperId, type SheetFrameSpec, type TitleBlockLayoutId } from './frame/index.ts';
 import { standaloneDocument } from './standalone.ts';
 import { escapeHtml } from './text.ts';
 
@@ -63,8 +66,8 @@ export interface WireSpecOptions {
   fragment?: boolean;
   /** the paper (`frame/paper.ts`): the `@page` size and the frame — default: the organisation's setting, else A4 */
   paper?: PaperId;
-  /** the title-block layout (`ansi` or `iso`); default: the organisation's setting, else the paper's convention */
-  titleBlock?: TitleBlockStandard;
+  /** the title-block layout (`ansi`, `iso` or `studio`), for this render; default: the organisation's setting (its studio block first), else the paper's convention */
+  titleBlock?: TitleBlockLayoutId;
   /** the `manufacturers` vocab list's entries — the manufacturer's name (default: its id, title-cased) */
   manufacturers?: readonly { id: string; label: string }[];
   /** where a vendor document opens in-app (an asset URL); omitted = cited by name only */
@@ -276,7 +279,7 @@ function layNote(wire: WireDefinition, rows: CoreRow[]): string {
   const name = (path: string): string => titleCase(rows.find((row) => row.path === path)?.colour ?? path);
   if (lay.arrangement === 'figure-8') {
     const other = lay.viewedFrom === undefined ? undefined : lay.viewedFrom === 'source' ? 'destination' : 'source';
-    return `Figure-8: two legs moulded side by side. Left to right${lay.viewedFrom === undefined ? '' : ` looking into the ${lay.viewedFrom} end`}: ${lay.ring.map(name).join(', ')}${other === undefined ? '' : ` (the ${other} end reads them right to left)`}.`;
+    return spell`Figure-8: two legs molded side by side.` + ` Left to right${lay.viewedFrom === undefined ? '' : ` looking into the ${lay.viewedFrom} end`}: ${lay.ring.map(name).join(', ')}${other === undefined ? '' : ` (the ${other} end reads them right to left)`}.`;
   }
   const other = lay.direction === 'ccw' ? 'CW' : 'CCW';
   const from = lay.viewedFrom === undefined ? '' : ` (looking into the ${lay.viewedFrom} end; the ${lay.viewedFrom === 'source' ? 'destination' : 'source'} end reads ${other})`;
@@ -325,7 +328,7 @@ export function renderWireSpecSheet(wire: WireDefinition, options: WireSpecOptio
   const date = options.date ?? latest?.date;
   const root = wire.structure;
   const jacket = root.children.find((c): c is InsulationElement => c.kind === 'insulation' && c.id === 'jacket')
-    ?? root.children.filter((c): c is InsulationElement => c.kind === 'insulation').pop();
+    ?? root.children.filter((c): c is InsulationElement => c.kind === 'insulation' && c.role === undefined).pop();
   const overall = root.children.find((c): c is ShieldElement => c.kind === 'shield');
   const drain = root.children.find((c): c is ConductorElement => c.kind === 'conductor' && c.bare === true);
   const jacketPart = partOf(parts, recipe?.jacket);
@@ -451,7 +454,7 @@ export function renderWireSpecSheet(wire: WireDefinition, options: WireSpecOptio
   const jacketRows: [string, string][] = [];
   const profile = wire.profile;
   if (profile?.shape === 'figure-8') {
-    jacketRows.push(['Construction', 'Figure-8: two jacketed legs moulded together, no overall jacket']);
+    jacketRows.push(['Construction', spell('Figure-8: two jacketed legs molded together, no overall jacket')]);
     if (jacket !== undefined) jacketRows.push(['Jacket type', `${titleCase(jacket.color ?? '')} ${jacket.material ?? ''}`.trim()]);
     jacketRows.push(['Overall width × height', `${profile.widthMm.toFixed(2)} × ${profile.heightMm.toFixed(2)} mm`]);
     jacketRows.push(['Leg diameter', mmText(profile.legOdMm)]);
@@ -470,12 +473,26 @@ export function renderWireSpecSheet(wire: WireDefinition, options: WireSpecOptio
     jacketRows.push(['Drain wire', `${drain.formation ?? 'bare copper'}${drain.odMm === undefined ? '' : `, Ø ${drain.odMm.toFixed(2)} mm`}${/INFERRED/.test(drain.src ?? '') ? ' (Ø inferred)' : ''}`]);
   }
   if (recipe?.overall?.filler !== undefined) jacketRows.push(['Grouping / filler', recipe.overall.filler]);
+  else {
+    for (const layer of roledLayers(root)) {
+      const element = resolveElementPath(root, layer.path);
+      const material = element?.kind === 'insulation' ? element.material : undefined;
+      jacketRows.push([`${titleCase(layer.role)}`, `${material ?? layer.path}${layer.odMm === undefined ? '' : `, Ø ${layer.odMm.toFixed(2)} mm`}`]);
+    }
+  }
   if (recipe?.lay?.layLengthMm !== undefined) {
     jacketRows.push([
       'Assembly lay',
       `${recipe.lay.layLengthMm}${recipe.lay.layLengthTolMm === undefined ? '' : ` ± ${recipe.lay.layLengthTolMm}`} mm${recipe.lay.hand === undefined ? '' : `, ${recipe.lay.hand}`}`,
     ]);
+  } else if (wire.layPitch !== undefined) {
+    jacketRows.push(['Assembly lay', `${wire.layPitch.lengthMm} mm, ${wire.layPitch.hand}-hand`]);
   }
+  if (wire.bendRadius !== undefined) {
+    const basis = wire.bendRadius.basis === 'default' ? ' (a default, not the maker\'s rating)' : '';
+    jacketRows.push(['Minimum bend radius', `${mmText(wire.bendRadius.staticMm)} static, ${mmText(wire.bendRadius.dynamicMm)} flexing${basis}`]);
+  }
+  if (wire.massPerLength !== undefined) jacketRows.push(['Mass', formatMassPerLength(wire.massPerLength)]);
   const jacketBlock = specTable('Outer jacket specifications', jacketRows);
 
   const performance = recipe?.performance ?? [];

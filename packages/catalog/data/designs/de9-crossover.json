@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 6,
   "id": "de9-crossover",
   "label": "DE-9 → DE-9, crossover lead (2 ↔ 3) with local loopbacks",
   "productRef": "CBL-00001",
@@ -8,12 +8,46 @@
       {
         "id": "j1",
         "def": "de9-female",
-        "role": "PC end"
+        "role": "PC end",
+        "bonds": [
+          {
+            "pins": [
+              "7",
+              "8"
+            ],
+            "note": "Local loopback: 7 and 8 are tied together at this end."
+          },
+          {
+            "pins": [
+              "1",
+              "4",
+              "6"
+            ],
+            "note": "Local loopback: 4 is tied to 6 and 1 at this end."
+          }
+        ]
       },
       {
         "id": "j2",
         "def": "de9-female",
-        "role": "device end"
+        "role": "device end",
+        "bonds": [
+          {
+            "pins": [
+              "7",
+              "8"
+            ],
+            "note": "Local loopback: 7 and 8 are tied together at this end."
+          },
+          {
+            "pins": [
+              "1",
+              "4",
+              "6"
+            ],
+            "note": "Local loopback: 4 is tied to 6 and 1 at this end."
+          }
+        ]
       }
     ],
     "segments": [
@@ -142,72 +176,6 @@
         "terminal": "shell"
       },
       "note": "drain to the shell at end A only"
-    },
-    {
-      "a": {
-        "instance": "j1",
-        "terminal": "7"
-      },
-      "b": {
-        "instance": "j1",
-        "terminal": "8"
-      },
-      "note": "local loopback 7 → 8"
-    },
-    {
-      "a": {
-        "instance": "j1",
-        "terminal": "4"
-      },
-      "b": {
-        "instance": "j1",
-        "terminal": "6"
-      },
-      "note": "local loopback 4 → 6"
-    },
-    {
-      "a": {
-        "instance": "j1",
-        "terminal": "4"
-      },
-      "b": {
-        "instance": "j1",
-        "terminal": "1"
-      },
-      "note": "local loopback 4 → 1"
-    },
-    {
-      "a": {
-        "instance": "j2",
-        "terminal": "7"
-      },
-      "b": {
-        "instance": "j2",
-        "terminal": "8"
-      },
-      "note": "local loopback 7 → 8"
-    },
-    {
-      "a": {
-        "instance": "j2",
-        "terminal": "4"
-      },
-      "b": {
-        "instance": "j2",
-        "terminal": "6"
-      },
-      "note": "local loopback 4 → 6"
-    },
-    {
-      "a": {
-        "instance": "j2",
-        "terminal": "4"
-      },
-      "b": {
-        "instance": "j2",
-        "terminal": "1"
-      },
-      "note": "local loopback 4 → 1"
     }
   ],
   "notes": [

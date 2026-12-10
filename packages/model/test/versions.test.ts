@@ -12,6 +12,8 @@ import {
   approveVersion,
   rejectVersion,
   releasedRevision,
+  revisionLabels,
+  nextReleaseLabel,
   submitVersion,
   createVersion,
   describeJointMove,
@@ -194,7 +196,29 @@ describe('approval steps (cs-5k1.11)', () => {
     expect(versionSummary(v).approval?.state).toBe('approved');
     expect(releasedRevision([versionSummary(v), { rev: 1 }], true)).toBe(0);
     expect(releasedRevision([{ rev: 0 }, { rev: 1 }], true)).toBeUndefined();
-    expect(releasedRevision([{ rev: 0 }, { rev: 1 }], false)).toBe(1);
+    expect(releasedRevision([{ rev: 0 }, { rev: 1 }], false)).toBeUndefined();
+    // saved before release was recorded: with approvals off every one of them is released, as it was
+    expect(releasedRevision([{ rev: 0, legacy: true }, { rev: 1, legacy: true }], false)).toBe(1);
+    expect(releasedRevision([{ rev: 0, legacy: true }, { rev: 1, legacy: true }], true)).toBeUndefined();
+  });
+
+  it('labels releases, working targets and the saves between them; older versions keep Rev <rev>', () => {
+    const rel = (label = ''): { at: string; by: string; label: string } => ({ at: 't', by: 'A', label });
+    const list = [
+      { rev: 0, legacy: true as const },
+      { rev: 1, legacy: true as const },
+      { rev: 2 },
+      { rev: 3, target: { at: 't', by: 'A' } },
+      { rev: 4 },
+      { rev: 5, target: { at: 't', by: 'A' } },
+      { rev: 6, release: rel('Rev 2') },
+      { rev: 7 },
+    ];
+    const labels = [...revisionLabels(list, 'rev', false).entries()].map(([rev, l]) => `${rev}:${l.label}`);
+    expect(labels).toEqual(['0:Rev 0', '1:Rev 1', '2:Rev 2-dev.1', '3:Rev 2-PT1', '4:Rev 2-PT1.1', '5:Rev 2-PT2', '6:Rev 2', '7:Rev 3-dev.1']);
+    expect(nextReleaseLabel(list, 7, 'rev', false)).toBe('Rev 3');
+    const sem = [{ rev: 0, release: rel() }, { rev: 1, target: { at: 't', by: 'A', bump: 'patch' as const } }, { rev: 2, release: { ...rel(), bump: 'minor' as const } }];
+    expect([...revisionLabels(sem, 'semver', false).values()].map((l) => l.label)).toEqual(['1.0.0', '1.0.1-PT1', '1.1.0']);
   });
 
   it('an edit sends an approved version back to draft', () => {
@@ -203,5 +227,14 @@ describe('approval steps (cs-5k1.11)', () => {
     expect(approvalStepProblem(unlocked, 'submit')).toContain('unlocked');
     const edited = editVersion(unlocked, { ...unlocked.design, notes: ['n'] }, loadDb(), 't4', 'A');
     expect(edited.approval).toBeUndefined();
+  });
+});
+
+describe('revision labels from a source label', () => {
+  it('labels a source revision by its name and counts on in its spelling', () => {
+    const at = { at: '', by: '' };
+    const list = [{ rev: 1, sourceLabel: 'Rev6' }, { rev: 2, sourceLabel: 'Rev7', release: { ...at, label: 'Rev7' } }, { rev: 3 }, { rev: 4, target: at }];
+    expect([...revisionLabels(list, 'rev', false).values()].map((l) => l.label)).toEqual(['Rev6', 'Rev7', 'Rev8-dev.1', 'Rev8-PT1']);
+    expect(nextReleaseLabel(list, 4, 'rev', false)).toBe('Rev8');
   });
 });

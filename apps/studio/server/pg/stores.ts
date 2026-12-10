@@ -142,6 +142,10 @@ export function pgDrawingStore(context: PgReadContext, assets: AssetStore): Draw
       if (found !== undefined) return { meta, photo: assetDataUri(found.record.mime, found.bytes) };
       return { meta };
     },
+    async photoAsset(id) {
+      if (!isDesignId(id)) throw new Error(`'${id}' is not a usable design id`);
+      return parse<{ assetId?: string }>(await context.snapshot(), `drawings/${id}.photo-ref.json`)?.assetId;
+    },
     writeMeta: readOnly('the drawing sheet'),
     writePhoto: readOnly('the drawing photo'),
     move: readOnly('the drawing rename'),

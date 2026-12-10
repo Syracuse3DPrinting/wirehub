@@ -34,6 +34,7 @@ export interface JobServiceOptions {
   /** the kinds it runs; a function where they follow a live module registry (runtime code modules' queues) */
   kinds: readonly JobKind[] | (() => readonly JobKind[]);
   worker?: JobService['worker'];
+  cleanup?: JobService['cleanup'];
   /** where an uploaded input goes (`import.ts` `stageImportInput`); default inline */
   stageInput?: JobService['stageInput'];
   /** poll interval for `wait`, ms */
@@ -94,6 +95,7 @@ export function createJobService(options: JobServiceOptions): JobService {
     stageInput: options.stageInput ?? (async (bytes) => ({ ...(await stageImportInput(bytes, undefined, undefined)) })),
     ...(store.cancel === undefined ? {} : { cancel: (id: string, by?: string) => store.cancel!(id, by) }),
     ...(options.worker === undefined ? {} : { worker: options.worker }),
+    ...(options.cleanup === undefined ? {} : { cleanup: options.cleanup }),
   };
   return service;
 }

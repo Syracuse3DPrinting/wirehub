@@ -56,9 +56,13 @@ describe('the resolver with the PC & serial pack', () => {
     expect(inferred.ok).toBe(true);
     if (!inferred.ok) return;
     expect(inferred.recipe).toMatchObject({ source: { device: 'desktop-pc' }, destination: { device: 'serial-instrument' }, option: 'direct', stock: 'shielded-2pair-24awg' });
-    // the data lines and the return are the recipe's; the local loopbacks and backshells are the hand's
-    const added = (inferred.recipe.overrides ?? []).filter((o) => o.op === 'add-joint');
-    expect(added.length).toBeGreaterThan(0);
-    expect(added.every((o) => o.op === 'add-joint' && o.joint.a.instance === o.joint.b.instance)).toBe(true);
+    // the data lines and the return are the recipe's; the local loopbacks (pin bonds) and backshells are the hand's
+    const overrides = inferred.recipe.overrides ?? [];
+    expect(overrides.some((o) => o.op === 'add-joint')).toBe(false);
+    const bonded = overrides.flatMap((o) => (o.op === 'put-instance' && o.list === 'connectors' ? [o.instance] : []));
+    expect(bonded.map((c) => [c.id, (c.bonds as { pins: string[] }[]).map((b) => b.pins.join(' '))])).toEqual([
+      ['j1', ['7 8', '1 4 6']],
+      ['j2', ['7 8', '1 4 6']],
+    ]);
   });
 });

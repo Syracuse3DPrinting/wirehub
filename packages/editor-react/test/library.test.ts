@@ -72,6 +72,15 @@ describe('the form is the record', () => {
       expect(pcbaOf(pcbaDraftOf(pcba))).toEqual(pcba);
     }
   });
+
+  it('reads a build\'s unfitted parts as typed, and round-trips them', () => {
+    const board = { ...db.pcbas[0]!, unfitted: ['C7', 'R12', 'U3'] };
+    const draft = pcbaDraftOf(board);
+    expect(draft.unfitted).toBe('C7, R12, U3');
+    expect(pcbaOf(draft)).toEqual(board);
+    expect(pcbaOf({ ...draft, unfitted: 'U3 r12,R12  R2;U3' }).unfitted).toEqual(['R2', 'R12', 'U3', 'r12']);
+    expect(pcbaOf({ ...draft, unfitted: ' ' })).not.toHaveProperty('unfitted');
+  });
 });
 
 describe('wireFormOf', () => {

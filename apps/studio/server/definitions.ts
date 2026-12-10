@@ -32,6 +32,7 @@
  */
 
 import {
+  INTEGRATED_CONNECTOR_FITTINGS,
   KIT_PART_KINDS,
   composeConnector,
   connectorMountingUsage,
@@ -41,6 +42,9 @@ import {
   errors,
   kitsContaining,
   massIssues,
+  stockFactProblems,
+  connectorGeometryProblems,
+  moldProblems,
   recordMetaIssues,
   isIntegrityIssue,
   savedWithFindings,
@@ -55,17 +59,23 @@ import {
   type InterfaceLibrary,
   type Issue,
   type KitDefinition,
+  type GenericItem,
   type KitPartKind,
   type MechanicalDefinition,
   type PartNumberScheme,
   type PcbaDefinition,
   type WireDefinition,
+  LAY_ARRANGEMENT_RING_COUNT,
 } from '@wirehub/model';
 import type { ModuleRegistry } from '@wirehub/modules';
 
 import type { InstalledPacks } from '@wirehub/catalog';
 import { refuseChangedNumber } from './part-number-guard.ts';
-import { pnAssignedEvent } from './webhooks/derive.ts';
+import { refuseLifecycleMove } from './lifecycle-guard.ts';
+import { joinPinnedItems, refuseInUseEdit } from './pinned-items.ts';
+import type { WorkbenchDeps } from './api.ts';
+import type { StudioUser } from './me.ts';
+import { lifecycleEvent, pnAssignedEvent } from './webhooks/derive.ts';
 import { partNumberSchemeOf } from './part-number-scheme.ts';
 
 import type { ApiError, ApiResponse } from './api.ts';
@@ -79,7 +89,13 @@ import {
 import { readAllDesigns, type DesignStore } from './designs.ts';
 import { designPartNumber } from '../src/cable-list.ts';
 import { checkIfMatch, contentETag } from './etag.ts';
+import type { AssetStore } from './assets.ts';
+import { unknownMarkingFont, type BrandingContext } from './settings.ts';
 import type { Awaitable } from './storage/change-set.ts';
+import type { ModelLinkStore } from './models/links.ts';
+import { rekeyUnfitted } from './models/unfitted.ts';
+import { memoised } from './storage/read-memo.ts';
+import { committedStructure, type StructureSource } from './structure.ts';
 
 /* ------------------------------------------------------------------ *
  * Deps
@@ -111,6 +127,13 @@ export interface DefinitionDeps {
   /** Where used names each design's PN (drawing title block) and saved revision — the workbench's own stores */
   drawings?: { read(id: string): Awaitable<{ meta: { partNumber?: string } }> };
   versions?: { revisions(id: string): Awaitable<number[]>; working(id: string): Awaitable<{ basedOnRev?: number }> };
+  /** the hub's asset library and blobs: where the fonts a wire stock's jacket marking may name are held (`listFonts`) */
+  assets?: AssetStore;
+  blob?: BrandingContext['blob'];
+  /** a saved board's model link follows its `unfitted` list (`models/unfitted.ts`) */
+  modelLinks?: ModelLinkStore;
+  /** the backend's structure lines: where used without reading every design (`structure.ts`) */
+  structure?: StructureSource;
 }
 
 /* ------------------------------------------------------------------ *
@@ -145,6 +168,7 @@ const KIND_NOUN: Record<DefinitionKind, string> = {
   interfaces: 'pinout',
   mechanicals: 'shell or fastener',
   kits: 'kit',
+  items: 'item',
 };
 
 /** The plural, for lists and counts. */
@@ -157,6 +181,7 @@ const KIND_PLURAL: Record<DefinitionKind, string> = {
   interfaces: 'pinouts',
   mechanicals: 'shells and fasteners',
   kits: 'kits',
+  items: 'items',
 };
 
 /** Every route this module answers, for the `/api` index and the 404's hint. */
@@ -166,7 +191,7 @@ export const DEFINITION_ROUTES = [
   'GET    /api/definitions/:kind/:id',
   'GET    /api/definitions/:kind/:id/usage',
   'PUT    /api/definitions/:kind/:id',
-  'POST   /api/definitions',
+  'POST   /api/definitions/:kind',
   'POST   /api/definitions/:kind/:id/fork',
   'DELETE /api/definitions/:kind/:id',
 ] as const;
@@ -263,10 +288,18 @@ function gateConnector(value: unknown): Gate<ConnectorDefinition> {
     );
   }
   if (!isOptionalString(record['construction'])) {
-    return reject("The connector's construction is not text.", 'Pick one from the list — solder cup, PCB mount, crimp, moulded …');
+    return reject("The connector's construction is not text.", 'Pick one from the list — solder cup, PCB mount, crimp, molded …');
   }
   const housing = gateHousing(record['housing']);
   if (housing !== undefined) return reject(housing.error, housing.hint);
+  // the body envelope and mating face, in the frame of the connector's 3D model (`connector-geometry.ts`)
+  const geometry = connectorGeometryProblems(record)[0];
+  if (geometry !== undefined) {
+    return reject(
+      `This connector's ${geometry.startsWith('envelope') ? 'envelope is' : 'mating face is'} not in the right form.`,
+      `${geometry}. Both are in the frame of the connector's 3D model, in mm: envelope { bodyMm: [w, h, d], backshellZoneMm, src }, mating { face: +x | -x | +y | -y | +z | -z, clearanceMm?, src }.`,
+    );
+  }
   if (!isOptionalNumber(record['contactRatingA'])) {
     return reject("The connector's contact rating is not a number.", 'Write the rated current of one contact in amps — 3, 7.5.');
   }
@@ -434,10 +467,10 @@ function gateWire(value: unknown): Gate<WireDefinition> {
     if (!isObject(lay)) {
       return reject('The lay order is not readable.', 'Lay order is one object, or left out entirely.');
     }
-    if (lay['arrangement'] !== '6-around-1') {
+    if (typeof lay['arrangement'] !== 'string' || !Object.hasOwn(LAY_ARRANGEMENT_RING_COUNT, lay['arrangement'])) {
       return reject(
         `'${String(lay['arrangement'])}' is not a lay this hub can draw.`,
-        'The only arrangement it knows is 6-around-1: six cores around one centre core.',
+        `The arrangements it knows are ${Object.keys(LAY_ARRANGEMENT_RING_COUNT).join(', ')}.`,
       );
     }
     if (lay['direction'] !== 'cw' && lay['direction'] !== 'ccw') {
@@ -458,7 +491,27 @@ function gateWire(value: unknown): Gate<WireDefinition> {
       return reject('The lay order\'s source is not text.', 'Cite the spec sheet that prints the colour order, or leave it empty for now.');
     }
   }
+  // bend radius, lay pitch and the filler / binder / tape layers (`stock-facts.ts`)
+  const fact = stockFactProblems(record)[0];
+  if (fact !== undefined) {
+    return reject(
+      `This stock's ${fact.startsWith('bendRadius') ? 'bend radius is' : fact.startsWith('layPitch') ? 'lay pitch is' : 'layers are'} not in the right form.`,
+      `${fact}. A bend radius is { staticMm, dynamicMm, basis: rated | default, src }; a lay pitch { lengthMm, hand: right | left, src }; a filler, binder or tape is an insulation with role filler, binder or tape.`,
+    );
+  }
+  const marking = record['jacketMarking'];
+  if (marking !== undefined) {
+    if (!isObject(marking) || typeof marking['text'] !== 'string') return reject('The jacket marking is not readable.', 'It is { text, method?, spacingMm?, font? }, or left out.');
+    if (marking['font'] !== undefined && !isFilledString(marking['font'])) return reject('The marking font is not a font id.', 'Pick one of the hub\'s fonts, or leave it out for the sheet font.');
+  }
   return { ok: true, record: common.record as unknown as WireDefinition };
+}
+
+/** A wire stock's marking font must be one the hub holds (the same list Settings › Branding offers). */
+async function refuseMarkingFont(deps: DefinitionDeps, kind: DefinitionKind, record: DefinitionRecord): Promise<ApiResponse | undefined> {
+  if (kind !== 'wires') return undefined;
+  const bad = await unknownMarkingFont(record as WireDefinition, deps);
+  return bad === undefined ? undefined : fail(400, bad.error, bad.hint);
 }
 
 function gatePcba(value: unknown): Gate<PcbaDefinition> {
@@ -478,6 +531,11 @@ function gatePcba(value: unknown): Gate<PcbaDefinition> {
       'The build is the populated variant, like "Standard" or "Terminated".',
     );
   }
+  const unfitted = record['unfitted'];
+  if (unfitted !== undefined && (!Array.isArray(unfitted) || !unfitted.every((ref) => typeof ref === 'string' && /^[A-Za-z][A-Za-z0-9_.+-]{0,31}$/.test(ref)) || new Set(unfitted).size !== unfitted.length)) {
+    return reject('The parts not fitted have to be reference designators, each once.', 'Write them as the board file names them: U3, R12, C7.');
+  }
+  if (Array.isArray(unfitted) && unfitted.length === 0) delete record['unfitted'];
   const terminals = record['terminals'];
   if (!Array.isArray(terminals)) {
     return reject(
@@ -510,6 +568,12 @@ function gatePcba(value: unknown): Gate<PcbaDefinition> {
         return reject(
           'A connector soldered to this board is missing its definition or its prefix.',
           'Say which connector it is and what its pins are called here — `j1` makes pin 15 into `j1.15`.',
+        );
+      }
+      if (entry['fitted'] !== undefined && !(INTEGRATED_CONNECTOR_FITTINGS as readonly unknown[]).includes(entry['fitted'])) {
+        return reject(
+          `The connector '${String(entry['terminalPrefix'])}' says it is fitted '${String(entry['fitted'])}'.`,
+          'Use `on-board` when the board arrives with it soldered, or `separately` when it is fitted when the cable is built.',
         );
       }
     }
@@ -674,7 +738,15 @@ function gateMechanical(value: unknown): Gate<MechanicalDefinition> {
   if (!isOptionalString(record['partNumber']) || !isOptionalString(record['revision'])) {
     return reject('The part number and revision have to be text.', 'Write them as printed — SHL-00102-00, Rev 3.');
   }
-  return { ok: true, record: common.record as unknown as MechanicalDefinition };
+  // the mold block is stored as `mould` (its name from before the shop spelled it mold); either is taken
+  if (record['mold'] !== undefined && record['mould'] !== undefined) return reject('The mold block is sent twice, as mold and as mould.', 'Send it once, as mold.');
+  const { mold: sentMold, ...rest } = record;
+  const stored: Record<string, unknown> = sentMold === undefined ? record : { ...rest, mould: sentMold };
+  if (stored['mould'] !== undefined) {
+    const problems = moldProblems(stored['mould']);
+    if (problems.length > 0) return reject(`The mold block is not in the right form: ${problems[0]}.`, 'It is published from CAD: { body: inner | outer, pairWith? (a mechanical record id), material?, exits?: [{ end, positionMm, direction: unit [x, y, z] }] }, in the STEP frame of the part.');
+  }
+  return { ok: true, record: stored as unknown as MechanicalDefinition };
 }
 
 function gateKit(value: unknown): Gate<KitDefinition> {
@@ -705,6 +777,22 @@ function gateKit(value: unknown): Gate<KitDefinition> {
   return { ok: true, record: common.record as unknown as KitDefinition };
 }
 
+/**
+ * A record of a custom item type: the common checks, and a `type` naming one. Whether the type
+ * exists and the attributes fit its schema are findings on the saved record (`itemIssues`), never
+ * a refusal: a type's schema may change after its records were written.
+ */
+function gateItem(value: unknown): Gate<GenericItem> {
+  const common = gateCommon('items', value);
+  if (!common.ok) return common;
+  const record = common.record;
+  if (typeof record['type'] !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(record['type'])) {
+    return reject('This item does not say what type it is.', 'An item names its item type by id (Settings › Item types), like bracket or firmware.');
+  }
+  if (!isOptionalString(record['partNumber'])) return reject('The part number has to be text.', 'Write it as printed, like MEC-00012.');
+  return { ok: true, record: common.record as unknown as GenericItem };
+}
+
 /** The structural gate for one kind. Exported so the tests can hold it directly. */
 export function readDefinitionBody(kind: DefinitionKind, value: unknown): Gate<DefinitionRecord> {
   switch (kind) {
@@ -724,6 +812,8 @@ export function readDefinitionBody(kind: DefinitionKind, value: unknown): Gate<D
       return gateMechanical(value);
     case 'kits':
       return gateKit(value);
+    case 'items':
+      return gateItem(value);
   }
 }
 
@@ -750,6 +840,7 @@ export function candidateDb(
   if (kind === 'wires') return { ...db, wires: records as WireDefinition[] };
   if (kind === 'mechanicals') return { ...db, mechanicals: records as MechanicalDefinition[] };
   if (kind === 'kits') return { ...db, kits: records as KitDefinition[] };
+  if (kind === 'items') return { ...db, items: records as GenericItem[] };
   if (kind === 'bodies' || kind === 'interfaces') {
     // a body or pinout edit re-composes every connector built on it — that is
     // how a design soldering to a position the edit removed gets caught
@@ -801,8 +892,55 @@ export function libraryIssues(db: Db, designs: CableDesign[], scheme?: PartNumbe
   ];
 }
 
+/** Every string anywhere in a JSON value: the ids a record or a design names, among the rest. */
+function stringsIn(value: unknown, out = new Set<string>()): Set<string> {
+  if (typeof value === 'string') out.add(value);
+  else if (Array.isArray(value)) for (const v of value) stringsIn(v, out);
+  else if (typeof value === 'object' && value !== null) for (const v of Object.values(value)) stringsIn(v, out);
+  return out;
+}
+
+/**
+ * The designs whose findings a change to the library records `ids` can change: the designs that name one of
+ * them, or name a record that names one, transitively (a connector over a changed body, a board integrating a
+ * changed connector, a kit holding it), in any of `dbs` (the library before and after the change). Matched by id
+ * anywhere in the JSON, so it is a superset of `definitionUsage`. A design naming none of them reads the same
+ * records on both sides, so validating it twice only cost time (most of a library save's on a large hub).
+ * The library-wide checks (`validateDb`) still run over every record.
+ */
+export function designsTouching(dbs: readonly Db[], designs: readonly CableDesign[], ids: readonly string[]): CableDesign[] {
+  const touched = new Set(ids);
+  const records = dbs.flatMap((db) =>
+    [...db.connectors, ...db.components, ...db.wires, ...db.pcbas, ...(db.bodies ?? []), ...(db.interfaces ?? []), ...(db.mechanicals ?? []), ...(db.kits ?? [])].map((r) => ({
+      id: (r as { id?: string; sku?: string }).id ?? (r as { sku?: string }).sku ?? '',
+      names: [...stringsIn(r)],
+    })),
+  );
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const r of records) {
+      if (touched.has(r.id) || !r.names.some((n) => touched.has(n))) continue;
+      touched.add(r.id);
+      grew = true;
+    }
+  }
+  return designs.filter((design) => [...stringsIn(design)].some((n) => touched.has(n)));
+}
+
 async function everyDesign(deps: DefinitionDeps): Promise<CableDesign[]> {
   return readAllDesigns(deps.designs);
+}
+
+/** The named designs, in the store's (id) order, as `everyDesign` lists them. */
+async function designsNamed(deps: DefinitionDeps, ids: readonly string[]): Promise<CableDesign[]> {
+  const wanted = new Set(ids);
+  const out: CableDesign[] = [];
+  for (const summary of await deps.designs.list()) {
+    if (!wanted.has(summary.id)) continue;
+    const design = await deps.designs.read(summary.id);
+    if (design !== undefined) out.push(design);
+  }
+  return out;
 }
 
 /**
@@ -884,9 +1022,13 @@ export interface DefinitionUsage {
  */
 export async function usageOf(deps: DefinitionDeps, kind: DefinitionKind, id: string): Promise<DefinitionUsage> {
   const db = await deps.loadDb();
-  const designs = await everyDesign(deps);
-  const use = definitionUsage(db, designs, kind, id);
-  const mounting = kind !== 'connectors' ? undefined : connectorMountingUsage(db, designs, id);
+  // the designs that use it: from the stored structure lines when they are current (no design is
+  // read but the users), else every design through the model — the same answer (gate `structure-vs-usage`)
+  const fromLines = await committedStructure(deps)?.whereUsed(kind, id);
+  const designs = fromLines === undefined ? await everyDesign(deps) : await designsNamed(deps, fromLines);
+  const use = fromLines === undefined ? definitionUsage(db, designs, kind, id) : { designs: designs.map((d) => ({ id: d.id, label: d.label })), definitions: definitionUsage(db, [], kind, id).definitions };
+  // mounting counts every design that places a board carrying the connector too, not only its users
+  const mounting = kind !== 'connectors' ? undefined : connectorMountingUsage(db, fromLines === undefined ? designs : await mountingDesigns(deps, db, id, fromLines), id);
   // each user's PN and revision, read here for just these designs — Where used no longer waits
   // on the whole cable list (every design's release status) to fill its columns
   const byId = new Map(designs.map((design) => [design.id, design]));
@@ -899,6 +1041,18 @@ export async function usageOf(deps: DefinitionDeps, kind: DefinitionKind, id: st
     count: use.designs.length + use.definitions.length,
     ...(mounting === undefined ? {} : { mounting: { straddle: mounting.straddle.length, direct: mounting.direct.length } }),
   };
+}
+
+/** The designs a connector's mounting looks at, from the lines: its users and the designs that place a board integrating it. */
+async function mountingDesigns(deps: DefinitionDeps, db: Db, id: string, users: readonly string[]): Promise<CableDesign[]> {
+  const stored = committedStructure(deps);
+  const names = new Set(users);
+  for (const board of db.pcbas.filter((p) => (p.integratedConnectors ?? []).some((entry) => entry.connectorDefId === id))) {
+    const placing = await stored?.whereUsed('pcbas', board.id);
+    if (placing === undefined) return everyDesign(deps);
+    for (const name of placing) names.add(name);
+  }
+  return designsNamed(deps, [...names]);
 }
 
 /** A using design's PN (`designPartNumber`, as the cable list) and the revision its working copy is based on. */
@@ -1014,6 +1168,10 @@ async function packOrigins(deps: DefinitionDeps, kind: DefinitionKind, records: 
 }
 
 async function getKind(deps: DefinitionDeps, store: DefinitionStore, kind: DefinitionKind): Promise<ApiResponse> {
+  return memoised(deps, `definitions:${kind}`, () => kindList(deps, store, kind));
+}
+
+async function kindList(deps: DefinitionDeps, store: DefinitionStore, kind: DefinitionKind): Promise<ApiResponse> {
   return ok({
     kind,
     records: await store.list(kind),
@@ -1036,7 +1194,7 @@ async function getDefinition(deps: DefinitionDeps, store: DefinitionStore, kind:
 }
 
 async function getUsage(deps: DefinitionDeps, kind: DefinitionKind, id: string): Promise<ApiResponse> {
-  return ok(await usageOf(deps, kind, id));
+  return ok(await memoised(deps, `usage:${kind}:${id}`, () => usageOf(deps, kind, id)));
 }
 
 /**
@@ -1055,6 +1213,7 @@ async function putDefinition(
   id: string,
   body: unknown,
   ifMatch: string | undefined,
+  user?: StudioUser,
 ): Promise<ApiResponse> {
   const parsed = readDefinitionBody(kind, body);
   if (!parsed.ok) return parsed.response;
@@ -1074,6 +1233,16 @@ async function putDefinition(
   if (current !== undefined) {
     const guard = checkIfMatch(ifMatch, contentETag(current), KIND_NOUN[kind], id);
     if (guard !== undefined) return guard;
+    const move = refuseLifecycleMove(`This ${KIND_NOUN[kind]}`, current, parsed.record, user);
+    if (move !== undefined) return move;
+    // a board revision in use is not changed in place (pinned-items.ts)
+    const inUse = await refuseInUseEdit(deps as WorkbenchDeps, kind, id, current, parsed.record);
+    if (inUse !== undefined) return inUse;
+  }
+  // a marking font is checked when it is set or changed: a stock whose font the hub has since removed still saves (it prints in the sheet font)
+  if ((parsed.record as WireDefinition).jacketMarking?.font !== (current as WireDefinition | undefined)?.jacketMarking?.font) {
+    const font = await refuseMarkingFont(deps, kind, parsed.record);
+    if (font !== undefined) return font;
   }
 
   // file order is preserved: the edited record stays exactly where it was
@@ -1090,10 +1259,11 @@ async function putDefinition(
   const changed = refuseChangedNumber(scheme, `This ${KIND_NOUN[kind]}`, pnOf(parsed.record), pnOf(current));
   if (changed !== undefined) return changed;
   const found: Issue[] = [];
+  const candidate = candidateDb(db, kind, next, stored);
   const rejection = await validatedLibrary(
-    candidateDb(db, kind, next, stored),
+    candidate,
     db,
-    designs,
+    designsTouching([candidate, db], designs, [id]),
     `this ${KIND_NOUN[kind]}`,
     scheme,
     true,
@@ -1102,8 +1272,14 @@ async function putDefinition(
   if (rejection !== undefined) return rejection;
 
   await store.write(kind, next);
-  const pn = pnAssignedEvent({ kind, id, label: (parsed.record as { label?: string }).label ?? id }, numberField, pnOf(current), pnOf(parsed.record));
-  return { ...ok(parsed.record, 200, { ETag: contentETag(parsed.record), ...findingsHeader(found) }), ...(pn === undefined ? {} : { events: [pn] }) };
+  // a record added (or numbered) after a confirmed regroup joins its board item (pinned-items.ts)
+  await joinPinnedItems(deps as WorkbenchDeps, kind, parsed.record, user?.name ?? 'owner');
+  if (kind === 'pcbas') await rekeyUnfitted(deps.modelLinks, parsed.record as PcbaDefinition);
+  const subject = { kind, id, label: (parsed.record as { label?: string }).label ?? id };
+  const pn = pnAssignedEvent(subject, numberField, pnOf(current), pnOf(parsed.record));
+  const moved = current === undefined ? undefined : lifecycleEvent(subject, current, parsed.record);
+  const events = [...(pn === undefined ? [] : [pn]), ...(moved === undefined ? [] : [moved])];
+  return { ...ok(parsed.record, 200, { ETag: contentETag(parsed.record), ...findingsHeader(found) }), ...(events.length === 0 ? {} : { events }) };
 }
 
 /** The kinds a design instantiates by id — one id space between them (`validateDb` duplicate-id). */
@@ -1114,6 +1290,7 @@ function namespaceOf(db: Db, kind: DefinitionKind): { id: string }[] {
   if (PART_KINDS.includes(kind)) return [...db.connectors, ...db.components, ...db.wires, ...db.pcbas, ...(db.mechanicals ?? [])];
   if (kind === 'bodies') return db.bodies ?? [];
   if (kind === 'interfaces') return db.interfaces ?? [];
+  if (kind === 'items') return db.items ?? [];
   return db.kits ?? [];
 }
 
@@ -1122,10 +1299,13 @@ async function postDefinition(
   store: DefinitionStore,
   kind: DefinitionKind,
   body: unknown,
+  user?: StudioUser,
 ): Promise<ApiResponse> {
   const parsed = readDefinitionBody(kind, body);
   if (!parsed.ok) return parsed.response;
   const id = parsed.record.id;
+  const font = await refuseMarkingFont(deps, kind, parsed.record);
+  if (font !== undefined) return font;
 
   const db = await deps.loadDb();
   const taken =
@@ -1145,10 +1325,11 @@ async function postDefinition(
   // new records land at the end: the file's order is the order the library grew
   const next = [...stored, parsed.record];
   const found: Issue[] = [];
+  const candidate = candidateDb(db, kind, next, stored);
   const rejection = await validatedLibrary(
-    candidateDb(db, kind, next, stored),
+    candidate,
     db,
-    await everyDesign(deps),
+    designsTouching([candidate, db], await everyDesign(deps), [id]),
     `this ${KIND_NOUN[kind]}`,
     await partNumberSchemeOf(deps),
     true,
@@ -1157,6 +1338,7 @@ async function postDefinition(
   if (rejection !== undefined) return rejection;
 
   await store.write(kind, next);
+  await joinPinnedItems(deps as WorkbenchDeps, kind, parsed.record, user?.name ?? 'owner');
   const numberField = kind === 'kits' ? 'sku' : 'partNumber';
   const given = (parsed.record as unknown as Record<string, unknown>)[numberField];
   const pn = pnAssignedEvent({ kind, id, label: (parsed.record as { label?: string }).label ?? id }, numberField, undefined, typeof given === 'string' ? given : undefined);
@@ -1224,6 +1406,9 @@ async function deleteDefinition(
     );
   }
 
+  const current = stored.find((record) => record.id === id);
+  const inUse = current === undefined ? undefined : await refuseInUseEdit(deps as WorkbenchDeps, kind, id, current, undefined);
+  if (inUse !== undefined) return inUse;
   const usage = await usageOf(deps, kind, id);
   if (usage.count > 0) {
     // people read names; the id is only for a record with none
@@ -1243,12 +1428,8 @@ async function deleteDefinition(
 
   const next = stored.filter((record) => record.id !== id);
   const db = await deps.loadDb();
-  const rejection = await validatedLibrary(
-    candidateDb(db, kind, next, stored),
-    db,
-    await everyDesign(deps),
-    `this ${KIND_NOUN[kind]}`,
-  );
+  const candidate = candidateDb(db, kind, next, stored);
+  const rejection = await validatedLibrary(candidate, db, designsTouching([candidate, db], await everyDesign(deps), [id]), `this ${KIND_NOUN[kind]}`);
   if (rejection !== undefined) return rejection;
 
   await store.write(kind, next);
@@ -1281,6 +1462,7 @@ export async function handleDefinitionRequest(
   body: unknown,
   deps: DefinitionDeps,
   ifMatch?: string,
+  user?: StudioUser,
 ): Promise<ApiResponse | undefined> {
   if (parts[0] !== 'api' || parts[1] !== 'definitions') return undefined;
   const [, , kind, id, action, ...rest] = parts;
@@ -1296,7 +1478,7 @@ export async function handleDefinitionRequest(
 
   if (id === undefined) {
     if (method === 'GET') return await getKind(deps, store, kind);
-    if (method === 'POST') return await postDefinition(deps, store, kind, body);
+    if (method === 'POST') return await postDefinition(deps, store, kind, body, user);
     return methodNotAllowed(method, ['GET', 'POST']);
   }
   // the id is checked before anything looks it up, exactly as a design id is
@@ -1306,7 +1488,7 @@ export async function handleDefinitionRequest(
 
   if (action === undefined) {
     if (method === 'GET') return await getDefinition(deps, store, kind, id);
-    if (method === 'PUT') return await putDefinition(deps, store, kind, id, body, ifMatch);
+    if (method === 'PUT') return await putDefinition(deps, store, kind, id, body, ifMatch, user);
     if (method === 'DELETE') return await deleteDefinition(deps, store, kind, id, body);
     return methodNotAllowed(method, ['GET', 'PUT', 'DELETE']);
   }

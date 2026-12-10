@@ -16,11 +16,14 @@
  * exactly the unit the ANSI A sheet is laid out in.
  */
 
-import type { ConnectorDefinition } from '@wirehub/model';
+import type { ConnectorDefinition, Db } from '@wirehub/model';
+
+import { faceFromConnectorArt } from './art-faces.ts';
 
 import { registeredDepictions, registeredFace, registeredFaceIds, registeredPlug, registeredPlugIds } from './assets.ts';
 import { depictedFace } from './depiction-art.ts';
 import { drawnFace } from './drawn-faces.ts';
+import { plexWidth } from '../frame/measure.ts';
 
 export interface FaceArtPath {
   d: string;
@@ -42,6 +45,19 @@ export interface FacePin {
   /** `ring`: an annulus, `w` across the outside and `inner` across the hole (a sleeve seen end-on) */
   shape: 'circle' | 'rect' | 'ring';
   inner?: number;
+  /**
+   * `false`: the contact is not drawn — only its number, where `labels` puts it
+   * (a SCART's shell contact 21, named beside the face where its ground lead
+   * arrives). It still takes part in what the face says (the ground list).
+   */
+  drawn?: boolean;
+  /**
+   * This contact is the connector's shell — the face's outline. Not drawn
+   * (`drawn: false`) and carrying something (a grounded SCART 21), the outline
+   * itself is drawn as a band filled like a contact: a grey ground band between
+   * an outer and an inner line. A hidden contact named `shell` is one too.
+   */
+  shell?: boolean;
 }
 
 /**
@@ -71,8 +87,27 @@ export interface FaceArt {
   approximate?: string;
   /** what the sheet prints under the designator; defaults to "Solder Side" */
   subtitle?: string;
+  /**
+   * Lines set under the subtitle, like it, by the end of the cable the face is
+   * drawn at (`a` the source end, `b` the destination): a male SCART's
+   * `"To Display"` at the destination. A mirrored face (the other gender's) has none.
+   */
+  endCaptions?: { a?: readonly string[]; b?: readonly string[] };
   /** side-view plugs only */
   plug?: PlugGeometry;
+  /**
+   * Print the face's ground pins as a line over it, "GND: 4, 5, 9, 13" — every
+   * pin the design grounds, in pin order (a face whose ground contacts are too
+   * many to read off the grey alone).
+   */
+  groundList?: boolean;
+  /** lines printed under the subtitle ("Note: DIN IEC 60574-18 Shown (Plug Marking)") */
+  notes?: readonly string[];
+  /**
+   * The artwork already shows the connector's shell (a traced metal band): no
+   * shell tab is added when the design lands something on the shell.
+   */
+  shellInArt?: boolean;
 }
 
 /**
@@ -95,25 +130,31 @@ export function materialFromLabel(def: ConnectorDefinition): string {
 const GRID_PITCH = 13;
 const GRID_PIN = 8;
 const GRID_PER_ROW = 10;
+/** the size a generic face's pin names are set in (`render.ts`) */
+const GENERIC_LABEL_PT = 6.5;
 
 /**
  * The fallback: a rounded plate with every mating pin in reading order, pitch
  * and pin size borrowed from the traced mini-DIN so it sits comfortably next to
  * a traced face. Each pin gets its id printed above it — with no artwork to
- * orient by, the numbers are the only way to read it.
+ * orient by, the numbers are the only way to read it. Pins named in words
+ * ("ring", "sleeve") spread out so no two names run into each other.
  */
 export function genericFace(def: ConnectorDefinition, pinIds: readonly string[]): FaceArt {
   const ids = pinIds.length > 0 ? pinIds : def.pins.map((pin) => pin.id);
   const perRow = Math.min(GRID_PER_ROW, Math.max(1, ids.length));
   const rows = Math.max(1, Math.ceil(ids.length / perRow));
-  const pad = 10;
+  // the names are set at the generic face's 6.5 pt, centred over their pins
+  const widest = Math.max(0, ...ids.map((id) => plexWidth(id, GENERIC_LABEL_PT)));
+  const pitch = Math.max(GRID_PITCH, Math.ceil(widest + 2.5));
+  const pad = Math.max(10, Math.ceil(widest / 2 - GRID_PIN / 2 + 2));
   const rowHeight = GRID_PITCH + 9;
-  const width = pad * 2 + (perRow - 1) * GRID_PITCH + GRID_PIN;
-  const height = pad * 2 + rows * rowHeight - 4;
+  const width = pad * 2 + (perRow - 1) * pitch + GRID_PIN;
+  const height = 20 + rows * rowHeight - 4;
   const pins: FacePin[] = ids.map((id, index) => ({
     id,
-    x: pad + GRID_PIN / 2 + (index % perRow) * GRID_PITCH,
-    y: pad + 9 + GRID_PIN / 2 + Math.floor(index / perRow) * rowHeight,
+    x: pad + GRID_PIN / 2 + (index % perRow) * pitch,
+    y: 10 + 9 + GRID_PIN / 2 + Math.floor(index / perRow) * rowHeight,
     w: GRID_PIN,
     h: GRID_PIN,
     shape: 'circle',
@@ -131,25 +172,143 @@ export function genericFace(def: ConnectorDefinition, pinIds: readonly string[])
       },
     ],
     pins,
-    labels: pins.map((pin) => ({ text: pin.id, x: pin.x, y: pin.y - GRID_PIN / 2 - 1.5 })),
+    // a name with a descender ("ring", "tip") stands a little higher, so its tail clears the pin
+    labels: pins.map((pin) => ({ text: pin.id, x: pin.x, y: pin.y - GRID_PIN / 2 - (/[gjpqy]/.test(pin.id) ? 3 : 1.5) })),
     src: `generic pin grid for ${def.id} — no traced face yet`,
   };
 }
 
 export type FaceSource = 'traced' | 'drawn' | 'generic';
 
+/** The library a face lookup may read: the connectors (for faces shared on one body) and the bodies. */
+export type FaceLibrary = Pick<Db, 'connectors'> & Partial<Pick<Db, 'bodies'>>;
+
+const GENDER_WORD = /(^|-)(male|female)($|-)/;
+
+/** `scart-21-male` ↔ `scart-21-female`: the same id with the other gender word, if it has one. */
+function otherGender(id: string): string | undefined {
+  const m = GENDER_WORD.exec(id);
+  if (m === null) return undefined;
+  return id.replace(GENDER_WORD, `$1${m[2] === 'male' ? 'female' : 'male'}$3`);
+}
+
+/** The registered (traced or data) face for a key list: the first that has one. */
+function firstFace(keys: readonly (string | undefined)[]): { face: FaceArt; key: string } | undefined {
+  for (const key of keys) {
+    if (key === undefined) continue;
+    const face = registeredFace(key);
+    if (face !== undefined) return { face, key };
+  }
+  return undefined;
+}
+
 /**
- * The owner's traced face when there is one; else a face drawn from the
- * canvas's reviewed connector geometry (`drawn-faces.ts`); else the generic
- * numbered grid. `traced` is true for the first two — a real face.
+ * A traced face supplied as art (a module's, a pack's `drawing-art.json`, the hub's own), found for
+ * this connector by, in turn: its own id; its body's id; another connector on the same body (a
+ * second pinout on one shell draws the same face); and — mirrored — the same for its mate of the
+ * other gender, since a socket's solder side is the plug's mating face, i.e. the plug's solder
+ * side seen in a mirror.
  */
-export function faceFor(def: ConnectorDefinition, pinIds: readonly string[]): { face: FaceArt; traced: boolean; source: FaceSource } {
+export function suppliedFace(def: ConnectorDefinition, library?: FaceLibrary): { face: FaceArt; mirrored: boolean; key: string } | undefined {
+  const sameBody = (body: string | undefined): string[] =>
+    body === undefined || library === undefined ? [] : library.connectors.filter((c) => c.body === body && c.id !== def.id).map((c) => c.id);
+  const own = firstFace([def.id, def.body, ...sameBody(def.body)]);
+  if (own !== undefined) return { face: own.key === def.id ? own.face : renamed(own.face, def, own.key), mirrored: false, key: own.key };
+  if (def.gender !== 'male' && def.gender !== 'female') return undefined;
+  const mateBody = def.body === undefined ? undefined : otherGender(def.body);
+  const mates = library === undefined ? [] : library.connectors.filter((c) => c.gender !== def.gender && c.gender !== undefined && mateBody !== undefined && c.body === mateBody).map((c) => c.id);
+  const mate = firstFace([otherGender(def.id), mateBody, ...mates]);
+  if (mate === undefined) return undefined;
+  return { face: mirrorFace(renamed(mate.face, def, mate.key), `${mate.key}, mirrored for the ${def.gender}`), mirrored: true, key: mate.key };
+}
+
+/** A face drawn for another record, named as this connector (the BOM line is this connector's). */
+function renamed(face: FaceArt, def: ConnectorDefinition, from: string): FaceArt {
+  return { ...face, material: materialFromLabel(def), src: `${face.src} (drawn for ${from})` };
+}
+
+/**
+ * The owner's traced face when there is one (or its mate's, mirrored); else a
+ * depiction; else a face drawn from the canvas's reviewed geometry
+ * (`drawn-faces.ts`); else the family's connector drawing (a pack's art
+ * record or a built-in, `art-faces.ts`); else the generic numbered grid.
+ * `traced` is true for every real face.
+ */
+export function faceFor(def: ConnectorDefinition, pinIds: readonly string[], library?: FaceLibrary): { face: FaceArt; traced: boolean; source: FaceSource } {
   // supplied art wins; then a depiction (a catalog's or a pack's SVG face)
-  const traced = registeredFace(def.id) ?? depictedFace(registeredDepictions(), def);
+  const traced = suppliedFace(def, library)?.face ?? depictedFace(registeredDepictions(), def);
   if (traced !== undefined) return { face: traced, traced: true, source: 'traced' };
   const drawn = drawnFace(def);
   if (drawn !== undefined) return { face: drawn, traced: true, source: 'drawn' };
+  const body = def.body === undefined ? undefined : library?.bodies?.find((b) => b.id === def.body);
+  const fromArt = faceFromConnectorArt(def, body);
+  if (fromArt !== undefined) return { face: fromArt, traced: true, source: 'drawn' };
   return { face: genericFace(def, pinIds), traced: false, source: 'generic' };
+}
+
+/* ------------------------------------------------------------------ *
+ * Mirroring a face left to right
+ * ------------------------------------------------------------------ */
+
+const NUM = /-?\d*\.?\d+(?:e-?\d+)?/gi;
+
+/** An SVG path reflected across x = width/2: absolute and relative M L H V C S Q T A Z. */
+export function mirrorPathX(d: string, width: number): string {
+  const out: string[] = [];
+  let first = true;
+  for (const [, command, args] of d.matchAll(/([MLHVCSQTAZmlhvcsqtaz])([^MLHVCSQTAZmlhvcsqtaz]*)/g)) {
+    const c = command!;
+    const v = (args!.match(NUM) ?? []).map(Number);
+    const fx = (x: number): number => Math.round((width - x) * 100) / 100;
+    const nx = (x: number): number => Math.round(-x * 100) / 100;
+    let mapped: number[];
+    switch (c) {
+      case 'M': case 'L': case 'C': case 'S': case 'Q': case 'T':
+        mapped = v.map((value, i) => (i % 2 === 0 ? fx(value) : value));
+        break;
+      case 'm':
+        // a path's opening `m` is absolute for its first pair
+        mapped = v.map((value, i) => (i % 2 === 0 ? (first && i === 0 ? fx(value) : nx(value)) : value));
+        break;
+      case 'l': case 'c': case 's': case 'q': case 't':
+        mapped = v.map((value, i) => (i % 2 === 0 ? nx(value) : value));
+        break;
+      case 'H':
+        mapped = v.map(fx);
+        break;
+      case 'h':
+        mapped = v.map(nx);
+        break;
+      case 'A': case 'a':
+        // rx ry rotation large sweep x y: the sweep flips, the rotation turns the other way
+        mapped = v.map((value, i) => {
+          const at = i % 7;
+          if (at === 2) return -value;
+          if (at === 4) return value === 0 ? 1 : 0;
+          if (at === 5) return c === 'A' ? fx(value) : nx(value);
+          return value;
+        });
+        break;
+      default:
+        mapped = v;
+    }
+    first = false;
+    out.push(`${c}${mapped.join(' ')}`);
+  }
+  return out.join('');
+}
+
+/** A face seen in a mirror: outline, pins and numbers reflected left to right. */
+export function mirrorFace(face: FaceArt, src: string): FaceArt {
+  const w = face.width;
+  const { plug: _plug, endCaptions: _captions, ...rest } = face;
+  return {
+    ...rest,
+    art: face.art.map((path) => ({ ...path, d: mirrorPathX(path.d, w) })),
+    pins: face.pins.map((pin) => ({ ...pin, x: Math.round((w - pin.x) * 100) / 100 })),
+    labels: face.labels.map((label) => ({ ...label, x: Math.round((w - label.x) * 100) / 100 })),
+    src: `${face.src}; ${src}`,
+  };
 }
 
 /** Connector definition ids that have a traced face. */

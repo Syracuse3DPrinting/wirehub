@@ -8,6 +8,7 @@
  */
 
 import { versionDb, workingDiffers, type CableDesign, type Db } from '@wirehub/model';
+import type { ModuleRegistry } from '@wirehub/modules';
 
 import type { ApiResponse } from '../api.ts';
 import { withDesignLibrary, type AssemblyDeps } from '../assemblies.ts';
@@ -19,8 +20,7 @@ import { adjust, completeUnits, consume, createLocation, deleteLocation, editLot
 import { deriveRequirement, shortage, type BuildRequirement } from './requirements.ts';
 import type { InventoryStore } from './store.ts';
 import { massEstimateOf, withMassEstimates } from './mass.ts';
-import { OFFER_ROUTES, buildSourcing, handleOffers } from '../sourcing/api.ts';
-import { convertedTotal } from '../sourcing/fx.ts';
+import { OFFER_ROUTES, buildSourcing, convertedCost, handleOffers, planningTotal } from '../sourcing/api.ts';
 import type { OfferStore } from '../sourcing/offers.ts';
 import { BASE_UNIT, DIMENSIONS, ITEM_KINDS, InventoryError, UNITS, defaultDimension, itemKey, toBase, versionTag, type Allowance, type Dimension, type ItemKind, type ItemRef, type Lot, type Measured } from './types.ts';
 
@@ -37,6 +37,7 @@ export const INVENTORY_ROUTES = [
   'GET    /api/inventory/items/:kind/:id',
   'GET    /api/inventory/movements',
   'GET    /api/inventory/builds/:design',
+  'POST   /api/inventory/builds/:design/receive',
   'GET    /api/inventory/reservations',
   'POST   /api/inventory/reservations',
   'GET    /api/inventory/reservations/:id',
@@ -53,6 +54,8 @@ export interface InventoryDeps extends AssemblyDeps {
   inventory?: InventoryStore;
   /** dated supplier offers (`sourcing/offers.ts`); absent → `/offers` answers 501 and builds carry no offer prices */
   offers?: OfferStore;
+  /** the module registry: a module's cost conversion (`costing`) turns the build's totals into one figure */
+  modules?: ModuleRegistry;
   loadDb: () => Awaitable<Db>;
   /** the `inventory` server event after a write (files; on pg the commit's NOTIFY carries it and a local publish is dropped) */
   events?: EventHub;
@@ -169,6 +172,23 @@ async function savedRevOfWorking(deps: InventoryDeps, designId: string): Promise
   return workingDiffers(working, { ...file.design, id: designId }) ? undefined : last;
 }
 
+/**
+ * The saved revision a batch is built to: `rev` when the design has it, else its latest saved
+ * one. A design never saved is refused: a unit's tests are checked against a revision, never
+ * against a working copy that can still change.
+ */
+async function savedRevFor(deps: InventoryDeps, designId: string, rev: number | undefined): Promise<number> {
+  if (rev !== undefined && (!Number.isInteger(rev) || rev < 0)) throw new InventoryError(400, 'rev is a revision number.');
+  const revs = (await deps.versions?.revisions(designId)) ?? [];
+  if (rev === undefined) {
+    const last = revs.at(-1);
+    if (last === undefined) throw new InventoryError(409, `'${designId}' has no saved revision yet.`, 'Save the design first: finished units are recorded against a saved revision.');
+    return last;
+  }
+  if (!revs.includes(rev)) throw new InventoryError(404, `'${designId}' has no saved Rev ${rev}.`);
+  return rev;
+}
+
 async function requirementFor(deps: InventoryDeps, designId: string, buildQty: number, allowance: Allowance, rev: number | undefined, explode: boolean): Promise<{ requirement: BuildRequirement; db: Db; design: CableDesign }> {
   if (!RECORD_ID.test(designId)) throw new InventoryError(400, `'${designId}' is not a design id.`);
   if (!(buildQty > 0) || buildQty > 100_000 || !Number.isInteger(buildQty)) throw new InventoryError(400, 'qty is a whole number from 1.');
@@ -234,9 +254,50 @@ type InventoryRequest = { method: string; path: string; body?: unknown; headers?
 
 /** Answer an inventory request; a write that went through raises the `inventory` server event, so other open pages refetch. */
 export async function handleInventoryRequest(request: InventoryRequest, deps: InventoryDeps, fallbackUser: StudioUser): Promise<ApiResponse> {
+  if (request.method.toUpperCase() !== 'GET' && isDryRun(request.path)) return dryRunInventory(request, deps, fallbackUser);
   const answer = await inventoryRequest(request, deps, fallbackUser);
   if (request.method.toUpperCase() !== 'GET' && answer.status < 400) deps.events?.publish({ type: 'inventory' });
   return answer;
+}
+
+/** Thrown out of a dry run's transaction so the store rolls everything back; it carries the answer. */
+class DryRunRollback extends Error {
+  readonly out: unknown;
+  constructor(out: unknown) {
+    super('dry run');
+    this.out = out;
+  }
+}
+
+const isDryRun = (path: string): boolean => new URLSearchParams(path.split('?')[1] ?? '').get('dryRun') === '1';
+
+/**
+ * `?dryRun=1` on a write: every rule runs in a real transaction, which is then rolled back, so the
+ * answer says what would happen and nothing is written, no event raised. Offers keep their own
+ * store and are refused a dry run.
+ */
+async function dryRunInventory(request: InventoryRequest, deps: InventoryDeps, fallbackUser: StudioUser): Promise<ApiResponse> {
+  const store = deps.inventory;
+  if (/^\/api\/inventory\/offers(?:\/|$|\?)/.test(request.path)) return fail(400, 'Offers cannot be dry-run.', 'Send the request without dryRun=1.');
+  if (store === undefined) return inventoryRequest(request, deps, fallbackUser);
+  const rolledBack: InventoryStore = {
+    backend: store.backend,
+    read: (fn) => store.read(fn),
+    transact: async (actor, fn) => {
+      try {
+        await store.transact(actor, async (tx) => {
+          throw new DryRunRollback(await fn(tx));
+        });
+      } catch (error) {
+        if (error instanceof DryRunRollback) return error.out as never;
+        throw error;
+      }
+      throw new Error('a dry run committed');
+    },
+  };
+  const answer = await inventoryRequest(request, { ...deps, inventory: rolledBack }, fallbackUser);
+  if (answer.status >= 400) return answer;
+  return { status: 200, body: { dryRun: true, status: answer.status, body: answer.body } };
 }
 
 async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, fallbackUser: StudioUser): Promise<ApiResponse> {
@@ -421,6 +482,19 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
       });
     }
 
+    if (head === 'builds' && id !== undefined && action === 'receive' && extra === undefined) {
+      // finished units made elsewhere (a contract maker): no parts are taken, the batch names the saved revision
+      const bad = allow('POST');
+      if (bad !== undefined) return bad;
+      const body = bodyOf(request.body);
+      if (!RECORD_ID.test(id) || (await deps.designs.read(id)) === undefined) return fail(404, `There is no design '${id}'.`);
+      const rev = await savedRevFor(deps, id, number(body, 'rev'));
+      const input = batchInputOf(body);
+      const item: ItemRef = { kind: 'designs', id };
+      const done = await store.transact(actor, (tx) => recordBatch(tx, { ...input, item, rev, consume: [] }));
+      return ok(done, 201, { events: changed('batch', done.batch.id, 'received', { item: itemKey(item), rev, units: done.batch.units, failed: done.batch.failed }) });
+    }
+
     if (head === 'builds' && id !== undefined && action === undefined) {
       const bad = allow('GET');
       if (bad !== undefined) return bad;
@@ -439,10 +513,14 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
       const massEstimate = massEstimateOf(design, db);
       const batches = await withMassEstimates(deps, view.body.batches);
       // optional: cost from lot costs and dated offers, and where cut stock goes (never a gate)
-      const sourcing = await buildSourcing(view.body.lines, requirement, view.lotsByItem, deps.offers, db, new Date().toISOString().slice(0, 10));
-      // one total in the currency of a saved fx-rates snapshot, when the design carries one
-      const converted = sourcing === undefined ? undefined : convertedTotal(sourcing.totals, design.extensions?.['fx-rates']);
-      return ok({ ...view.body, batches, massEstimate, ...(sourcing === undefined ? {} : { sourcing: { ...sourcing, ...(converted === undefined ? {} : { converted }) } }) });
+      const today = new Date().toISOString().slice(0, 10);
+      const sourcing = await buildSourcing(view.body.lines, requirement, view.lotsByItem, deps.offers, db, today);
+      // beside the stock cost: the planning cost the BOM and the lineup show, at this quantity
+      const planning = sourcing === undefined ? undefined : await planningTotal(design, db, qty, deps.offers, today);
+      // one total in one currency, when a module offers a conversion (the base holds no rates)
+      const converted = sourcing === undefined ? undefined : convertedCost(deps.modules, sourcing.totals, design, db);
+      const revisions = (await deps.versions?.revisions(id)) ?? [];
+      return ok({ ...view.body, batches, massEstimate, revisions, ...(sourcing === undefined ? {} : { sourcing: { ...sourcing, ...(converted === undefined ? {} : { converted }), ...(planning === undefined ? {} : { planning }) } }) });
     }
 
     if (head === 'offers') return await handleOffers(method, id, query, request.body, deps.offers, actor, new Date().toISOString());
@@ -532,6 +610,9 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
       const item = itemOf(body['item']);
       if ((await itemExists(deps, item)) === undefined) return fail(422, `There is no ${item.kind} record '${item.id}'.`);
       const variant = text(body, 'variant', 64);
+      const revIn = number(body, 'rev');
+      const rev = revIn === undefined ? undefined : item.kind === 'designs' ? await savedRevFor(deps, item.id, revIn) : undefined;
+      if (revIn !== undefined && rev === undefined) return fail(422, 'Only a design batch is built to a revision.');
       const uses: { lot: string; qty: number }[] = [];
       if (body['consume'] !== undefined && !Array.isArray(body['consume'])) return fail(400, 'consume is a list of { lot, qty, unit }.');
       for (const raw of (body['consume'] as unknown[] | undefined) ?? []) {
@@ -540,8 +621,8 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
         uses.push({ lot, qty: quantity(number(entry, 'qty', true), text(entry, 'unit', 4), await dimOfLot(lot)) });
       }
       const input = batchInputOf(body);
-      const done = await store.transact(actor, (tx) => recordBatch(tx, { ...input, item, consume: uses, ...(variant === undefined ? {} : { variant }) }));
-      return ok(done, 201, { events: changed('batch', done.batch.id, 'recorded', { item: itemKey(item), units: done.batch.units, failed: done.batch.failed, ...(variant === undefined ? {} : { variant }), consumed: done.movements.filter((m) => m.kind === 'consume').length }) });
+      const done = await store.transact(actor, (tx) => recordBatch(tx, { ...input, item, consume: uses, ...(variant === undefined ? {} : { variant }), ...(rev === undefined ? {} : { rev }) }));
+      return ok(done, 201, { events: changed('batch', done.batch.id, 'recorded', { item: itemKey(item), ...(rev === undefined ? {} : { rev }), units: done.batch.units, failed: done.batch.failed, ...(variant === undefined ? {} : { variant }), consumed: done.movements.filter((m) => m.kind === 'consume').length }) });
     }
     return fail(404, `${request.path} is not an inventory address.`, `Try one of: ${INVENTORY_ROUTES.join('; ')}.`);
   } catch (error) {

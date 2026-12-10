@@ -231,11 +231,11 @@ export function crossSectionLayout(
 
   /* --- 1 · the outer layers ---------------------------------------- */
 
-  // the jacket is the widest insulation the root group carries
+  // the jacket is the widest insulation the root group carries (a filler, binder or tape is not one)
   const jacketElement = root.children
     .filter(
       (child): child is InsulationElement =>
-        child.kind === 'insulation' && child.odMm !== undefined && child.odMm > 0,
+        child.kind === 'insulation' && child.role === undefined && child.odMm !== undefined && child.odMm > 0,
     )
     .reduce<InsulationElement | undefined>(
       (widest, child) =>
@@ -469,6 +469,23 @@ export function crossSectionLayout(
           construction: overallShieldElement.construction,
         };
 
+  // fillers, binders and tapes over the lay (`InsulationElement.role`): a ring each, under the overall shield
+  const wraps: CrossSectionRing[] = root.children
+    .filter((child): child is InsulationElement => child.kind === 'insulation' && child.role !== undefined && child.odMm !== undefined && child.odMm > 0 && child.odMm < odMm)
+    .sort((x, y) => (y.odMm ?? 0) - (x.odMm ?? 0))
+    .map((child) => ({
+      elementPath: child.id,
+      kind: 'insulation' as const,
+      label: labelFor(child.id, child),
+      cx,
+      cy,
+      r: Math.min((child.odMm! / 2) * scale, shieldR ?? jacketR),
+      rInner: Math.min(bundleR, (child.odMm! / 2) * scale),
+      odMm: child.odMm!,
+      role: child.role!,
+      ...(child.color === undefined ? {} : { colorName: child.color }),
+    }));
+
   const webElement = figure8
     ? root.children.find((child): child is InsulationElement => child.kind === 'insulation' && child.id === 'web')
     : undefined;
@@ -629,6 +646,9 @@ export function crossSectionLayout(
       construction: overallShield.construction!,
     });
   }
+  for (const wrap of wraps) {
+    keyEntries.push({ tag: '', text: `${wrap.label} · ${wrap.role} · Ø ${wrap.odMm.toFixed(2)} mm`, kind: 'jacket', ...(wrap.colorName === undefined ? {} : { colorName: wrap.colorName }) });
+  }
   keyEntries.push({
     tag: '',
     text:
@@ -697,6 +717,7 @@ export function crossSectionLayout(
     jacket,
     ...(outline === undefined ? {} : { outline }),
     ...(overallShield === undefined ? {} : { overallShield }),
+    ...(wraps.length === 0 ? {} : { wraps }),
     cores,
     key,
     dimension,

@@ -16,7 +16,7 @@ Enable it at first-run setup (`/setup`), or list it in
 CC0-1.0; every record cites its source in `src`.
 
 The 3D views are detailed generic approximations, drawn locally: a translucent
-plug moulding, individual gold blades, a thin flexible latch and a tapered ribbed
+plug molding, individual gold blades, a thin flexible latch and a tapered ribbed
 boot; the jack has a recessed mouth, spring contacts and PCB solder tails.
 Dimensions cite IEC 60603-7 and Molex SD-95501-001 F1; the inferred details and
 illustrative optical properties are marked in each model link. These are neither

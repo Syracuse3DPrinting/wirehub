@@ -7,6 +7,7 @@
  * them and annotates the passage.
  */
 
+import { connectionJoints } from './pin-bonds.ts';
 import {
   findComponent,
   findPcba,
@@ -46,7 +47,7 @@ export interface Passage {
  * `bond` is copper the stock or its preparation provides: a pigtail to each
  * screen twisted into it, and the members of a bonded set to each other at
  * each end (specs/shield-bonding.md §2.3). Plain copper, no passage.
- * `through` is a conductor passing uncut through a breakout mould: its trunk
+ * `through` is a conductor passing uncut through a breakout mold: its trunk
  * end and the leg end it continues on are the same copper. `port` is a
  * sub-assembly's port (`lead-1:w1@b:red`) and the terminal it is inside the
  * placed design (`lead-1/w1:red@b`): one terminal under two names.
@@ -129,8 +130,8 @@ function ownGraph(design: CableDesign, db: Db): DesignGraph {
     return undefined;
   };
 
-  // 1 · joints — physical solder/crimp facts
-  for (const joint of design.joints) {
+  // 1 · joints — physical solder/crimp facts, and each pin bond as the joints it stands for
+  for (const joint of connectionJoints(design)) {
     const a = resolve(joint.a);
     const b = resolve(joint.b);
     if (a === undefined || b === undefined) continue;
@@ -355,25 +356,18 @@ export function trace(
   db: Db,
   from: TerminalRef,
 ): TraceResult {
-  const graph = buildGraph(design, db);
-  let start = resolveTerminal(design, db, from);
-  if (!start.ok && hasSubassemblies(design)) {
-    // a flattened terminal (`lead-1/w1:red@b`) is a node of the graph too
-    const known = graph.nodes.find((node) => node.key === terminalKey(from));
-    if (known !== undefined) start = { ok: true, terminal: known };
-  }
-  if (!start.ok) {
-    const startRef: ResolvedTerminal = {
-      key: terminalKey(from),
-      instance: from.instance,
-      instanceKind: 'connector',
-      def: '',
-      terminal: from.terminal,
-      ...(from.end === undefined ? {} : { end: from.end }),
-    };
-    return { from: startRef, reached: [], issues: start.issues };
-  }
+  return tracer(design, db)(from);
+}
 
+/**
+ * `trace` for many starting terminals of one design: the connection graph is
+ * built once and each call only walks it.
+ */
+export function tracer(
+  design: CableDesign,
+  db: Db,
+): (from: TerminalRef) => TraceResult {
+  const graph = buildGraph(design, db);
   interface Link {
     to: ResolvedTerminal;
     passage?: Passage;
@@ -404,30 +398,50 @@ export function trace(
     });
   }
 
-  const visited = new Set<string>([start.terminal.key]);
-  const reached: TraceStep[] = [];
-  let frontier: TraceStep[] = [{ terminal: start.terminal, passages: [] }];
-
-  while (frontier.length > 0) {
-    const next: TraceStep[] = [];
-    for (const step of frontier) {
-      for (const link of adjacency.get(step.terminal.key) ?? []) {
-        if (visited.has(link.to.key)) continue;
-        visited.add(link.to.key);
-        const passages =
-          link.passage === undefined
-            ? step.passages
-            : [...step.passages, link.passage];
-        const found: TraceStep = { terminal: link.to, passages };
-        reached.push(found);
-        next.push(found);
-      }
+  return (from: TerminalRef): TraceResult => {
+    let start = resolveTerminal(design, db, from);
+    if (!start.ok && hasSubassemblies(design)) {
+      // a flattened terminal (`lead-1/w1:red@b`) is a node of the graph too
+      const known = graph.nodes.find((node) => node.key === terminalKey(from));
+      if (known !== undefined) start = { ok: true, terminal: known };
     }
-    frontier = next;
-  }
+    if (!start.ok) {
+      const startRef: ResolvedTerminal = {
+        key: terminalKey(from),
+        instance: from.instance,
+        instanceKind: 'connector',
+        def: '',
+        terminal: from.terminal,
+        ...(from.end === undefined ? {} : { end: from.end }),
+      };
+      return { from: startRef, reached: [], issues: start.issues };
+    }
 
-  reached.sort((x, y) => x.terminal.key.localeCompare(y.terminal.key));
-  return { from: start.terminal, reached, issues: graph.issues };
+    const visited = new Set<string>([start.terminal.key]);
+    const reached: TraceStep[] = [];
+    let frontier: TraceStep[] = [{ terminal: start.terminal, passages: [] }];
+
+    while (frontier.length > 0) {
+      const next: TraceStep[] = [];
+      for (const step of frontier) {
+        for (const link of adjacency.get(step.terminal.key) ?? []) {
+          if (visited.has(link.to.key)) continue;
+          visited.add(link.to.key);
+          const passages =
+            link.passage === undefined
+              ? step.passages
+              : [...step.passages, link.passage];
+          const found: TraceStep = { terminal: link.to, passages };
+          reached.push(found);
+          next.push(found);
+        }
+      }
+      frontier = next;
+    }
+
+    reached.sort((x, y) => x.terminal.key.localeCompare(y.terminal.key));
+    return { from: start.terminal, reached, issues: graph.issues };
+  };
 }
 
 /** The trace step for one terminal, if the trace reached it. */

@@ -20,7 +20,7 @@ import {
   type StripPractice,
   type TerminalRef,
 } from '@wirehub/model';
-import type { DocumentFacts } from '@wirehub/docs';
+import type { CostPricing, DocumentFacts } from '@wirehub/docs';
 import { dbWithLibrary, mergeLibraries, missingDesigns, type AssembliesAdapter } from './assemblies.ts';
 import type { DepictionSource } from '@wirehub/render-svg';
 import {
@@ -83,7 +83,7 @@ import type { DefinitionChange, DefinitionsAdapter } from './definitions.ts';
 import { terminalKeyOfHandle } from './board-art.ts';
 import { deriveFlow, type EditorEdgeData } from './derive.ts';
 import { prefersReducedMotion } from './motion.ts';
-import { LOD_ZOOM, cardSize, partsFlow, type CanvasDetail, type CardNodeData } from './lod.ts';
+import { FIT_CARDS, FIT_VIEW, LOD_ZOOM, cardSize, partsFlow, type CanvasDetail, type CardNodeData } from './lod.ts';
 import { estimateNodeSize } from './layout-size.ts';
 import { REPIN_GRIP_RADIUS, edgeTypes } from './edges.tsx';
 import { changedHandleNodes, handleSignatures } from './handle-sync.ts';
@@ -130,6 +130,7 @@ import {
 } from './store.ts';
 import { useUnsavedChangesGuard } from './panels/useUnsavedChangesGuard.ts';
 import { useEditLocked } from './panels/edit-session.ts';
+import { glossaryTip } from './glossary.ts';
 
 export interface CableEditorProps {
   /** the design to author — the editor keeps its own committed copy */
@@ -164,6 +165,8 @@ export interface CableEditorProps {
    * same proposal the reconciliation report makes for this cable.
    */
   partNumbers?: PartNumberData;
+  /** planning prices (the hub's dated offers) for the working copy's BOM cost in Documents */
+  pricing?: CostPricing;
   /**
    * The title-block short names the Documents view prints (destination, sync,
    * stock) — the host's cable-list rule. Absent: derived.
@@ -255,10 +258,14 @@ export interface CableEditorProps {
    * it up, the same way any controlled input's `onChange` is wired up.
    */
   onViewChange?: (view: View) => void;
+  /** the person is the hub's owner: may move a Superseded or Obsolete design back to Released (`lifecycleMoves`) */
+  owner?: boolean;
   /**
    * The `device` view's content (apps/studio's device workspace): drawn with the editor's live
    * design, and its edits go through the same undo/save path as any panel's.
    */
+  /** the `structure` view's content (apps/studio's indented BOM), drawn for the editor's design */
+  structurePane?: (design: CableDesign) => ReactNode;
   devicePane?: (context: {
     design: CableDesign; db: Db; readOnly: boolean; onChange?: (design: CableDesign, description?: string) => void;
     /** unsaved edits; `save` writes them (true when nothing is left unsaved) */
@@ -374,6 +381,8 @@ export interface EditorHandle {
   findPin: () => void;
   /** opens "Connect known pins": the joints the signal tags settle, for review before they are added */
   connectKnownPins: () => void;
+  /** opens the Recipe tab (shown only on a design with a recipe, or once asked for) — the host's "Add recipe" */
+  showRecipe: () => void;
 }
 
 /** the canvas toolbar's mode — `derive.ts`'s node drag stays on in `'select'`, off in `'pan'` */
@@ -406,7 +415,7 @@ export interface EditorChromeState {
  * old bottom dock tab of the same drawing, which `chrome="host"` no longer
  * draws at all (see `CableEditor`'s canvas body, below).
  */
-export type View = 'canvas' | 'schematic' | 'documents' | 'library' | 'artwork' | 'device';
+export type View = 'canvas' | 'schematic' | 'documents' | 'structure' | 'library' | 'artwork' | 'device';
 
 // the Documents and Library views load on first use, not with the canvas
 // (review fix, 2026-09-26: a 5.8 MB main chunk)
@@ -418,6 +427,7 @@ const VIEW_LABELS: Record<View, string> = {
   canvas: 'Canvas',
   schematic: 'Schematic',
   documents: 'Documents',
+  structure: 'Structure',
   library: 'Library',
   artwork: 'Artwork',
   device: 'Device',
@@ -628,8 +638,12 @@ const CableEditorInner = forwardRef(function CableEditorInner(
   /** the keyboard is asked to land in the connection table (Enter on the canvas); the table clears it once it has */
   const [connectFocus, setConnectFocus] = useState(false);
   const connectFocusHandled = useCallback(() => setConnectFocus(false), []);
-  // the Recipe tab where it means something: the design has a recipe, or the library has devices to infer one from
-  const sideTabs: readonly SideTab[] = SIDE_TABS.filter((t) => t !== 'recipe' || state.design.recipe !== undefined || (state.db.devices ?? []).length > 0);
+  // the Recipe tab where it means something: the design has a recipe, or someone asked for one (a host's
+  // "Add recipe"); the editor's own chrome, which has no such menu, offers it while the library has devices
+  const [recipeAsked, setRecipeAsked] = useState(false);
+  const sideTabs: readonly SideTab[] = SIDE_TABS.filter(
+    (t) => t !== 'recipe' || state.design.recipe !== undefined || recipeAsked || side === 'recipe' || (chrome !== 'host' && (state.db.devices ?? []).length > 0),
+  );
   const recipeDrift = useMemo(() => recipeDriftCount(state.design, state), [state.design, state.db]);
   /** the node picker; `undefined` means it is closed */
   const [picker, setPicker] = useState<{ anchor?: TerminalRef } | undefined>(undefined);
@@ -744,28 +758,37 @@ const CableEditorInner = forwardRef(function CableEditorInner(
   // until the first fit-to-view has been applied, so the parts never show at zoom 1 and then jump.
   // The timer is the way out for a design with nothing to measure.
   const [fitted, setFitted] = useState(false);
+  /** a design too wide to fit legibly as pins opens as cards (`LOD_ZOOM`); choosing a detail level clears it */
+  const [autoParts, setAutoParts] = useState(false);
+  const fitLegible = useCallback(async (): Promise<void> => {
+    await flow.fitView(FIT_VIEW);
+    if (flow.getViewport().zoom >= LOD_ZOOM) return;
+    setAutoParts(true);
+    requestAnimationFrame(() => requestAnimationFrame(() => void flow.fitView(FIT_CARDS)));
+  }, [flow]);
   const nodesInitialized = useNodesInitialized();
   useEffect(() => {
     setFitted(false);
-    const frame = requestAnimationFrame(() => void flow.fitView({ padding: 0.15, maxZoom: 2 }));
+    setAutoParts(false);
+    const frame = requestAnimationFrame(() => void fitLegible());
     const reveal = setTimeout(() => setFitted(true), 700);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(reveal);
     };
-  }, [state.design.id, flow]);
+  }, [state.design.id, flow, fitLegible]);
   useEffect(() => {
     if (fitted || !nodesInitialized) return;
     let second = 0;
     const first = requestAnimationFrame(() => {
-      void flow.fitView({ padding: 0.15, maxZoom: 2 });
+      void fitLegible();
       second = requestAnimationFrame(() => setFitted(true));
     });
     return () => {
       cancelAnimationFrame(first);
       cancelAnimationFrame(second);
     };
-  }, [fitted, nodesInitialized, flow]);
+  }, [fitted, nodesInitialized, fitLegible]);
 
   // Ctrl+Z / ⌘Z, Ctrl+Shift+Z / ⌘⇧Z, and Ctrl+Y for the Windows hand.
   // `chrome="host"` skips this: the host's own command registry owns Ctrl+Z/
@@ -835,12 +858,13 @@ const CableEditorInner = forwardRef(function CableEditorInner(
   const chooseDetail = useCallback(
     (next: CanvasDetail): void => {
       setDetailChoice(next);
+      setAutoParts(false);
       layout?.saveDetail?.(next);
     },
     [layout],
   );
   const zoomedOut = useStore((s) => s.transform[2] < LOD_ZOOM);
-  const detail: CanvasDetail = detailChoice === 'parts' || zoomedOut ? 'parts' : 'pins';
+  const detail: CanvasDetail = detailChoice === 'parts' || autoParts || zoomedOut ? 'parts' : 'pins';
   const parts = useMemo(() => (detail === 'parts' ? partsFlow({ nodes, edges }) : undefined), [detail, nodes, edges]);
 
   /**
@@ -1123,8 +1147,9 @@ const CableEditorInner = forwardRef(function CableEditorInner(
       ensureAssembly,
       ...(props.onOpenDesign === undefined ? {} : { openDesign: props.onOpenDesign }),
       ...(stripPractice === undefined ? {} : { stripPractice }),
+      ...(props.owner === true ? { owner: true } : {}),
     }),
-    [state.selection, openPicker, partLabelsVisible, requestDelete, stripPractice, placeSubassembly, ensureAssembly, props.onOpenDesign],
+    [state.selection, openPicker, partLabelsVisible, requestDelete, stripPractice, placeSubassembly, ensureAssembly, props.onOpenDesign, props.owner],
   );
 
   // the drawing form's Suggest: one scope per catalog, like the Library's
@@ -1197,6 +1222,11 @@ const CableEditorInner = forwardRef(function CableEditorInner(
   const showIssues = useCallback((): void => {
     changeView('canvas');
     setSide('issues');
+  }, [changeView]);
+  const showRecipe = useCallback((): void => {
+    changeView('canvas');
+    setRecipeAsked(true);
+    setSide('recipe');
   }, [changeView]);
 
   /**
@@ -1272,8 +1302,8 @@ const CableEditorInner = forwardRef(function CableEditorInner(
     requestAnimationFrame(() => reveal(10));
   }, [state.selection, flow]);
 
-  const latest = useRef({ lifecycle, flow, showIssues, openPicker, placeSubassembly });
-  latest.current = { lifecycle, flow, showIssues, openPicker, placeSubassembly };
+  const latest = useRef({ lifecycle, flow, fitLegible, showIssues, showRecipe, openPicker, placeSubassembly });
+  latest.current = { lifecycle, flow, fitLegible, showIssues, showRecipe, openPicker, placeSubassembly };
 
   useImperativeHandle(
     ref,
@@ -1283,7 +1313,7 @@ const CableEditorInner = forwardRef(function CableEditorInner(
       undo: () => dispatch({ type: 'undo' }),
       redo: () => dispatch({ type: 'redo' }),
       autoArrange: () => dispatch({ type: 'auto-arrange' }),
-      fitView: () => void latest.current.flow.fitView({ padding: 0.15, maxZoom: 2 }),
+      fitView: () => void latest.current.fitLegible(),
       setTool,
       showIssues: () => latest.current.showIssues(),
       openLifecycle: (action) => latest.current.lifecycle.openLifecycle(action),
@@ -1291,6 +1321,7 @@ const CableEditorInner = forwardRef(function CableEditorInner(
       placeSubassembly: (def) => latest.current.placeSubassembly(def),
       findPin: () => setPinSearchOpen(true),
       connectKnownPins: () => setConnectOpen(true),
+      showRecipe: () => latest.current.showRecipe(),
     }),
     [],
   );
@@ -1445,6 +1476,7 @@ const CableEditorInner = forwardRef(function CableEditorInner(
                 'documents',
                 'library',
                 ...(props.artwork === undefined ? [] : ['artwork']),
+                ...(props.structurePane === undefined ? [] : ['structure']),
                 ...(props.devicePane === undefined ? [] : ['device']),
               ] as View[]
             ).map((tab) => (
@@ -1461,7 +1493,9 @@ const CableEditorInner = forwardRef(function CableEditorInner(
           </nav>
         )}
 
-        {view === 'device' && props.devicePane !== undefined ? (
+        {view === 'structure' && props.structurePane !== undefined ? (
+          props.structurePane(state.design)
+        ) : view === 'device' && props.devicePane !== undefined ? (
           <div className="min-h-0 flex-1 overflow-auto">
             {props.devicePane({
               design: state.design, db: state.db, readOnly: !panelEditable,
@@ -1510,6 +1544,7 @@ const CableEditorInner = forwardRef(function CableEditorInner(
             {...(props.assets === undefined ? {} : { assets: props.assets })}
             {...(props.release === undefined ? {} : { release: props.release })}
             {...(props.partNumbers === undefined ? {} : { partNumbers: props.partNumbers })}
+            {...(props.pricing === undefined ? {} : { pricing: props.pricing })}
             {...(props.documentFacts === undefined ? {} : { facts: props.documentFacts })}
             {...(props.extensions === undefined ? {} : { extensions: props.extensions })}
             {...(props.onDocumentReport === undefined ? {} : { onReport: props.onDocumentReport })}
@@ -1661,7 +1696,7 @@ const CableEditorInner = forwardRef(function CableEditorInner(
                     className="cs-tool-btn"
                     title="Fit view — Shift 1"
                     aria-label="Fit view"
-                    onClick={() => void flow.fitView({ padding: 0.15, maxZoom: 2 })}
+                    onClick={() => void fitLegible()}
                   >
                     <IconMaximize size={15} />
                   </button>
@@ -1684,12 +1719,12 @@ const CableEditorInner = forwardRef(function CableEditorInner(
                         className={classes(
                           'cs-lod-btn',
                           detail === level && 'is-active',
-                          level === 'parts' && zoomedOut && detailChoice === 'pins' && 'is-auto',
+                          level === 'parts' && (zoomedOut || autoParts) && detailChoice === 'pins' && 'is-auto',
                         )}
                         aria-pressed={detail === level}
                         title={
                           level === 'parts'
-                            ? zoomedOut && detailChoice === 'pins'
+                            ? (zoomedOut || autoParts) && detailChoice === 'pins'
                               ? 'Parts — zoomed out; zoom in for pins'
                               : 'Parts: one card per part, one bundle per connection'
                             : 'Pins: every pad, face and pin'
@@ -1793,10 +1828,10 @@ const CableEditorInner = forwardRef(function CableEditorInner(
                   maxZoom={4}
                   proOptions={{ hideAttribution: false }}
                   fitView
-                  fitViewOptions={{ padding: 0.15, maxZoom: 2 }}
+                  fitViewOptions={FIT_VIEW}
                 >
                   <Background gap={24} />
-                  <Controls fitViewOptions={{ padding: 0.15, maxZoom: 2 }} />
+                  <Controls fitViewOptions={FIT_VIEW} />
                   {/* the minimap is drawn, not defaulted: React Flow's own
                       colours are a white card, which on this canvas read as a
                       blank rectangle someone forgot to style. Nodes
@@ -1887,6 +1922,7 @@ const CableEditorInner = forwardRef(function CableEditorInner(
                     aria-selected={side === tab}
                     className={classes(side === tab && 'is-active')}
                     onClick={() => setSide(tab)}
+                    title={tab === 'recipe' ? glossaryTip('recipe') : tab === 'nets' ? glossaryTip('net') : undefined}
                   >
                     {SIDE_TAB_LABELS[tab]}
                     {tab === 'issues' && state.issues.length > 0 ? (

@@ -501,7 +501,7 @@ export function auditDrawing(svg: string): Audit {
     ...findAll(root, (node) => hasClass(node, 'joint')),
     ...findAll(root, (node) => hasClass(node, 'breakout-through-run')),
     // a housed connector's own stub, from a terminated row's dot to its pin,
-    // entirely inside the mould
+    // entirely inside the mold
     ...findAll(root, (node) => hasClass(node, 'breakout-housed-lead')),
   ];
   for (const joint of wires) {

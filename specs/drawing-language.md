@@ -81,10 +81,10 @@ mirrored left to right; it is never hand-anchored (the tool reflects the one anc
 
 ## 4. Breakouts
 
-A breakout (a mould or overmould where a trunk splits into legs; SPEC "Breakouts") draws
-as a **mould** outline on the trunk's end with its legs running out to their plugs. A
-connector the mould houses is drawn inside it as itself, its opening facing the way the legs
-run. Legs reuse the connector art rules of section 2; the mould widens to fit the housed
+A breakout (a mold or overmold where a trunk splits into legs; SPEC "Breakouts") draws
+as a **mold** outline on the trunk's end with its legs running out to their plugs. A
+connector the mold houses is drawn inside it as itself, its opening facing the way the legs
+run. Legs reuse the connector art rules of section 2; the mold widens to fit the housed
 connector's drawing.
 
 ## 5. Labels and sheet layout
@@ -96,27 +96,145 @@ connector's drawing.
   (definition label, family and gender), ports (pin id, label), footnotes ("pins not
   used: ...") and numbered notes; edges name conductors by colour and role. Shield pigtails and
   bonds fold into one representative (`bond-fold.ts`).
-- **Drawing sheet**: frame, then (top to bottom) the BOM table and cutaway, the cable with
-  a **solder-side face** at each end (the same face seen from behind) and length callouts,
-  the wire table, numbered remarks, and the title block (title, part number, revision,
-  material, designer, date, size, scale, sheet). A secondary plug is a side view on its
-  lead pointing away from the cable. Where a face's geometry is approximate the sheet prints
+- **Drawing sheet** (since 2026-12-07, three bands, `specs/assembly-art.md`; since 2026-12-08
+  clearly spaced by three named distances, `GUTTER`, `BAND_SPACE` and `CLEARANCE`, and always one
+  sheet, the faces drawn down to 0.8 of their size when two wide ones leave no room; and without
+  the cable cutaway, which the wire spec sheet carries, unless a drawing turns it on): the cutaway with
+  the numbered remarks under it and the BOM table at the top; the assembly view across the
+  middle; at the bottom the pin map: a **solder-side face** at each end (the same face seen from
+  behind), the wire table between them, and a small symbol beside the map for every plug that
+  has no face (side view, ring band, grey ground, `GND: Sleeve`), so every row reaches a drawn
+  end; then the title block (title, part number, revision, material, designer, date, size,
+  scale, sheet), a little lower than on other sheets. A revision released before keeps the
+  one-band sheet: the BOM table and cutaway, the cable between the faces with its length
+  callouts, the wire table, the remarks; a secondary plug there is a side view on its lead
+  pointing away from the cable. Where a face's geometry is approximate the sheet prints
   "Approx. outline" under it and lists a caveat. A connector nobody has drawn gets a
   numbered pin grid, never nothing.
 - Pin colours on a face come from what lands on each pin; unused pins draw empty.
+- Pins bonded on one connector (`bonds`) that are all ground are listed over the face as
+  `GND: 5, 6, 7, 8` (their pins grey); any other bond is a short, drawn as a bar from pin to pin
+  and listed as `Short: 4, 10`. A shell on the ground net draws the face's outline as a grey ring
+  round the insert ("Gray indicates Ground"). Since 2026-12-08 (release `layout: 'bands-5'`) one
+  rule for every face: a grounded shell is the face's outline drawn as a grey band (a grey stroke
+  between two thin black lines along the perimeter, the male SCART's band of 2026-11), whether the
+  art marks a hidden shell contact (SCART 21, the HD15 or Mini-DIN shell) or the face has none and
+  the design grounds the connector's `shell` (a hidden shell contact is added); a face whose art
+  paints its shell grey keeps that. No grey when the shell is not on the ground net. (The grey
+  ring inside the outline, 2026-12-07 to 2026-12-08, was painted over by an outline that has its
+  own white fill, so the male SCART lost its band; `bands-4` releases keep the ring.) A revision
+  released before these rules keeps its faces as released.
+- Pins pulled from a plug (`removedPins`) are crossed out with a red X and listed over the face as
+  `Remove pins 6, 7, 10`; the build sheet carries the step. Pins left in but used for nothing
+  (`ncPins`) get the same X, listed as `X = Not connected: 1, 2, 3, 4, 10`, and no build step. On the three-band sheet a short is also printed in the pin map, at its
+  face's side: the pin numbers stacked, joined by a dashed bracket (`4 ┄ 10`, untagged since it
+  stands beside its own face; the first bands tagged it `[P1] 4`); a face's GND list
+  names a grounded shell (`GND: 5, 6, 7, 8, Shell`); a plug drawn as a symbol lists its grounded
+  terminals under it (`GND: Sleeve`).
+- **Title-block layouts** (`docs/src/frame/layout.ts` `TITLE_BLOCKS`, chosen in Settings ›
+  Documents): ANSI (a full-width block, with a MATERIAL / NOTES / TOLERANCES row and the
+  revision table over it on a drawing), ISO 7200 (a block at the bottom right, the notes
+  beside it), or the **studio block** (`studio`), a switch that overrides the ANSI/ISO choice
+  when on (`studioBlock` in the branding record). The studio block is a classic three-row block
+  across the whole frame, laid out as proportions of the frame's width (`STUDIO_GRID`, taken
+  from a hand-drawn US Letter sheet) and fixed row heights in mm, so it scales to every paper.
+  Row 1: TITLE (≈43 %) | PART NUMBER (≈23 %) | REVISION (≈11 %) | MATERIAL. Under it the logo
+  (or the organisation's name), the rights line upper-cased with the website under it (no
+  captions), UNITS (the general note) and TOLERANCES (a two-column key/value list) each span
+  rows 2 and 3; on the right DESIGNER | DATE | SIZE | SCALE sit over WEIGHT | FINISH | SHEET
+  (SHEET spans SIZE and SCALE). SIZE is the drawing-size letter of the paper (`A` for Letter,
+  `B` Tabloid, the ANSI letters, the A sizes by name); SCALE, WEIGHT and FINISH print `-` until
+  a sheet supplies them. Captions are small upper-case at the top left; values are centred,
+  about 12 pt (title and part number semibold), a long title shrinking to 80 % and then
+  wrapping to two lines, never leaving its cell. On the drawing sheet since `bands-8` the title is
+  fitted for the widest face its stack may print in (Plex, then Helvetica/Arial, measured as
+  Liberation Sans) and each line carries `textLength` at its measured width, so a viewer that
+  does not load the embedded face (and falls to a wider sans) still keeps it inside. The studio block has no notes row and no revision table:
+  the revision is the REVISION cell alone. The release state stays visible two ways: the
+  corner stamp over the border (UNRELEASED, UNAPPROVED, …) as on every layout, and the state's
+  first word (RELEASED in green, UNRELEASED/UNAPPROVED in red) small on the REVISION caption's
+  line. A sheet with no material, units or tolerances (build sheet, BOM, bench and wire-spec
+  headers) carries STATE in the material's place and CHECKED in the units/tolerances' place;
+  continuation pages, tiles and label sheets keep the one-row strip of every layout.
 
 ## 6. Sheet art and the title block
 
 The sheet reads faces and cutaways in this order:
 
-1. art registered with `registerDrawingArt` (`docs/src/drawing/assets.ts`): traced faces and
-   side-view plugs by connector id (`<id>-ra` for a 90 degree version), cutaway art by stock
+1. art registered with `registerDrawingArt` (`docs/src/drawing/assets.ts`) — a module's
+   `art.drawing`, a data pack's `drawing-art.json`, this hub's own: traced faces and
+   side-view plugs (`<id>-ra` for a 90 degree version), cutaway art by stock
    id, and the title block's **logo** and **fixed text** (the general note, the tolerance
-   table, the size cell);
+   table, the size cell, the rights line and website, the layout choice). A face is found by the connector's id, then its body's id, then
+   another connector on the same body; failing those, the same for its **mate of the other
+   gender** (the id or body with `male`/`female` swapped), mirrored left to right — a socket's
+   solder side is the plug's mating face (`suppliedFace`, `faces.ts`);
 2. a **depiction** from the registered source: a connector's `solder-side` SVG becomes its
    face (`depiction-art.ts`), a stock's `illustration` becomes its cutaway;
 3. geometry drawn from the definitions (`drawn-faces.ts`, `cutaway.ts`);
-4. the generic pin grid.
+4. the family's **connector drawing** — a pack's connector art record or a built-in
+   (`connectorArt`), the canvas's own geometry — turned long axis across, turned again by the
+   record's `sheetTurn`, and mirrored to the solder side (`art-faces.ts`). A record drawn for
+   one gender (`gender`, else the gender its `bodies` name, else male) is the other gender's
+   solder side unmirrored. Each row of contacts is numbered at its ends outside the outline;
+5. the generic pin grid.
+
+The cutaway prints the stock's `jacketMarking` (`text`, `method` `printed` | `pressed`,
+`spacingMm`) on the jacket, called out as "Pressed Jacket Marking / 305 mm Spacing"; a stock
+with none shows no marking (never its part number). When the marking names a `font` (a font id
+the hub holds) the words are set in that face, under its own alias (`CS Marking <id>`) carried
+inline on the sheet, and sized by its advance widths to fit the jacket; the callouts stay in the
+sheet's face. A font the hub does not hold, or supplied cutaway art, leaves the sheet's face. Callout leaders slide along their feature,
+or take the other row, so none crosses a label.
+
+The wire table gives each conductor one endpoint per plug per side: of the pins a walk reaches on
+one plug, the one that is not ground (the lowest when several are); the rest are named in a remark
+("Yellow also reaches P2 pins 4 and 5 (ground) through the “S” pad"). A ground pin reached only
+through a part (a 75 Ω termination from the sync pad to ground) is a load, not a destination, and
+is never named. The remarks take a column of
+their own under the far face, widening leftward (the table's line shortens) before they are set
+smaller. The BOM gives every connector instance and every board its own line ("P2 PCBA" for the
+board behind one plug); only a connector that is the board's own footprint, with no instance, is
+part of the board's line.
+
+**Separate leads.** The sheet is drawn about one trunk (the segment with the most cores). A further
+segment that continues a trunk conductor (a whip behind a board, a breakout leg) is drawn through
+that conductor's row. A segment that none of the trunk's conductors reach, such as a 3.5 mm audio
+lead `w2` from the source plug's audio pins to its own TRS `P3`, is a **separate lead**, and the sheet
+adds it without changing anything it draws for the trunk:
+
+- the wire table gets a small table of its own beside the trunk's rows (the trunk's line shortens
+  to make room, the remarks column narrows), headed with the segment and its BOM words
+  (`W2 · 2C LEAD, 500 MM`), with one row per lead conductor at the trunk's pitch: its end `a` on the
+  left, its end `b` on the right, and every endpoint tagged with its plug (`[P1] 1`, `[P3] R`). The
+  trunk's rows keep their full pitch: when the taller of the two tables needs more height, the
+  cable group rises (the cutaway is drawn smaller to let it) and the table may run on to just above
+  the title block; rows are never packed so tight that a name sits on the line above it;
+- its plug is drawn in side view on the lead (`plugFor`, section 6) beside the face at the lead's
+  other end, with the lead's cut length (the segment's `lengthMm`) beside it. A plug that only a
+  separate lead reaches takes that side. Its contacts, and the pins the lead lands on at the other
+  plug, take the lead's conductor colours, and the lead's own screen reads as ground;
+- the BOM names the lead's line `LEAD W2` (a lead that continues the trunk stays `LEAD`), and a
+  remark lists its conductors ("Lead W2 (P1 to P3): two conductors under an overall spiral shield;
+  insulation colors: Red, White.").
+
+A design with one run, or whose leads all continue the trunk, prints the same sheet as before.
+
+**Assembly view.** A drawing with a cable shows it built, seen from above (`docs/src/drawing/assembly.ts`,
+`specs/assembly-art.md`), in the cable's place between the faces when it fits at 0.4:1 or larger,
+else on a second sheet of its own. Each end, breakout mold and lead plug is
+drawn from its **profile** (side-view line art at true scale, section 7), all at one scale (at most
+1.5:1); the cable between is a band of the stock's diameter with a break mark, not to scale. A
+breakout's legs leave its mold as coloured coax lines in core order (a jacketed leg as a band) to a
+column of plugs in the design's leg order; a separate lead hangs under its end with its plug pointing
+inwards. A fill with role `ring` takes the colour word in the connector's name (`RCA male, red`),
+else the colour landing on its signal contact. Callouts are the designators and balloons with the
+first sheet's BOM line numbers (plug, mold with its part number, molded-in jack, cable, lead);
+dimensions are the trunk's length variants (as sheet 1 words them) and each lead's and leg's length.
+A part with no profile draws a dashed **generic outline**, captioned so. The sidecar's
+`assembly` is absent (auto), `sheet` or `off`; a revision released before (its release has no
+`assembly: 'sheet'`) is rendered with it off and a BOM line per mold, byte for byte as released. The
+BOM gives identical molds one line with their count, as it does connectors.
 
 With nothing registered the sheet is exactly what the base draws. A depiction face is
 scaled so the two closest pins are about 13 pt apart. Pin elements are SVG shapes with a
@@ -131,9 +249,10 @@ knows a domain's connectors: the SCART and JP21 faces live in `modules/av-video`
 | Kind | Where | Read by |
 | --- | --- | --- |
 | **Depiction** (SVG + anchors) | `depictions/<id>/meta.json` and `<view>.svg`, `<id>` a connector id, a body id or a wire stock id | layout (schematic), the drawing sheet, the Library |
-| **Connector drawing** (shapes + pins as data) | `art/connectors/<id>.json` | the canvas, the schematic, the moulds, the builder |
+| **Connector drawing** (shapes + pins as data) | `art/connectors/<id>.json` | the canvas, the schematic, the molds, the builder |
 | **Body layout** | `art/body-layouts.json` | the connector builder's "new body" picker |
 | Sheet art (logo, text, traced faces) | a module's `art.drawing` | the drawing sheet |
+| **Profiles** (side views at true scale, `ProfileArt`) | `drawing-art.json` `profiles`, a module's `art.drawing.profiles`, a CAD publish's `profile` | the assembly sheet |
 | Work instructions | `registerBenchSteps` (section 8) | the build sheet |
 
 **Depictions** are the existing artwork mechanism (`packages/catalog/src/depictions`):
@@ -153,7 +272,8 @@ name a terminal as its colour `band`, with `bandFallback` terminals to take the 
 the connector lacks it; any shape may carry `ifDefined: <terminal>` to be drawn only when the connector has
 that terminal), `pins`
 (`terminal`, `form`, centre, size, `ifDefined` for a contact a pinout may omit), `labels`,
-`approximate`, `src`, `license` and `provenance`. Host registers them with `registerConnectorArt`
+`approximate`, `sheetTurn` (0/90/180/270: how the drawing sheet turns the front view before
+mirroring it, e.g. 180 to put a SCART's chamfer up), `src`, `license` and `provenance`. Host registers them with `registerConnectorArt`
 (`layout/src/connector-art.ts`); a pack match wins over a built-in drawing, and nothing
 registered means the base alone.
 
@@ -175,6 +295,17 @@ a design that uses an RCA connector is never left a bare pin table. HD15 stays i
 it is the same D-sub shell with a three-row insert and shares `DSUB_SHELLS` and the face
 builder with DE-9..DC-37, so it would only duplicate those tables in a pack; the av-video pack
 adds no HD15 drawing of its own beyond its depiction.
+
+**Profiles** (`ProfileArt`, `docs/src/drawing/assets.ts`): `label`, `units: "mm"`, `view` (the one
+the sheet draws: `top`, where a mold's logo shows, else `side`), `views` (`top`, `side`: each a
+`box`, `fills` with a `role` each, `ring` painted, `edges`, `exit` with an optional `cableDir`,
+`mating`, `legs` one point per leg), `src`, optional `approximate`. Absolute `M L H V Z` paths only.
+Looked up for a placed connector by the mold, hood or shell attached to it (`<mold>.<connector>`,
+then the mold), then the connector id, then its body id (not when a shell without art is attached);
+for a breakout by its mold's definition id. A part pointing left is turned, never mirrored. Key a body only when every part on it looks the same: a
+body also built in-house with a printed shell is better keyed by its mold record.
+`apps/studio/scripts/import-profile-art.ts` converts a CAD system's side-view SVGs (mm, silhouettes
+under `g#fills`, lines under `g#edges`, anchors as `data-anchor-*`) into records.
 
 **Body layouts** (`BodyLayoutRecord`): family, picker label, id stem, the `drawing` name
 the new body carries and its positions; the builder offers them after its built-ins

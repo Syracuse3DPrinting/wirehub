@@ -26,7 +26,7 @@ export type ProcessSubject = (typeof DESIGN_RULE_SUBJECTS)[number];
 export interface ProcessDerive {
   each: ProcessSubject;
   where?: Condition;
-  /** why, in a few words ("a boot is moulded on") */
+  /** why, in a few words ("a boot is molded on") */
   note?: string;
 }
 

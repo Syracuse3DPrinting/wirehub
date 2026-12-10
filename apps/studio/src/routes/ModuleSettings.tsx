@@ -8,7 +8,8 @@
  */
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type JSX } from 'react';
+import { useState, type JSX } from 'react';
+import { ChangedElsewhere, useServerDraft } from '../server-draft.tsx';
 import { toast } from 'sonner';
 
 import { Button, Callout, Checkbox, Chip, Field, HelpTip, Input, Select, Textarea, notify } from '@wirehub/editor-react';
@@ -158,18 +159,20 @@ function valuesOf(section: ModuleSettingsView, draft: Draft): Record<string, Run
 }
 
 function ModuleSection({ section, available, refetch }: { section: ModuleSettingsView; available: boolean; refetch: () => void }): JSX.Element {
-  const [draft, setDraft] = useState<Draft>(() => draftOf(section));
+  // a refetch folds in what changed on the server; half-typed fields stay (server-draft.tsx)
+  const values = useServerDraft(section, draftOf, {} as Draft);
+  const { draft, setDraft } = values;
   const [busy, setBusy] = useState(false);
-  useEffect(() => setDraft(draftOf(section)), [section]);
   const plain = section.fields.filter((f) => f.secret !== true);
   const save = async (): Promise<void> => {
     setBusy(true);
-    const out = await saveModuleSettings(section.module, valuesOf(section, draft), section.etag);
+    const out = await saveModuleSettings(section.module, valuesOf(section, draft), (values.base ?? section).etag);
     setBusy(false);
     if (!out.ok) {
       toast.error(out.message, { description: out.hint });
       return;
     }
+    values.saved();
     toast.success(`${section.title} settings saved. They apply now.`);
     refetch();
   };
@@ -190,6 +193,7 @@ function ModuleSection({ section, available, refetch }: { section: ModuleSetting
         <Callout>Shown to owners: only an owner sees and changes a module&rsquo;s settings.</Callout>
       ) : (
         <>
+          <ChangedElsewhere draft={values} what={`${section.title} settings`} />
           {section.fields.map((field) =>
             field.secret === true ? (
               <SecretField key={field.key} module={section.module} field={field} editable={section.editable} available={available} onSaved={refetch} />

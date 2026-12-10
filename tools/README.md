@@ -32,5 +32,5 @@ Contract v0:
   cancels by killing the container, re-hashes every output against the
   manifest and registers the outputs (`docs/jobs-and-tool-packs.md`).
 
-Build a pack: `docker build -t wirehub-tool-kicad:10.0.6-7 tools/kicad`
+Build a pack: `docker build -t wirehub-tool-kicad:10.0.6-8 tools/kicad`
 (the version must match `apps/studio/server/tools/packs.ts`).

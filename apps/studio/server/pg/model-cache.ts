@@ -15,7 +15,7 @@ import { sql } from 'kysely';
 import type { BlobStore } from '../blobs.ts';
 import { CONVERTER_VERSION, type ModelCache } from '../models/cache.ts';
 import { inOrg, type Db } from './db.ts';
-import { derivedObjectKey } from './keys.ts';
+import { putDerivedBlob } from './blob-put.ts';
 
 const KEY = /^[0-9a-f]{64}$/;
 
@@ -44,6 +44,10 @@ export function pgModelCache(db: Db, orgId: string, blobs: BlobStore | undefined
         (await sql<{ key: string }>`SELECT key FROM studio.derived_blob WHERE cache = 'model' AND part = '' AND builder_version = ${builder} ORDER BY key`.execute(tx)).rows.map((r) => r.key),
       );
     },
+    async sha256(key) {
+      if (!KEY.test(key)) return undefined;
+      return (await row(key))?.sha256;
+    },
     async builtAt(key) {
       if (!KEY.test(key)) return undefined;
       const at = await inOrg(db, orgId, async (tx) => (await sql<{ built_at: Date | null }>`SELECT max(built_at) AS built_at FROM studio.derived_blob WHERE cache = 'model' AND key = ${key}`.execute(tx)).rows[0]?.built_at);
@@ -69,14 +73,8 @@ export async function putDerivedModel(db: Db, orgId: string, blobs: BlobStore | 
   if (blobs === undefined) throw new Error('the model cache needs a blob store (WIREHUB_BLOBS)');
   const builder = meta.builderVersion ?? CONVERTER_VERSION;
   const sha = createHash('sha256').update(glb).digest('hex');
-  await inOrg(db, orgId, async (tx) => {
-    const existing = (await sql<{ object_key: string }>`SELECT object_key FROM studio.blob WHERE sha256 = ${sha}`.execute(tx)).rows[0];
-    const objectKey = existing?.object_key ?? derivedObjectKey(orgId, sha);
-    if (!(await blobs.has(objectKey))) await blobs.put(objectKey, Buffer.from(glb), 'model/gltf-binary');
-    await sql`
-      INSERT INTO studio.blob (org_id, sha256, size, media_type, class, object_key, state)
-      VALUES (${orgId}::uuid, ${sha}, ${glb.byteLength}, 'model/gltf-binary', 'derived', ${objectKey}, 'stored')
-      ON CONFLICT (org_id, sha256) DO NOTHING`.execute(tx);
+  // the object first, outside the transaction; the rows; then the object checked again (blob-put.ts)
+  await putDerivedBlob(db, orgId, blobs, { sha256: sha, bytes: glb, contentType: 'model/gltf-binary', size: glb.byteLength, mediaType: 'model/gltf-binary' }, async (tx) => {
     await sql`
       INSERT INTO studio.derived_blob (org_id, cache, key, part, sha256, builder_version, inputs, triangles, job_id)
       VALUES (${orgId}::uuid, 'model', ${key}, '', ${sha}, ${builder}, ${JSON.stringify(meta.inputs ?? [])}::jsonb, ${meta.triangles ?? null}, ${meta.jobId ?? null}::uuid)

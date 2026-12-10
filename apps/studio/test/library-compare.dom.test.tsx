@@ -52,16 +52,20 @@ const mount = (path: string, modules: typeof bare) =>
   render(<App router={createStudioRouter(createMemoryHistory({ initialEntries: [path] }))} queryClient={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })} modules={modules} />);
 
 async function compareButton(): Promise<HTMLElement> {
-  return await screen.findByRole('button', { name: 'Compare', description: 'Open this part in the compare view' }, { timeout: 8000 });
+  return await screen.findByRole('button', { name: 'Compare with…', description: 'Put this part beside another part, or beside one of its revisions' }, { timeout: 8000 });
 }
 
 describe('Library Compare', () => {
   it('opens the base field diff for a connector, with the second record chosen in the view', async () => {
-    const [first, second] = (await (await fetch('/api/db')).json()).connectors as { id: string }[];
+    const [first, second] = (await (await fetch('/api/db')).json()).connectors as { id: string; label: string }[];
     mount(`/library/connectors/${first!.id}`, bare);
     fireEvent.click(await compareButton());
     const dialog = await screen.findByRole('dialog', { name: 'Compare records' });
-    fireEvent.change(within(dialog).getByLabelText('Compare with'), { target: { value: `connectors/${second!.id}` } });
+    const trigger = within(dialog).getByRole('combobox', { name: 'Compare with' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    // records are offered by name (and part number), never by id
+    fireEvent.click(await screen.findByRole('option', { name: new RegExp(`^${second!.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) }));
     expect(await within(dialog).findByRole('table', { name: 'Field differences' })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog', { name: 'Compare records' })).toBeNull();

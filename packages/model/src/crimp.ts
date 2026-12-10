@@ -17,6 +17,7 @@
  * Pure: records in, records out. Nothing here knows about drawings.
  */
 
+import { connectionJoints } from './pin-bonds.ts';
 import type {
   CableDesign,
   ConductorElement,
@@ -115,7 +116,7 @@ export interface HousingSpec {
   /**
    * How the wires are sealed: `none` (an unsealed housing), `per-wire` (a
    * single-wire seal on each wire, so each used cavity takes a seal) or `mat`
-   * (a mat seal moulded into the housing — no loose seals).
+   * (a mat seal molded into the housing — no loose seals).
    */
   sealing?: 'none' | 'per-wire' | 'mat';
   /** unused cavities take a cavity plug (a sealed housing) */
@@ -269,7 +270,7 @@ export function wiresAtPin(design: CableDesign, db: Db, instance: string, pin: s
 
 /** Whether a pin has anything jointed to it at all (a wire, a component lead, a board pad). */
 function pinUsed(design: CableDesign, instance: string, pin: string): boolean {
-  return design.joints.some(
+  return connectionJoints(design).some(
     (j) => (j.a.instance === instance && j.a.terminal === pin) || (j.b.instance === instance && j.b.terminal === pin),
   );
 }

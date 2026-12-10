@@ -45,7 +45,7 @@ preserve attributes they do not expose. Invalid JSON fields must be corrected be
 | Condition | Holds when |
 | --- | --- |
 | `{ "all": [c…] }`, `{ "any": [c…] }`, `{ "not": c }` | the combination holds |
-| `{ "eq": [a, b] }`, `{ "ne": [a, b] }` | equal / not equal (text compares without case) |
+| `{ "eq": [a, b] }`, `{ "ne": [a, b] }` | equal / not equal (text compares without case); a missing value is false for both |
 | `{ "gt" \| "gte" \| "lt" \| "lte": [a, b] }` | numbers compare; a missing value or text is false |
 | `{ "in": [a, [x, y]] }` | `a` is in the list |
 | `{ "contains": [a, b] }` | the list `a` has `b`, or the text `a` includes `b` |
@@ -59,12 +59,14 @@ An **operand** is a literal (text, number, true/false/null, a list of those) or 
 `{ "count": { "in": "mechanicals", "where": c } }`, and `{ "sum" | "min" | "max": { "in": "pins",
 "field": "n", "where": c } }`. Inside a quantifier's `where`, the item's own fields are the scope.
 
-**A missing value makes a comparison false**, so a `require` over an unknown value fails; guard an
-optional value with `exists` in `where`.
+**A missing value makes a comparison false**, `ne` included, so a `require` over an unknown value
+fails (`{ "require": { "ne": [{ "path": "partNumber" }, ""] } }` flags a connector without a part
+number); guard an optional value with `exists` in `where`, and write `{ "not": { "eq": [a, b] } }`
+for "missing or different".
 
 ### Subjects (`each`) and the fields they offer
 
-Every scope also has `design` (`id`, `label`, `status`, `kind`, `tags`, `productRef`, `labourMinutes`, `route`,
+Every scope also has `design` (`id`, `label`, `status`, `lifecycle`, `kind`, `tags`, `productRef`, `labourMinutes`, `route`,
 `maker`). A library definition's `route` (`make`, `contract`, `buy`) is one of its plain fields
 (`docs/products.md`).
 A design's **tags** are free words set in the editor (the Notes panel, "Design tags") or in bulk
@@ -80,7 +82,7 @@ from the Designs list ([design tags](design-tags.md)) that rules can select desi
 | `pcba` | board instance | `id def label partNumber …`, `terminalCount`, `terminalsJoined`, `terminals` (`id role signal joined`), `connectors` (joined to it: `id def label family gender partNumber role pinCount`), `connectorFamilies`, `shells` / `shellCount` (shells of those connectors) |
 | `mechanical` | mechanical instance | `id def qty attachedTo attachedFamily kind label partNumber …`, and its host connector: `host` (`id def label family gender partNumber role pinCount`), `hostDef`, `hostPartNumber` |
 | `cable-end` | end (`a` or `b`) of each wire run | `id` (`w1@a`), `segment segmentDef end role label`, `connectors` / `connectorCount` / `connectorFamilies` (joined at this end), `shells` / `shellCount` (attached to those connectors), `mechanicals` / `mechanicalKinds`, `boards` / `boardCount` (joined here, directly or through a connector: `id def label partNumber`), `flying` (nothing but bare conductors) |
-| `signal-path` | pair of signal-tagged pins or board terminals joined by copper and parts | `signal signalKind from to` (`instance terminal def family`), `components` (`instance def kind category value label`), `componentKinds`, `componentCategories`, `hops` |
+| `signal-path` | pair of signal-tagged pins or board terminals joined by copper and parts | `signal signalKind from to` (`instance terminal def family kind joined end`: `kind` `connector`/`pcba`, `joined` whether the design joins anything to it, `end` the cable end its part sits at, `a` source, `b` destination, `''` neither or both), `components` (`instance def kind category value label`), `componentKinds`, `componentCategories`, `hops`, `connectorPins` (connector pins carrying the signal on either end's plain copper: `instance terminal def family end`; a source-end one means the source device drives the signal: a pass-through) |
 | `connector-def`, `wire-def`, `component-def`, `pcba-def`, `mechanical-def` | library definition (run by `validateDb`) | its plain fields, plus `pinCount`, `conductorCount`, `minAreaMm2`, `maxAreaMm2` |
 
 `signals` and `signalKinds` come from the signal tags of the pins the conductor's net reaches

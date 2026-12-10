@@ -52,6 +52,21 @@ export interface WorkerView {
   queues: string[];
 }
 
+/** Files removed from the library and not yet deleted (`GET /api/jobs/cleanup`). */
+export interface CleanupView {
+  available: boolean;
+  pending?: {
+    count: number;
+    bytes: number;
+    marked: { count: number; bytes: number };
+    unmarked: { count: number; bytes: number };
+    earliestDeleteAt?: string;
+    retentionDays: number;
+    nextRunAt?: string;
+  };
+  lastRun?: { id: string; status: string; at?: string; error?: string };
+}
+
 export type JobAnswer<T> = { ok: true; status: number; value: T } | { ok: false; status: number; error: string; hint?: string };
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<JobAnswer<T>> {
@@ -92,6 +107,10 @@ export function fetchJobs(kind?: string): Promise<JobAnswer<{ runner: string; ki
   return call('GET', `/api/jobs${kind === undefined ? '' : `?kind=${encodeURIComponent(kind)}`}`);
 }
 
+export function fetchCleanup(): Promise<JobAnswer<CleanupView>> {
+  return call('GET', '/api/jobs/cleanup');
+}
+
 /** Commit an import's plan as one change set. */
 export function publishJob(id: string): Promise<JobAnswer<{ job: JobView; committed: boolean; applied?: number; version?: string; hint?: string }>> {
   return call('POST', `/api/jobs/${encodeURIComponent(id)}/publish`, {});
@@ -112,6 +131,7 @@ export const REPEATABLE_KINDS: readonly string[] = ['board-outputs', 'firmware-c
 export const canRetry = (job: JobView): boolean => REPEATABLE_KINDS.includes(job.kind) && (job.status === 'failed' || job.status === 'cancelled' || job.status === 'interrupted');
 
 export const jobsKey = ['studio', 'jobs'] as const;
+export const cleanupKey = ['studio', 'jobs', 'cleanup'] as const;
 export const jobKey = (id: string): readonly [string, string, string] => ['studio', 'job', id];
 
 export const isFinished = (job: JobView): boolean => job.status === 'done' || job.status === 'failed' || job.status === 'cancelled' || job.status === 'interrupted';

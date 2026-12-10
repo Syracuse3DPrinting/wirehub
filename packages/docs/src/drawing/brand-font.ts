@@ -8,7 +8,7 @@
  * Glyphs the brand font lacks fall through to the rest of the stack, as in any browser.
  */
 
-import { registeredBrandFont, type BrandFace } from './assets.ts';
+import { registeredBrandFont, registeredMarkingFont, type BrandFace } from './assets.ts';
 
 /** the alias the sheets declare the brand font under */
 export const BRAND_FAMILY = 'CS Brand';
@@ -44,4 +44,30 @@ export function brandSheetCss(): string {
   if (registeredBrandFont() === undefined) return '';
   const stack = `'${BRAND_FAMILY}',ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif`;
   return `${brandFontFaces()}.cs-root{--cs-font:${stack}}.cs-ws{font-family:${stack}}`;
+}
+
+/* ------------------------------------------------------------------ *
+ * A jacket marking's own face (`WireJacketMarking.font`)
+ * ------------------------------------------------------------------ */
+
+/** The alias a marking font is declared under on a sheet: one per font id, so two stocks' faces never collide. */
+export function markingFamily(id: string): string {
+  return `CS Marking ${id.replace(/[^A-Za-z0-9]/g, '').slice(0, 16)}`;
+}
+
+/** The registered face for a marking font id; `undefined` when the id is unset or the hub did not register it. */
+export function markingFace(id: string | undefined): BrandFace | undefined {
+  return id === undefined || id === '' ? undefined : registeredMarkingFont(id);
+}
+
+/** The `@font-face` rule that carries a marking font inline; empty when it is not registered. */
+export function markingFontFace(id: string | undefined): string {
+  const face = markingFace(id);
+  if (id === undefined || face === undefined) return '';
+  return `@font-face{font-family:'${markingFamily(id)}';font-style:normal;font-weight:400;src:url(data:${face.mime};base64,${face.base64}) format('${FORMAT[face.mime]}')}`;
+}
+
+/** A font stack with the marking font first when it is registered, else the stack unchanged. */
+export function markingStack(id: string | undefined, stack: string): string {
+  return id === undefined || markingFace(id) === undefined ? stack : `'${markingFamily(id)}',${stack}`;
 }

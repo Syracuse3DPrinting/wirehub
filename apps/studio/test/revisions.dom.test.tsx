@@ -40,7 +40,7 @@ afterEach(() => {
 const mount = (path: string) =>
   render(<App router={createStudioRouter(createMemoryHistory({ initialEntries: [path] }))} queryClient={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })} modules={createRegistry([])} />);
 
-/** Revisions is a collapsed section by default: open it (its toggle is the section header button). */
+/** The Revisions tab shows the section open; this stays a no-op guard (its toggle is the section header button). */
 const openSection = (section: HTMLElement): void => {
   const toggle = within(section).getByRole('button', { name: /^Revisions/ });
   if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
@@ -48,14 +48,14 @@ const openSection = (section: HTMLElement): void => {
 
 describe('record revisions', () => {
   it('saves a revision, and compares it with the record after a change', async () => {
-    mount('/library/connectors/de9-female');
+    mount('/library/connectors/de9-female?tab=revisions');
     const section = await screen.findByTestId('revisions', undefined, { timeout: 8000 });
     // nothing saved yet: the summary says nothing (no "No revision saved yet" line any more), Save is offered
     await vi.waitFor(() => expect(within(section).getByTestId('revisions-now').textContent).toBe(''));
     fireEvent.click(within(section).getByRole('button', { name: 'Save a revision…' }));
     fireEvent.change(within(section).getByLabelText('Revision note'), { target: { value: 'first drawn' } });
     fireEvent.click(within(section).getByRole('button', { name: 'Save revision' }));
-    await vi.waitFor(() => expect(within(section).getByTestId('revisions-now').textContent).toContain('revision 1'));
+    await vi.waitFor(() => expect(within(section).getByTestId('revisions-now').textContent).toContain('Rev 1-dev.1'));
     openSection(section);
     expect(section.textContent).toContain('first drawn');
 
@@ -66,9 +66,9 @@ describe('record revisions', () => {
     expect((await call('POST', '/api/revisions/connectors/de9-female', { note: 'first drawn' })).status).toBe(201);
     const record = await call('GET', '/api/definitions/connectors/de9-female');
     expect((await call('PUT', '/api/definitions/connectors/de9-female', { ...(record.body as object), label: 'DE-9 female, relabelled' }, { 'if-match': record.headers?.ETag ?? '' })).status).toBe(200);
-    mount('/library/connectors/de9-female');
+    mount('/library/connectors/de9-female?tab=revisions');
     const section = await screen.findByTestId('revisions', undefined, { timeout: 8000 });
-    await vi.waitFor(() => expect(within(section).getByTestId('revisions-now').textContent).toContain('Changed since revision 1'));
+    await vi.waitFor(() => expect(within(section).getByTestId('revisions-now').textContent).toContain('Changed since Rev 1-dev.1'));
     openSection(section);
     fireEvent.click(within(section).getByRole('button', { name: 'Compare with now' }));
     const dialog = await screen.findByRole('dialog', { name: 'Compare records' });

@@ -113,6 +113,13 @@ export interface ConnectorArtRecord extends RecordMeta {
   height: number;
   /** pin positions follow the family's general shape, not a mechanical drawing */
   approximate: boolean;
+  /**
+   * How the drawing sheet turns this face before it mirrors it to the solder side, in
+   * degrees clockwise (0, 90, 180 or 270; default 0). The canvas draws a face long axis
+   * down; the sheet draws it long axis across, the way the family's drawings
+   * conventionally show it (a SCART's chamfer up: 180).
+   */
+  sheetTurn?: 0 | 90 | 180 | 270;
   shapes: ArtShapeRecord[];
   pins: ArtPinRecord[];
   labels: ArtLabelRecord[];
@@ -195,6 +202,7 @@ export function parseConnectorArt(raw: unknown, where: string): { record?: Conne
   if (typeof raw['approximate'] !== 'boolean') bad('approximate must be true or false');
   if (raw['view'] !== undefined && !(ART_RECORD_VIEWS as readonly unknown[]).includes(raw['view'])) bad(`view must be one of ${ART_RECORD_VIEWS.join(', ')}`);
   if (raw['gender'] !== undefined && raw['gender'] !== 'male' && raw['gender'] !== 'female') bad('gender must be male or female');
+  if (raw['sheetTurn'] !== undefined && ![0, 90, 180, 270].includes(raw['sheetTurn'] as number)) bad('sheetTurn must be 0, 90, 180 or 270');
   issues.push(...recordMetaIssues(raw, where));
   for (const key of ['bodies', 'drawings', 'families'] as const) {
     if (raw[key] !== undefined && strings(raw[key]) === undefined) bad(`${key} must be a list of ids`);

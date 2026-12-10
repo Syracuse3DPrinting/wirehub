@@ -18,6 +18,8 @@
  * file is imported by both `server/` and the browser bundle.
  */
 
+import { BUILT_IN_TYPES } from '@wirehub/model';
+
 /** the request header a write carries its lock token(s) in (comma-separated) */
 export const LOCK_HEADER = 'x-edit-lock';
 
@@ -40,6 +42,7 @@ export const LOCKABLE_DEFINITION_KINDS = [
   'interfaces',
   'mechanicals',
   'kits',
+  'items',
 ] as const;
 
 export const designRecord = (id: string): string => `design:${id}`;
@@ -100,6 +103,8 @@ export function recordsOfWrite(method: string, path: string, body?: unknown): st
   if (!WRITE.has(verb)) return [];
   const parts = (path.split('?')[0] ?? '').split('/').filter((p) => p !== '').map(decode);
   if (parts[0] !== 'api') return [];
+  // `/api/v1/…` is `/api/…` (server/canonical-path.ts)
+  if (parts[1] === 'v1') parts.splice(1, 1);
   const [, head, a, b, c] = parts;
   switch (head) {
     case 'designs':
@@ -111,6 +116,13 @@ export function recordsOfWrite(method: string, path: string, body?: unknown): st
       return a === undefined ? [] : [designRecord(a)];
     case 'definitions':
       return a === undefined || b === undefined || c !== undefined ? [] : [definitionRecord(a, b)];
+    case 'items': {
+      // /api/items/:type/:id[/lifecycle|/files…]: the record of that type's list (a custom type's are `items`)
+      if (a === undefined || b === undefined) return [];
+      const list: string = BUILT_IN_TYPES.find((t) => t.id === a)?.list ?? 'items';
+      if (list === 'designs') return [designRecord(b)];
+      return (LOCKABLE_DEFINITION_KINDS as readonly string[]).includes(list) ? [definitionRecord(list, b)] : [];
+    }
     case 'tags':
       return a === undefined || b === undefined ? [] : [definitionRecord(a, b)];
     case 'representations':

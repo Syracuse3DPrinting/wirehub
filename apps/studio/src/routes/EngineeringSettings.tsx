@@ -7,17 +7,20 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TEST_PARAMETER_KEYS, TEST_PARAMETER_LABELS, DEFAULT_TEST_PARAMETERS } from '@wirehub/docs';
-import { useEffect, useState, type JSX } from 'react';
+import { useState, type JSX } from 'react';
+import { ChangedElsewhere, useServerDraft } from '../server-draft.tsx';
 import { toast } from 'sonner';
 
 import { engineeringKey, engineeringQuery, saveEngineering, type EngineeringView } from '../settings.browser.ts';
 import { useStudio } from '../studio-context.tsx';
-import { Button, HelpTip, Input } from '@wirehub/editor-react';
+import { Button, HelpTip, Input, Select } from '@wirehub/editor-react';
 
 interface Draft {
   test: Record<string, string>;
   rules: { enabled: boolean; ampacityDerate: string; contactDerate: string; maxDropV: string; maxDropPct: string };
-  approvals: { enabled: boolean; editors: boolean };
+  approvals: { enabled: boolean; editors: boolean; selfApproval: boolean };
+  scheme: 'rev' | 'semver';
+  changeRequired: boolean;
   costing: { currency: string; labourRatePerHour: string };
 }
 
@@ -32,7 +35,9 @@ const draftOf = (view: EngineeringView | undefined): Draft => ({
     maxDropV: text(view?.electrical?.maxDropV),
     maxDropPct: text(view?.electrical?.maxDropPct),
   },
-  approvals: { enabled: view?.approvals?.enabled === true, editors: view?.approvals?.approverRoles?.includes('editor') === true },
+  approvals: { enabled: view?.approvals?.enabled === true, editors: view?.approvals?.approverRoles?.includes('editor') === true, selfApproval: view?.approvals?.selfApproval === true },
+  scheme: view?.revisionLabels?.scheme ?? 'rev',
+  changeRequired: view?.changeControl?.required === true,
   costing: { currency: view?.costing?.currency ?? '', labourRatePerHour: text(view?.costing?.labourRatePerHour) },
 });
 
@@ -51,12 +56,13 @@ export function EngineeringSettings(): JSX.Element {
   const client = useQueryClient();
   const { me } = useStudio();
   const readOnly = me?.role === 'viewer';
+  // release approvals, self-approval and change control are the owner's (the server refuses others)
+  const rulesLocked = readOnly || (me?.role !== undefined && me.role !== 'owner');
   const query = useQuery(engineeringQuery);
-  const [draft, setDraft] = useState<Draft>(draftOf(undefined));
+  // a refetch folds in what changed on the server; half-typed fields stay (server-draft.tsx)
+  const values = useServerDraft(query.data, draftOf, draftOf(undefined));
+  const { draft, setDraft } = values;
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (query.data !== undefined) setDraft(draftOf(query.data));
-  }, [query.data]);
 
   const save = async (): Promise<void> => {
     if (query.data === undefined) return;
@@ -84,15 +90,23 @@ export function EngineeringSettings(): JSX.Element {
         ...(currency === '' && rateText === '' ? {} : { costing: { ...(currency === '' ? {} : { currency }), ...(rateText === '' ? {} : { labourRatePerHour: Number(rateText) }) } }),
         ...(Object.keys(test.value).length === 0 ? {} : { testDefaults: test.value }),
         electrical: { ...(draft.rules.enabled ? {} : { enabled: false }), ...rules.value },
-        approvals: { enabled: draft.approvals.enabled, ...(draft.approvals.editors ? { approverRoles: ['owner', 'editor'] as const } : {}) } as never,
+        // not the owner: the release rules go back exactly as the server sent them
+        ...(rulesLocked
+          ? { ...(query.data.approvals === undefined ? {} : { approvals: query.data.approvals }), ...(query.data.changeControl === undefined ? {} : { changeControl: query.data.changeControl }) }
+          : {
+              approvals: { enabled: draft.approvals.enabled, ...(draft.approvals.editors ? { approverRoles: ['owner', 'editor'] as const } : {}), ...(draft.approvals.selfApproval ? { selfApproval: true } : {}) } as never,
+              ...(draft.changeRequired ? { changeControl: { required: true } } : {}),
+            }),
+        ...(draft.scheme === 'rev' ? {} : { revisionLabels: { scheme: draft.scheme } }),
       },
-      query.data.etag,
+      (values.base ?? query.data).etag,
     );
     setBusy(false);
     if (!out.ok) {
       toast.error(out.message, { description: out.hint });
       return;
     }
+    values.saved();
     client.setQueryData(engineeringKey, out.value);
     toast.success('Saved.');
   };
@@ -123,6 +137,7 @@ export function EngineeringSettings(): JSX.Element {
         void save();
       }}
     >
+      <ChangedElsewhere draft={values} />
       <section className="flex flex-col gap-1.5">
         <h3 className="settings-group-title">
           Testing
@@ -166,21 +181,43 @@ export function EngineeringSettings(): JSX.Element {
         {input('Labour rate (per hour)', draft.costing.labourRatePerHour, (v) => setDraft({ ...draft, costing: { ...draft.costing, labourRatePerHour: v } }), '')}
       </section>
 
-      <details className="settings-subgroup" data-testid="release-approvals" open={draft.approvals.enabled}>
+      <section className="flex flex-col gap-1.5">
+        <h3 className="settings-group-title">
+          Revision labels
+          <HelpTip label="About revision labels">
+            What saved versions are called. Rev N: a release is Rev 1, Rev 2 …; a version marked as a working target is Rev 3-PT1, -PT2 …; saves between them read Rev 3-PT1.1. Semver: a release raises major, minor or patch (1.0.0, 1.1.0). Versions saved before releases were recorded keep Rev and their number; a release keeps the label it got.
+          </HelpTip>
+        </h3>
+        <label className="flex items-center justify-between gap-3">
+          <span>Scheme</span>
+          <Select aria-label="Revision label scheme" value={draft.scheme} disabled={readOnly} options={[{ value: 'rev', label: 'Rev N, working targets PT1 …' }, { value: 'semver', label: 'Semver (1.2.0)' }]} onValueChange={(value) => setDraft({ ...draft, scheme: value as Draft['scheme'] })} />
+        </label>
+      </section>
+
+      <details className="settings-subgroup" data-testid="release-approvals" open={draft.approvals.enabled || draft.changeRequired}>
         <summary>
-          <span>Release approvals (optional)</span>
-          <span className="text-2xs font-normal text-faint">{draft.approvals.enabled ? 'On' : 'Off'}</span>
+          <span>Release approvals and change control (optional)</span>
+          {rulesLocked && !readOnly ? <span className="text-2xs font-normal text-faint" title="Only an owner changes these">Owner only</span> : null}
+          <span className="text-2xs font-normal text-faint">{[draft.approvals.enabled ? 'Approvals on' : '', draft.changeRequired ? 'change orders required' : ''].filter(Boolean).join(', ') || 'Off'}</span>
         </summary>
         <div className="flex flex-col gap-1.5 pb-2">
         {/* the (?) sits in the body: a button inside <summary> is a nested control */}
-        <span className="self-start"><HelpTip label="About release approvals">Off by default: versions are released without a review. When on, a saved version is submitted for approval and approved or rejected with a comment; the approved version is the released one, and documents say who approved it.</HelpTip></span>
+        <span className="self-start"><HelpTip label="About release approvals">Off by default: a person releases a saved version with Release. When on, a saved version is submitted for approval and approved or rejected with a comment; approving releases it, and documents say who approved it.</HelpTip></span>
         <label className="flex items-center gap-2">
-          <input type="checkbox" aria-label="Approvals on" checked={draft.approvals.enabled} disabled={readOnly} onChange={(e) => setDraft({ ...draft, approvals: { ...draft.approvals, enabled: e.target.checked } })} />
+          <input type="checkbox" aria-label="Approvals on" checked={draft.approvals.enabled} disabled={rulesLocked} onChange={(e) => setDraft({ ...draft, approvals: { ...draft.approvals, enabled: e.target.checked } })} />
           <span>Require approval for releases</span>
         </label>
         <label className="flex items-center gap-2">
-          <input type="checkbox" aria-label="Editors may approve" checked={draft.approvals.editors} disabled={readOnly || !draft.approvals.enabled} onChange={(e) => setDraft({ ...draft, approvals: { ...draft.approvals, editors: e.target.checked } })} />
+          <input type="checkbox" aria-label="Editors may approve" checked={draft.approvals.editors} disabled={rulesLocked || !(draft.approvals.enabled || draft.changeRequired)} onChange={(e) => setDraft({ ...draft, approvals: { ...draft.approvals, editors: e.target.checked } })} />
           <span>Editors may approve (owners always can)</span>
+        </label>
+        <label className="flex items-center gap-2" title="Off: whoever submitted a version cannot approve it, unless the hub runs without sign-in (one person)">
+          <input type="checkbox" aria-label="Submitter may approve" checked={draft.approvals.selfApproval} disabled={rulesLocked || !(draft.approvals.enabled || draft.changeRequired)} onChange={(e) => setDraft({ ...draft, approvals: { ...draft.approvals, selfApproval: e.target.checked } })} />
+          <span>Whoever submits may also approve</span>
+        </label>
+        <label className="flex items-center gap-2" title="On: a revision is released only by releasing an approved change order (History › Changes). The approver rules above also decide who reviews a change.">
+          <input type="checkbox" aria-label="Require a change order to release" checked={draft.changeRequired} disabled={rulesLocked} onChange={(e) => setDraft({ ...draft, changeRequired: e.target.checked })} data-testid="change-required" />
+          <span>Require a change order to release</span>
         </label>
         </div>
       </details>

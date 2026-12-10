@@ -11,14 +11,14 @@
 import { ProductForm } from './ProductForm.tsx';
 import { newRecordId } from '../display.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useMemo, useState, type JSX } from 'react';
 import { toast } from 'sonner';
 import { RecordCover } from '../RecordCover.tsx';
-import type { LineupRow, ProductFamily } from '@wirehub/model';
-import { Button, Callout, Checkbox, Chip, DataTable, Field, Input, KeyValues, Page, PageBody, Select, SidePanel, Tab, TabList, TabPanel, Tabs, Textarea, Toolbar, type DataColumn } from '@wirehub/editor-react';
+import type { Db, LineupRow, ProductFamily } from '@wirehub/model';
+import { Button, Callout, Checkbox, Chip, DataTable, Field, Input, KeyValues, Page, PageBody, Select, SidePanel, Tab, TabList, TabPanel, Tabs, Term, Textarea, Toolbar, type DataColumn } from '@wirehub/editor-react';
 
-import { cableListKey, dbKey } from '../queries.ts';
+import { cableListKey, dbKey, loadCableList } from '../queries.ts';
 import { EmptyState } from '../shell/EmptyState.tsx';
 import { RouteChip } from '../shell/RouteChip.tsx';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
@@ -62,7 +62,8 @@ function money(row: Pick<LineupRow, 'cost' | 'currency'>): string {
 
 const lineupId = (r: LineupRow): string => `${r.product}/${r.variant}`;
 
-function lineupColumns(showProduct: boolean, products: readonly ProductFamily[]): DataColumn<LineupRow>[] {
+function lineupColumns(showProduct: boolean, products: readonly ProductFamily[], items: Db['items'] = []): DataColumn<LineupRow>[] {
+  const assemblyLabel = (id: string): string => (items ?? []).find((i) => i.id === id)?.label ?? 'Unavailable assembly';
   return [
     ...(showProduct
       ? [{ id: 'product', header: 'Product', width: 150, sortValue: (r: LineupRow) => r.productLabel, cell: (r: LineupRow) => (
@@ -73,7 +74,11 @@ function lineupColumns(showProduct: boolean, products: readonly ProductFamily[])
       : []),
     { id: 'variant', header: 'Variant', width: 130, sortValue: (r) => r.variantLabel || r.designLabel || 'Unnamed variant', cell: (r) => r.variantLabel || r.designLabel || 'Unnamed variant' },
     { id: 'number', header: 'Number', width: 130, mono: true, sortValue: (r) => r.partNumber ?? '', cell: (r) => r.partNumber ?? '' },
-    { id: 'design', header: 'Design', width: 220, sortValue: (r) => r.designLabel || 'Unavailable design', cell: (r) => (
+    { id: 'design', header: 'Design', width: 220, sortValue: (r) => (r.assembly === undefined ? r.designLabel || 'Unavailable design' : assemblyLabel(r.assembly)), cell: (r) => r.assembly !== undefined ? (
+      <Link to="/library/$kind/$id" params={{ kind: 'items', id: r.assembly }} search={{ tab: 'structure' }} className="underline" title="An assembly">
+        {assemblyLabel(r.assembly)}
+      </Link>
+    ) : (
       <span className="inline-flex items-center gap-2">
         <RecordCover kind="designs" id={r.design} label={r.designLabel || 'Unavailable design'} compact bare thumbClass="h-8 w-11" />
         <Link to="/cables/$id" params={{ id: r.design }} search={{ view: 'build' }} className="underline">
@@ -83,15 +88,15 @@ function lineupColumns(showProduct: boolean, products: readonly ProductFamily[])
     ) },
     { id: 'length', header: 'Length', width: 90, numeric: true, sortValue: (r) => r.lengthMm ?? 0, cell: (r) => (r.lengthMm === undefined ? '' : `${r.lengthMm} mm`) },
     { id: 'options', header: 'Options', width: 160, cell: (r) => Object.entries(r.options).map(([k, v]) => { const axis = products.find((p) => p.id === r.product)?.options?.find((a) => a.id === k); return `${axis?.label || 'Option'}: ${v}`; }).join(', ') },
-    { id: 'released', header: 'Released', width: 100, sortValue: (r) => r.releasedRev ?? 0, cell: (r) => (r.releasedRev === undefined ? <span className="text-warn">none</span> : `Rev ${r.releasedRev}`) },
-    { id: 'cost', header: 'Cost', width: 100, numeric: true, sortValue: (r) => r.cost ?? 0, cell: (r) => money(r) },
+    { id: 'released', header: 'Released', width: 100, sortValue: (r) => r.releasedRev ?? 0, cell: (r) => (r.releasedRev === undefined ? <span className="text-warn">none</span> : (r.releasedLabel ?? `Rev ${r.releasedRev}`)) },
+    { id: 'cost', header: 'Cost', width: 100, numeric: true, sortValue: (r) => r.cost ?? 0, cell: (r) => (r.costBasis === 'working' && r.cost !== undefined ? <span className="text-faint" title="No released revision: the working copy's cost">{money(r)}</span> : money(r)) },
     { id: 'route', header: 'Route', width: 110, cell: (r) => <RouteChip route={r.route} maker={r.maker} /> },
   ];
 }
 
 function LineupTable({ rows, showProduct, loading }: { rows: LineupRow[]; showProduct: boolean; loading?: boolean }): JSX.Element {
   const { db } = useStudio();
-  const columns = useMemo(() => lineupColumns(showProduct, db.products ?? []), [showProduct, db.products]);
+  const columns = useMemo(() => lineupColumns(showProduct, db.products ?? [], db.items), [showProduct, db.products, db.items]);
   return (
     <DataTable
       loading={loading === true}
@@ -108,19 +113,36 @@ function LineupTable({ rows, showProduct, loading }: { rows: LineupRow[]; showPr
   );
 }
 
+
+/** The assemblies a variant may be built as, in place of a design. */
+const assembliesOf = (db: Db): { id: string; label: string }[] => (db.items ?? []).filter((i) => i.type === 'assembly').map((i) => ({ id: i.id, label: i.label }));
+
 export function ProductsRoute(): JSX.Element {
   const client = useQueryClient();
   const studio = useStudio();
   const { me } = studio;
   const readOnly = me?.role === 'viewer';
-  const [tab, setTab] = useState<'families' | 'lineup'>('families');
+  const navigate = useNavigate();
+  const tab: 'families' | 'lineup' = (useSearch({ strict: false }) as { tab?: 'lineup' }).tab ?? 'families';
+  const setTab = (next: 'families' | 'lineup'): void => void navigate({ to: '/products', search: next === 'lineup' ? { tab: 'lineup' } : {} });
+  const designList = useQuery({ queryKey: cableListKey, queryFn: loadCableList, staleTime: 30_000 });
   const [retired, setRetired] = useState(false);
   const query = useQuery({ queryKey: productsKey, queryFn: () => unwrap(fetchProducts()), retry: false });
   const lineup = useQuery({ queryKey: [...lineupKey, retired], queryFn: () => unwrap(fetchLineup(retired)), retry: false, enabled: tab === 'lineup' });
   const [editing, setEditing] = useState<string | undefined>(undefined);
   const [selected, setSelected] = useState<string>();
-  const navigate = useNavigate();
   const view = query.data;
+  // designs with a number of their own and in no product yet: what an empty page offers to group
+  const ungrouped = (designList.data?.entries ?? []).filter((e) => e.partNumber.pn !== undefined && (e.products ?? []).length === 0);
+  const groupDesigns = (): void => {
+    const taken: string[] = [];
+    const variants = ungrouped.map((e) => {
+      const id = newRecordId(e.partNumber.pn ?? e.id, taken, 'variant');
+      taken.push(id);
+      return { id, label: e.label, design: e.id, ...(e.partNumber.pn === undefined ? {} : { partNumber: e.partNumber.pn }) };
+    });
+    setEditing(pretty({ id: '', label: '', src: '', variants }));
+  };
   const selectedProduct = view?.products.find((p) => p.id === selected);
   const issueMessage = (message: string): string => productIssueMessage(message, studio.db.products ?? [], studio.designs);
 
@@ -176,7 +198,7 @@ export function ProductsRoute(): JSX.Element {
       <Tabs value={tab} onValueChange={(v) => setTab(v as 'families' | 'lineup')} className="flex min-h-0 flex-1 flex-col">
         <TabList aria-label="products" className="px-4">
           <Tab value="families">Families</Tab>
-          <Tab value="lineup">Lineup</Tab>
+          <Tab value="lineup"><Term id="lineup">Lineup</Term></Tab>
         </TabList>
         <TabPanel value="families" className="flex min-h-0 flex-1 flex-col">
           <PageBody
@@ -206,7 +228,7 @@ export function ProductsRoute(): JSX.Element {
               <>
                 {view === undefined || readOnly || editing === undefined ? null : (
                   <div className="flex max-w-3xl flex-col gap-2 p-4">
-                    <ProductForm text={editing} onChange={setEditing} designs={studio.designs} />
+                    <ProductForm text={editing} onChange={setEditing} designs={studio.designs} assemblies={assembliesOf(studio.db)} />
                     <div className="flex gap-2">
                       <Button variant="primary" onClick={() => void create()}>Save</Button>
                       <Button onClick={() => setEditing(undefined)}>Cancel</Button>
@@ -225,7 +247,9 @@ export function ProductsRoute(): JSX.Element {
                   onActivate={(p) => void navigate({ to: '/products/$id', params: { id: p.id } })}
                   columnsKey="products"
                   rowAttrs={(p) => ({ 'data-product': p.id })}
-                  empty={<EmptyState topic="products" action={readOnly ? undefined : <Button variant="primary" disabled={editing !== undefined} onClick={() => setEditing(pretty({ id: '', label: '', src: '', variants: [] }))}>Create your first product</Button>}>Group your assembly designs into a product family and its variants.</EmptyState>}
+                  empty={<EmptyState topic="products" action={readOnly ? undefined : ungrouped.length > 0 ? (
+                    <Button variant="primary" disabled={editing !== undefined} onClick={groupDesigns} title={ungrouped.map((e) => `${e.partNumber.pn} ${e.label}`).join('\n')}>Group {ungrouped.length} numbered {ungrouped.length === 1 ? 'design' : 'designs'} into a product…</Button>
+                  ) : <Button variant="primary" disabled={editing !== undefined} onClick={() => setEditing(pretty({ id: '', label: '', src: '', variants: [] }))}>Create your first product</Button>}>Group your assembly designs into a product family and its variants.</EmptyState>}
                 />
               </>
             )}
@@ -421,7 +445,7 @@ export function ProductRoute(): JSX.Element {
             </Button>
           ) : (
             <div className="flex flex-col gap-2">
-              <ProductForm text={json} onChange={setJson} designs={studio.designs} />
+              <ProductForm text={json} onChange={setJson} designs={studio.designs} assemblies={assembliesOf(studio.db)} />
               <div className="flex gap-2">
                 <Button
                   variant="primary"

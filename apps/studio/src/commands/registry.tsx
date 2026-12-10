@@ -56,6 +56,8 @@ export interface AppCommand {
   shortcut?: string;
   /** true: still runnable (by id or shortcut), but never listed in the palette — `quick-open` itself uses this */
   hidden?: boolean;
+  /** true: listed only once something is typed (a glossary term), never in the palette's opening list */
+  searchOnly?: boolean;
   run: () => void;
   /** default: always enabled */
   enabled?: () => boolean;

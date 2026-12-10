@@ -9,7 +9,7 @@ Documents view. Conventions (units, determinism, presentation-not-truth) are tho
 
 The formboard is **derived**: it reads the design (segments, their lengths, breakouts, joints,
 mechanical parts) and the definitions, adds nothing to the model, and changes nothing in it.
-Where the model has no fact (a mould's size, a sleeve's length, a branch angle) the sheet uses
+Where the model has no fact (a mold's size, a sleeve's length, a branch angle) the sheet uses
 a documented fixed value and says so.
 
 ## 1. Geometry
@@ -28,7 +28,7 @@ everything drawn.
   nested breakouts lays out as a tree. The angle each run makes with the run it branches
   from is on the sheet.
 - **True length.** Each run's two ends are exactly `lengthMm` apart. The breakout point is the
-  end of every member's run: the model does not say how much of a run lies inside the mould, so
+  end of every member's run: the model does not say how much of a run lies inside the mold, so
   the length is measured end to end as the cut list does.
 - **Missing length.** A segment with no `lengthMm` is drawn `NOMINAL_LENGTH_MM` (200 mm),
   dashed, its dimension marked `~`, and a note says so. It is never silently exact.
@@ -46,22 +46,22 @@ everything drawn.
 | Run, with its dimension line and `Wn · stock` | segments, `deriveLabels` designations | the line; the dimension line sits 7 mm of paper to its left |
 | **Peg** `P1`, `P2` ... | one per free end and one per breakout, numbered in drawing order | at the end point or breakout point; coordinates are listed on the overview, in mm from the board corner |
 | **Connector** glyph and name | the instances joined to a free end by a joint (connectors, boards, components) | beyond the end, outward along the run; label is the connector's `label` or its id in capitals, and the definition's name |
-| **Mould** glyph | a breakout's mechanical part | at the breakout point, named after the part (or the breakout's role) and any housed connectors |
+| **Mold** glyph | a breakout's mechanical part | at the breakout point, named after the part (or the breakout's role) and any housed connectors |
 | **Label marker** `W1-A` | `deriveLabels`: one per end of every run | a tick across the run at the label's `offsetMm` from that end |
 | **Sleeve** or **tape** | a mechanical instance with `attachedTo` a connector whose definition names heat-shrink, a sleeve or tape | a band along the run from that connector's end, the length the part's name gives ("40 mm long") else 25 mm and a note |
 
 **Captions keep clear.** Every caption (a peg's name, a label tick's name, a connector's name and
-definition, a mould's name) has a home place, and keeps it unless something is already there: the
+definition, a mold's name) has a home place, and keeps it unless something is already there: the
 glyphs, pegs, ticks, runs, dimension lines, the run names and angle texts, and the captions placed
 before it. Then it takes the first free spot of a fixed list (pegs: the other corners round the peg;
 ticks: slid along the run, then across it; connector names: pushed away from the glyph, slid out,
-flipped to its other side; moulds: lifted, or put under the glyph), judged on the face's real glyph
+flipped to its other side; molds: lifted, or put under the glyph), judged on the face's real glyph
 widths (`formboard-labels.ts`). A caption with no free spot keeps its home place. A caption that a
 tile's edge would cut, whose anchor is on that tile, is pulled inside the tile when it fits whole, so a
-long name at a join (the mould's) reads whole on both neighbouring tiles. Placement depends on the
+long name at a join (the mold's) reads whole on both neighbouring tiles. Placement depends on the
 geometry only, so it is deterministic and the same on every tile.
 
-Glyphs (connector, mould, sleeve) are fixed-size symbols, scaled with the board but not to the
+Glyphs (connector, mold, sleeve) are fixed-size symbols, scaled with the board but not to the
 part, and the sheet says so. Lengths and angles are the truth of the drawing.
 
 The model does not carry where a tape wrap or a sleeve sits other than by `attachedTo`, so a

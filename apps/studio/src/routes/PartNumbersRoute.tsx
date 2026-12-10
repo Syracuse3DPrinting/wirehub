@@ -25,24 +25,25 @@ const LIBRARY_KINDS: Readonly<Record<string, string>> = {
   kits: 'kits',
 };
 
-/** A `connectors/de9-male` / `designs/my-cable` / `drawings/my-cable` place, as a link to it. */
-function Place({ where }: { where: string }): JSX.Element {
+/** A `connectors/de9-male` / `designs/my-cable` / `drawings/my-cable` place, as a link to it, named by its label (the place on hover). */
+function Place({ where, label }: { where: string; label?: string }): JSX.Element {
+  const text = label === undefined || label === '' ? where : label;
   const slash = where.indexOf('/');
   const group = where.slice(0, slash);
   const id = where.slice(slash + 1);
   if (group === 'designs' || group === 'drawings') {
     return (
-      <Link to="/cables/$id" params={{ id }} className="underline">
-        {where}
+      <Link to="/cables/$id" params={{ id }} className="underline" title={where}>
+        {text}
       </Link>
     );
   }
   const kind = LIBRARY_KINDS[group];
   return kind === undefined ? (
-    <span>{where}</span>
+    <span title={where}>{text}</span>
   ) : (
-    <Link to="/library/$kind/$id" params={{ kind, id }} className="underline">
-      {where}
+    <Link to="/library/$kind/$id" params={{ kind, id }} className="underline" title={where}>
+      {text}
     </Link>
   );
 }
@@ -60,7 +61,7 @@ function Section(props: { title: string; count: number; empty: string; children:
 
 type Unnumbered = ReturnType<typeof partNumberReport>['unnumbered'][number];
 const UNNUMBERED_COLUMNS: DataColumn<Unnumbered>[] = [
-  { id: 'what', header: 'What', width: 280, cell: (u) => <><Place where={u.where} /> <span className="text-faint">{u.label}</span></>, sortValue: (u) => u.where },
+  { id: 'what', header: 'What', width: 280, cell: (u) => <Place where={u.where} label={u.label} />, sortValue: (u) => u.label },
   { id: 'kind', header: 'Kind', width: 110, cell: (u) => u.kind, sortValue: (u) => u.kind },
   { id: 'suggested', header: 'Suggested', width: 150, mono: true, cell: (u) => (u.suggestion === undefined ? '' : <span title={u.suggestion.explanation}>{u.suggestion.pn}</span>), sortValue: (u) => u.suggestion?.pn ?? '' },
 ];
@@ -71,7 +72,7 @@ export function PartNumbersRoute(): JSX.Element {
     () => (partNumbers === undefined ? undefined : partNumberReport(db, partNumbers.designs ?? [], partNumbers.drawings ?? {}, partNumbers.scheme, partNumbers.extra)),
     [db, partNumbers],
   );
-  const problems = report === undefined ? undefined : report.duplicates.length + report.disagreements.length + report.unnumbered.length + report.format.length;
+  const problems = report === undefined ? undefined : report.duplicates.length + report.makerDuplicates.length + report.disagreements.length + report.unnumbered.length + report.format.length;
   return (
     <Page testId="part-numbers">
       <RouteHeader title="Part numbers" count={problems === undefined ? undefined : `${problems} to look at`} />
@@ -92,18 +93,53 @@ export function PartNumbersRoute(): JSX.Element {
                   {d.holders.map((h, i) => (
                     <span key={h.where}>
                       {i === 0 ? '' : ', '}
-                      <Place where={h.where} />
+                      <Place where={h.where} label={h.label} />
                     </span>
                   ))}
                 </li>
               ))}
             </ul>
           </Section>
+          {report.makerDuplicates.length === 0 ? null : (
+            <Section title="Likely duplicate items" count={report.makerDuplicates.length} empty="" testId="pn-maker-duplicates">
+              <ul className="flex flex-col gap-1">
+                {report.makerDuplicates.map((d) => (
+                  <li key={`${d.kind}:${d.key}`} data-maker={d.key}>
+                    {d.kind === 'maker' ? 'Maker part' : 'Customer number'} <code className="cs-mono">{d.key}</code> on{' '}
+                    {d.holders.map((h, i) => (
+                      <span key={h.where}>
+                        {i === 0 ? '' : ', '}
+                        <Place where={h.where} label={h.label} />
+                      </span>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+          {report.shared.length === 0 ? null : (
+            <Section title="Shared on purpose" count={report.shared.length} empty="" testId="pn-shared">
+              <ul className="flex flex-col gap-1">
+                {report.shared.map((d) => (
+                  <li key={d.pn} data-pn={d.pn}>
+                    <code className="cs-mono">{d.pn}</code> on{' '}
+                    {d.holders.map((h, i) => (
+                      <span key={h.where}>
+                        {i === 0 ? '' : ', '}
+                        <Place where={h.where} label={h.label} />
+                      </span>
+                    ))}{' '}
+                    <span className="text-faint">({d.reason})</span>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
           <Section title="Designs whose numbers disagree" count={report.disagreements.length} empty="Every design’s product reference matches its drawing number." testId="pn-disagreements">
             <ul className="flex flex-col gap-1">
               {report.disagreements.map((d) => (
                 <li key={d.designId} data-design={d.designId}>
-                  <Place where={`designs/${d.designId}`} />: product reference <code className="cs-mono">{d.productRef}</code>, drawing <code className="cs-mono">{d.drawingPn}</code>
+                  <Place where={`designs/${d.designId}`} label={d.label} />: product reference <code className="cs-mono">{d.productRef}</code>, drawing <code className="cs-mono">{d.drawingPn}</code>
                 </li>
               ))}
             </ul>
@@ -117,7 +153,7 @@ export function PartNumbersRoute(): JSX.Element {
             <ul className="flex flex-col gap-1">
               {report.format.map((f) => (
                 <li key={`${f.holder.where}:${f.code}`}>
-                  <Place where={f.holder.where} />: {f.message}
+                  <Place where={f.holder.where} label={f.holder.label} />: {f.message}
                 </li>
               ))}
             </ul>

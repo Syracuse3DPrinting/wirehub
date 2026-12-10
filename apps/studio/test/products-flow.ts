@@ -66,8 +66,10 @@ export async function runProductsFlow({ call, events }: ProductsFlowHooks): Prom
   expect(next.status, JSON.stringify(next.body)).toBe(200);
 
   // a released revision and a route show in the lineup
-  const version = await call('POST', '/api/designs/dc-led-lead/versions', { note: 'first release' }, OWNER);
+  const version = await call('POST', '/api/designs/dc-led-lead/versions', { note: 'first release' }, OWNER, { 'if-match': '*' });
   expect(version.status, JSON.stringify(version.body)).toBeLessThan(300);
+  const released = await call('POST', `/api/designs/dc-led-lead/versions/${version.body.version.rev}/release`, { acknowledge: true }, OWNER, { 'if-match': '*' });
+  expect(released.status, JSON.stringify(released.body)).toBe(200);
   const lead = await call('GET', '/api/designs/dc-led-lead', undefined, OWNER);
   const bought: CableDesign = { ...(lead.body as CableDesign), route: 'contract' };
   const put = await call('PUT', '/api/designs/dc-led-lead', bought, OWNER, { 'if-match': lead.headers?.ETag ?? '' });

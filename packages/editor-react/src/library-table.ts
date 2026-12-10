@@ -11,6 +11,7 @@
  */
 
 import {
+  formatMassPerLength,
   connectorConstruction,
   connectorMountingUsage,
   constructionTag,
@@ -18,11 +19,22 @@ import {
   resolveVocab,
   usageCounts,
   oneBoardPerFork,
+  LIFECYCLE_LABELS,
+  LIFECYCLE_STATES,
+  lifecycleOf,
   type CableDesign,
   type ComponentDefinition,
   type ConnectorDefinition,
   type Db,
   type KitDefinition,
+  type AttributeValue,
+  type GenericItem,
+  itemTypeById,
+  itemTypes,
+  itemTypeByList,
+  authoredParents,
+  quantityToBase,
+  type LifecycleState,
   type MechanicalDefinition,
   type PcbaDefinition,
   type WireDefinition,
@@ -60,6 +72,10 @@ export interface LibraryColumn {
   numeric?: boolean;
   /** offered as a filter chip */
   facet?: boolean;
+  /** offered as a range chip (min–max over the cell's `sort` number), in this unit */
+  range?: { unit?: string };
+  /** an attribute column: the names of the item types that declare it (its chip shows while only one of them is listed) */
+  types?: readonly string[];
   /** off until the viewer turns it on */
   hiddenByDefault?: boolean;
   /** always shown (PN, Name) — not in the column menu */
@@ -83,8 +99,10 @@ export interface LibraryRow {
   flags: LibraryFlag[];
   /** the installed pack this record came from (read-only here; fork to edit) */
   pack?: { pack: string; version: string };
-  /** legacy / retired boards: hidden unless asked for */
+  /** superseded / obsolete boards: hidden unless asked for */
   old: boolean;
+  /** its lifecycle, for the kinds that show one (boards) */
+  lifecycle?: LifecycleState;
   cells: Record<string, LibraryCell>;
 }
 
@@ -114,7 +132,7 @@ export interface LibraryTableContext {
 const PN: LibraryColumn = { id: 'pn', header: 'PN', title: 'Part number — the record’s or its body’s; never a guess', width: 104, mono: true, fixed: true };
 const NAME: LibraryColumn = { id: 'name', header: 'Name', width: 240, fixed: true };
 const USED: LibraryColumn = { id: 'used', header: 'Used', title: 'Designs and other definitions that use it', width: 58, numeric: true };
-const STATUS: LibraryColumn = { id: 'status', header: 'Status', width: 84, facet: true };
+const STATUS: LibraryColumn = { id: 'status', header: 'Lifecycle', width: 84, facet: true };
 const FLAGS: LibraryColumn = { id: 'flags', header: 'Flags', title: '3D model · drawn art · photo · inferred values · from the importer · from an installed pack · made in house, by a contract manufacturer (CM) or bought in', width: 120, facet: true };
 
 const KIND_COLUMNS: Record<LibraryKind, LibraryColumn[]> = {
@@ -137,6 +155,9 @@ const KIND_COLUMNS: Record<LibraryKind, LibraryColumn[]> = {
     { id: 'conductors', header: 'Cores', title: 'Conductors (cores and groups, bare drains not counted)', width: 52, numeric: true },
     { id: 'od', header: 'OD', title: 'Outside diameter, mm (figure-8: width × height)', width: 84, numeric: true },
     { id: 'lay', header: 'Lay', width: 50, hiddenByDefault: true },
+    { id: 'mass', header: 'Mass', title: 'Grams per metre (≥: a lower bound)', width: 84, numeric: true, hiddenByDefault: true },
+    { id: 'bend', header: 'Bend R', title: 'Smallest static bend radius, mm (flexing on hover)', width: 64, numeric: true, hiddenByDefault: true },
+    { id: 'pitch', header: 'Lay length', title: 'Twist pitch of the lay-up, mm, and its hand', width: 80, hiddenByDefault: true },
   ],
   pcbas: [
     { id: 'rev', header: 'Rev', width: 50, mono: true },
@@ -151,6 +172,7 @@ const KIND_COLUMNS: Record<LibraryKind, LibraryColumn[]> = {
     { id: 'fits', header: 'Fits', title: 'The stock it is printed for', width: 84, facet: true },
   ],
   kits: [{ id: 'parts', header: 'Parts', width: 48, numeric: true }],
+  items: [{ id: 'type', header: 'Type', width: 110, facet: true }],
 };
 
 /** Component fields the table already has a column for (or that are not a column's business). */
@@ -161,8 +183,34 @@ const COMPONENT_KNOWN = new Set(['id', 'label', 'kind', 'value', 'partNumber', '
  * fields the records carry (the PCBA component import adds its own), each
  * offered in the column menu, off by default.
  */
-export function libraryColumns(kind: LibraryKind, records: readonly DefinitionRecord[] = []): LibraryColumn[] {
+export function libraryColumns(kind: LibraryKind, records: readonly DefinitionRecord[] = [], db?: Pick<Db, 'itemTypes'>): LibraryColumn[] {
   const own = [...KIND_COLUMNS[kind]];
+  if (kind === 'items') {
+    // every attribute the custom types declare, offered in the column menu (on when only one type is listed)
+    const types = new Set(records.map((r) => (r as GenericItem).type));
+    const seen = new Set<string>();
+    const declaring = new Map<string, string[]>();
+    for (const type of itemTypes(db ?? {}).filter((t) => t.list === 'items' && (types.size === 0 || types.has(t.id)))) {
+      for (const a of type.attributes) {
+        declaring.set(a.key, [...(declaring.get(a.key) ?? []), type.label]);
+        if (seen.has(a.key)) continue;
+        seen.add(a.key);
+        const numeric = a.kind === 'number' || a.kind === 'quantity';
+        own.push({
+          id: `a:${a.key}`,
+          header: a.label,
+          ...(a.help === undefined ? {} : { title: a.help }),
+          width: 100,
+          numeric,
+          // every attribute filters: a checklist of its values, or a range of a number
+          facet: !numeric,
+          ...(numeric ? { range: a.quantity === undefined ? {} : { unit: a.quantity.unit } } : {}),
+          hiddenByDefault: types.size !== 1,
+        });
+      }
+    }
+    for (const column of own) if (column.id.startsWith('a:')) column.types = declaring.get(column.id.slice(2)) ?? [];
+  }
   if (kind === 'components') {
     const extra = new Set<string>();
     for (const record of records) {
@@ -172,8 +220,8 @@ export function libraryColumns(kind: LibraryKind, records: readonly DefinitionRe
     }
     for (const key of [...extra].sort()) own.push({ id: `x:${key}`, header: key === 'kicadModel' ? 'KiCad 3D model' : key, width: 90, hiddenByDefault: true, facet: false });
   }
-  // a status only boards have (active / development / legacy / retired / imported)
-  return [PN, NAME, ...own, USED, ...(kind === 'pcbas' ? [STATUS] : []), FLAGS];
+  // a lifecycle only boards show for now (Draft / Released / Superseded / Obsolete)
+  return [PN, NAME, ...own, USED, ...(kind === 'pcbas' || kind === 'items' ? [STATUS] : []), FLAGS];
 }
 
 /** The columns a record's facts show: a record field (`x:`) only where this record has a value. */
@@ -310,12 +358,18 @@ function wireCells(db: Db, w: WireDefinition): Record<string, LibraryCell> {
     conductors: count(cores),
     od,
     lay: text(w.layOrder === undefined ? '' : w.layOrder.direction.toUpperCase()),
+    mass: w.massPerLength === undefined ? { text: '', faint: true, sort: -1 } : { text: formatMassPerLength(w.massPerLength), sort: w.massPerLength.gPerM, ...(w.massPerLength.src === undefined ? {} : { title: w.massPerLength.src }) },
+    bend:
+      w.bendRadius === undefined
+        ? { text: '', faint: true, sort: -1 }
+        : { text: `${w.bendRadius.staticMm}`, sort: w.bendRadius.staticMm, title: `static ${w.bendRadius.staticMm} mm, flexing ${w.bendRadius.dynamicMm} mm (${w.bendRadius.basis}): ${w.bendRadius.src}` },
+    pitch: w.layPitch === undefined ? { text: '', faint: true } : { text: `${w.layPitch.lengthMm} ${w.layPitch.hand === 'right' ? 'RH' : 'LH'}`, sort: w.layPitch.lengthMm, title: w.layPitch.src },
   };
 }
 
 function pcbaCells(p: PcbaDefinition, all: readonly PcbaDefinition[]): Record<string, LibraryCell> {
   const same = all.filter((q) => q.partNumber === p.partNumber);
-  const released = same.filter((q) => (q.status ?? 'active') === 'active').map((q) => q.revision);
+  const released = same.filter((q) => lifecycleOf(q) === 'released').map((q) => q.revision);
   const releasedRev = [...new Set(released)].sort().at(-1);
   // a pack board and its local fork are one part, not two builds
   const builds = oneBoardPerFork(same.filter((q) => q.revision === p.revision), p.id).length;
@@ -350,20 +404,33 @@ function kitCells(k: KitDefinition): Record<string, LibraryCell> {
   return { parts: count(k.contents.length) };
 }
 
-/** A board's status as every view names it (list, facts, select): absent = active = Released. */
-export const STATUS_LABELS: Readonly<Record<string, string>> = {
-  active: 'Released',
-  development: 'In development',
-  legacy: 'Legacy',
-  retired: 'Retired',
-};
-
-export function statusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status;
+function itemCells(db: Db, item: GenericItem): Record<string, LibraryCell> {
+  const type = itemTypeById(db, item.type);
+  const cells: Record<string, LibraryCell> = { type: type === undefined ? { text: item.type, faint: true, title: 'This hub does not define this item type' } : text(type.label) };
+  for (const a of type?.attributes ?? []) {
+    const value = item.attributes?.[a.key];
+    const shown = a.kind === 'enum' ? (a.options?.find((o) => o.value === value)?.label ?? attributeCellText(value)) : attributeCellText(value);
+    // a quantity sorts (and ranges) in the attribute's shown unit, whatever unit it was typed in
+    const inShown = (q: { value: number; unit: string }): number => {
+      const base = quantityToBase(q.value, q.unit);
+      const per = a.quantity === undefined ? undefined : quantityToBase(1, a.quantity.unit);
+      return base === undefined || per === undefined || per === 0 ? q.value : Number((base / per).toPrecision(12));
+    };
+    cells[`a:${a.key}`] = shown === '' ? { text: '', faint: true } : { text: shown, ...(typeof value === 'number' ? { sort: value } : typeof value === 'object' && value !== null && 'unit' in value ? { sort: inShown(value) } : {}) };
+  }
+  return cells;
 }
 
-function statusOf(kind: LibraryKind, record: DefinitionRecord): string {
-  return kind === 'pcbas' ? ((record as PcbaDefinition).status ?? 'active') : '';
+function attributeCellText(value: AttributeValue | undefined): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'string' || typeof value === 'number') return String(value);
+  return 'unit' in value ? `${value.value} ${value.unit}` : value.id;
+}
+
+/** A board's lifecycle (`lifecycleOf`: its `lifecycle`, else its old `status`, else Released); other kinds show none yet. */
+function lifecycleOfRow(kind: LibraryKind, record: DefinitionRecord): LifecycleState | undefined {
+  return kind === 'pcbas' || kind === 'items' ? lifecycleOf(record as PcbaDefinition) : undefined;
 }
 
 /**
@@ -410,7 +477,7 @@ export function libraryRows(
     const pack = ctx.packs?.[record.id];
     // first: the narrow Flags column clips from the right, and this one explains why the record is read-only
     if (pack !== undefined) flags.unshift('Pack');
-    const status = statusOf(kind, record);
+    const lifecycle = lifecycleOfRow(kind, record);
     const own =
       kind === 'connectors'
         ? connectorCells(ctx.db, record as ConnectorDefinition, ctx.designs)
@@ -422,8 +489,13 @@ export function libraryRows(
               ? pcbaCells(record as PcbaDefinition, boards)
               : kind === 'mechanicals'
                 ? mechanicalCells(record as MechanicalDefinition)
-                : kitCells(record as KitDefinition);
-    const usedCount = used?.get(record.id);
+                : kind === 'items'
+                  ? itemCells(ctx.db, record as GenericItem)
+                  : kitCells(record as KitDefinition);
+    // used in designs, and in assemblies (authored lines naming it)
+    const childType = kind === 'items' ? (record as GenericItem).type : itemTypeByList(kind)?.id;
+    const inAssemblies = childType === undefined ? 0 : new Set(authoredParents(ctx.db, { type: childType, id: record.id }).map((u) => u.parent.id)).size;
+    const usedCount = used === undefined ? undefined : (used.get(record.id) ?? 0) + inAssemblies;
     const aliases = ((record as { aliases?: unknown }).aliases as string[] | undefined)?.filter((a) => typeof a === 'string') ?? [];
     const shown = displayLabel(kind, record);
     return {
@@ -438,13 +510,14 @@ export function libraryRows(
       ...(usedCount === undefined ? {} : { used: usedCount }),
       flags,
       ...(pack === undefined ? {} : { pack }),
-      old: kind === 'pcbas' && (status === 'legacy' || status === 'retired'),
+      old: lifecycle === 'superseded' || lifecycle === 'obsolete',
+      ...(lifecycle === undefined ? {} : { lifecycle }),
       cells: {
         pn: partNumberCell(pn),
         name: { text: shown, title: [record.label, ...(aliases.length === 0 ? [] : [`also: ${aliases.join(' · ')}`])].join('\n') },
         ...own,
         used: usedCount === undefined ? { text: '', faint: true, title: 'Where-used needs the designs', sort: -1 } : { text: String(usedCount), sort: usedCount, faint: usedCount === 0 },
-        status: status === '' ? text('') : { text: statusLabel(status), sort: status },
+        status: lifecycle === undefined ? text('') : { text: LIFECYCLE_LABELS[lifecycle], sort: LIFECYCLE_STATES.indexOf(lifecycle) },
         flags: { text: flags.join(' '), sort: flags.length },
         id: text(record.id),
       },
@@ -511,11 +584,25 @@ export function rowMatches(row: LibraryRow, query: string): boolean {
   return needle.split(' ').every((word) => hay.includes(word));
 }
 
-/** Rows that pass the search and every facet with something ticked. */
-export function filterRows(rows: readonly LibraryRow[], query: string, facets: Readonly<Record<string, readonly string[]>>): LibraryRow[] {
+/** A range chip's bounds (either may be open). */
+export interface RangeFilter {
+  min?: number;
+  max?: number;
+}
+
+/** Whether a row's cell number is inside a range (a cell with no number is outside any range). */
+export function inRange(row: LibraryRow, column: string, range: RangeFilter): boolean {
+  if (range.min === undefined && range.max === undefined) return true;
+  const n = row.cells[column]?.sort;
+  return typeof n === 'number' && (range.min === undefined || n >= range.min) && (range.max === undefined || n <= range.max);
+}
+
+/** Rows that pass the search, every facet with something ticked and every range. */
+export function filterRows(rows: readonly LibraryRow[], query: string, facets: Readonly<Record<string, readonly string[]>>, ranges: Readonly<Record<string, RangeFilter>> = {}): LibraryRow[] {
   const active = Object.entries(facets).filter(([, picked]) => picked.length > 0);
+  const bounded = Object.entries(ranges);
   return rows.filter(
-    (row) => rowMatches(row, query) && active.every(([column, picked]) => facetValues(row, column).some((value) => picked.includes(value))),
+    (row) => rowMatches(row, query) && active.every(([column, picked]) => facetValues(row, column).some((value) => picked.includes(value))) && bounded.every(([column, r]) => inRange(row, column, r)),
   );
 }
 

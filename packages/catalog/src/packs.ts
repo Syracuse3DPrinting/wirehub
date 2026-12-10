@@ -495,7 +495,7 @@ export const DRAWING_ART_FILE = 'drawing-art.json';
  * layer key by key, and the pack lifecycle treats each key as a record the pack owns (id `<key>`, or
  * `<section>/<key>` when the file has several sections), so an update replaces them and a disable removes them.
  */
-export const KEYED_FILES: Readonly<Record<string, readonly string[]>> = { [PCBA_PADS_FILE]: ['boards'], [DRAWING_ART_FILE]: ['faces', 'plugs', 'cutaways', 'labelTemplates'] };
+export const KEYED_FILES: Readonly<Record<string, readonly string[]>> = { [PCBA_PADS_FILE]: ['boards'], [DRAWING_ART_FILE]: ['faces', 'plugs', 'profiles', 'cutaways', 'labelTemplates'] };
 
 /** The record id of one key of a keyed file. */
 export const keyedId = (file: string, section: string, key: string): string => ((KEYED_FILES[file] ?? []).length === 1 ? key : `${section}/${key}`);
@@ -516,7 +516,7 @@ export function keyedRecords(file: string, value: Json): { id: string; section: 
 }
 
 /** The record files of a catalog (merged in place by id; the pad table by board); every other JSON file a pack ships is auxiliary and layered as a whole. */
-export const RECORD_FILES: readonly string[] = ['bodies', 'interfaces', 'connectors', 'wires', 'components', 'mechanicals', 'kits', 'pcbas', 'devices', 'conditioning-recipes', 'hazards', 'products', 'validation-rules', 'bench-rules', 'processes'].map((n) => `${n}.json`);
+export const RECORD_FILES: readonly string[] = ['bodies', 'interfaces', 'connectors', 'wires', 'components', 'mechanicals', 'kits', 'pcbas', 'item-types', 'items', 'devices', 'conditioning-recipes', 'hazards', 'products', 'validation-rules', 'bench-rules', 'processes'].map((n) => `${n}.json`);
 const RECORD_FILE_NAMES = new Set<string>([...RECORD_FILES, ...Object.keys(KEYED_FILES)]);
 
 /**

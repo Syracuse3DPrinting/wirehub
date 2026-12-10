@@ -122,7 +122,7 @@ describe('the lineup', () => {
     expect(rows[0]).toMatchObject({ route: 'contract', maker: 'A contract maker', releasedRev: 2, cost: 1.25, currency: 'EUR' });
     expect(rows[1]!.lengthMm).toBe(300);
     const csv = lineupCsv(rows);
-    expect(csv.split('\r\n')[0]).toBe('product,product_label,product_part_number,variant,variant_label,part_number,design,design_label,status,route,maker,length_mm,option_colour,released_rev,cost,currency,aliases');
+    expect(csv.split('\r\n')[0]).toBe('product,product_label,product_part_number,variant,variant_label,part_number,design,design_label,status,route,maker,length_mm,option_colour,released_rev,cost,currency,aliases,released_label,item_type,item');
     expect(csv).toContain('dc-leads,DC leads,CBL-00090-XX,led,,CBL-00090-01,dc-led-lead,');
     // retired variants are left out unless asked for
     const retired = lineupRows([{ ...ys, status: 'retired' }], { designs });

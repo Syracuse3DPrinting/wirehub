@@ -243,7 +243,7 @@ export function DrawingForm(props: DrawingFormProps): JSX.Element {
             label="Revision"
             value={props.revisionFixed}
             readOnly
-            say="Set by the saved version — Save version releases the next number."
+            say="The label of the version shown (Settings › Engineering › Revision labels); the working copy prints —."
             onChange={() => undefined}
           />
         )}
@@ -283,11 +283,23 @@ export function DrawingForm(props: DrawingFormProps): JSX.Element {
             onChange={(v) => onMaterial(id, v)}
           />
         ))}
+        <label className="cs-field" title="The cable's cut-back illustration at the top left of the drawing. Off by default: the wire spec sheet carries it.">
+          <span>Cable cutaway</span>
+          <Select aria-label="Cable cutaway" value={meta.cutawayOnSheet === true ? 'on' : 'off'}
+            onValueChange={(value) => set('cutawayOnSheet', value === 'on' ? true : undefined)}
+            options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
+        </label>
         <label className="cs-field" title="Stocks with no hand-drawn art always use the generated one.">
           <span>Cable illustration</span>
           <Select aria-label="Cable illustration" value={meta.cutaway ?? 'art'}
             onValueChange={(value) => set('cutaway', value === 'drawn' ? 'drawn' : undefined)}
             options={[{ value: 'art', label: 'Hand-drawn art' }, { value: 'drawn', label: 'Generated' }]} />
+        </label>
+        <label className="cs-field" title="The built cable seen from above, each plug and mold as line art with balloons and lengths. Auto: in the cable's place when it fits, else on sheet 2.">
+          <span>Assembly view</span>
+          <Select aria-label="Assembly view" value={meta.assembly ?? 'auto'}
+            onValueChange={(value) => set('assembly', value === 'off' || value === 'sheet' ? value : undefined)}
+            options={[{ value: 'auto', label: 'Auto' }, { value: 'sheet', label: 'Own sheet' }, { value: 'off', label: 'Off' }]} />
         </label>
         <label className={photoProblem === undefined ? 'cs-field' : 'cs-field is-bad'} title="Optional. Printed top-left. Uploading the same photo again reuses it.">
           <span>Product photo</span>

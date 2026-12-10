@@ -462,6 +462,30 @@ describe('<CableEditor> — Canvas | Documents', () => {
     } finally { click.mockRestore(); }
   });
 
+  it('previews, prints and remembers another title block than the hub’s for this browser only; the hub default names its layout', () => {
+    vi.useFakeTimers();
+    const off = registerDrawingArt({ titleBlock: { studioBlock: true } });
+    try {
+      const derive = spyRender();
+      render(<DocumentsPane design={design} db={db} debounceMs={10} render={derive} />);
+      act(() => void vi.advanceTimersByTime(10));
+      expect(derive.mock.calls.at(-1)?.[3]?.titleBlock).toBeUndefined();
+      expect(screen.getByRole('combobox', { name: 'Title block for this sheet' }).textContent).toContain('Hub default (Studio)');
+      choose('Title block for this sheet', 'ANSI');
+      act(() => void vi.advanceTimersByTime(10));
+      expect(derive.mock.calls.at(-1)?.[3]).toMatchObject({ titleBlock: 'ansi' });
+      expect(screen.getByText('ANSI block · preview')).toBeTruthy();
+      expect(localStorage.getItem('wirehub:sheet-title-block')).toBe('ansi');
+      choose('Title block for this sheet', 'Hub default (Studio)');
+      act(() => void vi.advanceTimersByTime(10));
+      expect(derive.mock.calls.at(-1)?.[3]?.titleBlock).toBeUndefined();
+      expect(localStorage.getItem('wirehub:sheet-title-block')).toBeNull();
+    } finally {
+      off();
+      localStorage.removeItem('wirehub:sheet-title-block');
+    }
+  });
+
   it('the continuity spec takes test parameters, saved in the sidecar', async () => {
     vi.useFakeTimers();
     const derive = spyRender();

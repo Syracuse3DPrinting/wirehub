@@ -46,11 +46,13 @@ import {
   type BuildSheetOptions,
   type PaperId,
   type RevisionRow,
+  type TitleBlockLayoutId,
   type DocumentFacts,
   type DocumentIdentity,
   type DrawingMeta,
   type LengthVariant,
   type SheetSettings,
+  type CostPricing,
 } from '@wirehub/docs';
 import type { DepictionSource } from '@wirehub/render-svg';
 
@@ -93,6 +95,8 @@ export interface DocumentOptions {
    */
   depictions?: boolean | DepictionSource;
   paper?: PaperId;
+  /** this render's title-block layout, over the hub's setting (a preview choice, never saved); absent: the hub's setting */
+  titleBlock?: TitleBlockLayoutId;
   /** printed in the title block verbatim; omitted keeps the output deterministic */
   generatedAt?: string;
   /** the drawing sheet's sidecar: title-block facts and an optional photo */
@@ -113,6 +117,8 @@ export interface DocumentOptions {
   scale?: number;
   /** cables in the build: the BOM's quantity breaks are read at this (default 1) */
   buildQty?: number;
+  /** planning prices for the BOM's cost (dated offers first): the working copy only, never a saved revision */
+  pricing?: CostPricing;
   /** the design's continuity test parameters (the drawing sidecar's `test`) */
   testParameters?: TestParameters;
   /** the organisation's defaults under them */
@@ -128,6 +134,7 @@ function benchInput(options: DocumentOptions): Record<string, unknown> {
     ...(options.variation === undefined ? {} : { variation: options.variation }),
     ...(options.revisionNumber === undefined ? {} : { revisionNumber: options.revisionNumber }),
     ...(options.buildQty === undefined ? {} : { buildQty: options.buildQty }),
+    ...(options.pricing === undefined ? {} : { pricing: options.pricing }),
     ...(options.testDefaults === undefined ? {} : { testDefaults: options.testDefaults }),
   };
 }
@@ -150,6 +157,7 @@ export function renderDocument(
 ): DocumentResult {
   const shared = {
     ...(options.paper === undefined ? {} : { paper: options.paper }),
+    ...(options.titleBlock === undefined ? {} : { titleBlock: options.titleBlock }),
     ...(options.generatedAt === undefined ? {} : { generatedAt: options.generatedAt }),
     ...(options.document === undefined ? {} : { document: options.document }),
   };
@@ -208,6 +216,7 @@ export function renderDocument(
             ...(options.drawing?.meta === undefined ? {} : { meta: options.drawing.meta }),
             ...(options.drawing?.photo === undefined ? {} : { photo: options.drawing.photo }),
             ...(options.paper === undefined ? {} : { paper: options.paper }),
+            ...(options.titleBlock === undefined ? {} : { titleBlock: options.titleBlock }),
             ...(options.document?.status === undefined ? {} : { state: options.document.status }),
             ...(options.revisions === undefined ? {} : { revisions: options.revisions }),
           }),
@@ -454,6 +463,8 @@ const DRAWING_META_KEYS: (keyof DrawingMeta)[] = [
   'materials',
   'remarks',
   'cutaway',
+  'cutawayOnSheet',
+  'assembly',
   'sheet',
   'test',
   'src',
@@ -484,6 +495,7 @@ export const DRAWING_FIELD_LABELS: Record<keyof DrawingMeta, string> = {
   title: 'Title',
   partNumber: 'Part number',
   revision: 'Revision',
+  version: 'Design revision',
   designer: 'Designer',
   date: 'Date',
   material: 'Material',
@@ -491,6 +503,9 @@ export const DRAWING_FIELD_LABELS: Record<keyof DrawingMeta, string> = {
   materials: 'BOM wording',
   remarks: 'Extra remarks',
   cutaway: 'Cable illustration',
+  cutawayOnSheet: 'Cable cutaway on the drawing',
+  assembly: 'Assembly view',
+  rules: 'Drawing rules',
   sheet: 'Sheet options',
   test: 'Test parameters',
   src: 'Reference',

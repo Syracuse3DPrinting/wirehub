@@ -42,22 +42,22 @@ import { formatShortcut } from '../commands/shortcuts.ts';
 import { StudioMark, Wordmark } from './Wordmark.tsx';
 import { BackupIndicator } from './BackupIndicator.tsx';
 import { cableRoute, type CableSearch, type CableView } from '../router.tsx';
-import { swappableStocks } from '@wirehub/editor-react';
+import { LifecycleChip, swappableStocks } from '@wirehub/editor-react';
+import { lifecycleOf } from '@wirehub/model';
 import { useStudio } from '../studio-context.tsx';
 import { useEditorChrome } from './editor-chrome.tsx';
 import { designProducts } from '../cable-list.ts';
 import { ProductChips } from './ProductChips.tsx';
-import { StatusChip } from './StatusChip.tsx';
 import { ReleaseChip } from '../versions/ReleaseChip.tsx';
-import { HistoryButton } from '../history/HistoryPanel.tsx';
 import { pageTitle, sectionOf } from './navigation.ts';
 import { useModules } from '../modules/ModulesContext.tsx';
-import { designRecord } from '../locks/records.ts';
+import { deviceViewApplies } from '../devices/device-view.ts';
 
 const VIEWS: readonly { key: CableView; label: string }[] = [
   { key: 'build', label: 'Build' },
   { key: 'schematic', label: 'Schematic' },
   { key: 'documents', label: 'Documents' },
+  { key: 'structure', label: 'Structure' },
   { key: 'device', label: 'Device' },
 ];
 
@@ -115,6 +115,10 @@ export function TopBar(props: { onOpenNav?: () => void }): JSX.Element {
   // open at all), so every control below is disabled/hidden until then
   const handle = chrome.handle;
   const chromeState = chrome.state;
+  // Device shows where the design places a board or an enclosure (or is open on it); else ⋮ offers it
+  const openDesign = cableId !== undefined && studio.cableId === cableId ? studio.design : undefined;
+  const deviceApplies = deviceViewApplies(openDesign, studio.db);
+  const views = VIEWS.filter((v) => v.key !== 'device' || deviceApplies || search?.view === 'device');
   const workspaceReady = cableId !== undefined && handle !== null;
 
   const undoTitle = chromeState.canUndo
@@ -160,19 +164,9 @@ export function TopBar(props: { onOpenNav?: () => void }): JSX.Element {
             {label ?? 'Loading design…'}
           </span>
           <ProductChips products={designProducts(studio.db.products, cableId)} />
-          <StatusChip status={cableId !== undefined && studio.cableId === cableId ? studio.design?.status : undefined} />
-          {/* contract-manufactured (310/311): a generic badge, never a partner's name */}
+          {cableId !== undefined && studio.cableId === cableId && studio.design !== undefined ? <LifecycleChip lifecycle={lifecycleOf(studio.design)} quiet className="shrink-0" /> : null}
+          {/* the revision chip: the one door to the design's versions and its change history */}
           <ReleaseChip id={cableId} rev={search?.rev} />
-          {/* the cable's change history: who changed what, and restore an earlier state */}
-          <HistoryButton
-            compact
-            subject={designRecord(cableId)}
-            label={label ?? 'Design'}
-            {...(dirty ? { restoreBlocked: 'Save or discard your edits first — a restore replaces the saved design' } : {})}
-            onRestored={(answer) => {
-              if (answer.value !== undefined && studio.cableId === cableId) studio.reloadCable(answer.value as Parameters<typeof studio.reloadCable>[0]);
-            }}
-          />
           {dirty ? (
             <span
               title="Unsaved changes"
@@ -277,7 +271,7 @@ export function TopBar(props: { onOpenNav?: () => void }): JSX.Element {
           aria-label="workspace view"
           className="flex shrink-0 gap-0.5 rounded-md border border-line bg-raised p-0.5 max-sm:hidden"
         >
-          {VIEWS.map(({ key, label: viewLabel }) => (
+          {views.map(({ key, label: viewLabel }) => (
             <button
               key={key}
               type="button"
@@ -312,13 +306,13 @@ export function TopBar(props: { onOpenNav?: () => void }): JSX.Element {
               type="button"
               className="hidden h-7 shrink-0 items-center gap-1 rounded-md border border-line2 bg-raised px-2 text-xs font-medium text-ink max-sm:flex"
             >
-              {VIEWS.find((v) => v.key === search.view)?.label ?? 'Build'}
+              {views.find((v) => v.key === search.view)?.label ?? 'Build'}
               <IconChevronDown size={12} />
             </button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
             <DropdownMenu.Content align="center" sideOffset={6} className={MENU_CONTENT}>
-              {VIEWS.map(({ key, label: viewLabel }) => (
+              {views.map(({ key, label: viewLabel }) => (
                 <DropdownMenu.Item
                   key={key}
                   className={MENU_ITEM}
@@ -455,6 +449,21 @@ export function TopBar(props: { onOpenNav?: () => void }): JSX.Element {
                 >
                   Make variant…
                 </DropdownMenu.Item>
+                {/* the views a design has only once it needs them */}
+                {deviceApplies || search?.view === 'device' ? null : (
+                  <DropdownMenu.Item
+                    className={MENU_ITEM}
+                    title="Boards, enclosure, hardware and cables in one scene"
+                    onSelect={() => void navigate({ to: cableRoute.id, params: { id: cableId ?? '' }, search: (prev: CableSearch) => ({ ...prev, view: 'device' }) })}
+                  >
+                    Add device view
+                  </DropdownMenu.Item>
+                )}
+                {openDesign?.recipe !== undefined ? null : (
+                  <DropdownMenu.Item className={MENU_ITEM} title="The devices this cable connects, for the resolver" onSelect={() => handle?.showRecipe()}>
+                    Add recipe
+                  </DropdownMenu.Item>
+                )}
                 <DropdownMenu.Separator className="my-1 h-px bg-line" />
                 <DropdownMenu.Item
                   className={`${MENU_ITEM} ${MENU_ITEM_DANGER}`}

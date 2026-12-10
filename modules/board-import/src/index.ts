@@ -37,6 +37,7 @@ export { BOARD_BOM_FORMAT, boardSetImporter, fabBomImporter, gerberImporter, kic
 export { parseKicadNetlist, parseKicadPcb } from './kicad.ts';
 export type { BoardSource, FootprintSource, PadSource } from './kicad.ts';
 export { readZip, writeZip } from './zip.ts';
+export * from './limits.ts';
 export { BOARD_SET_FORMAT, importBoardSet, refreshedBoard, terminalChanges } from './set.ts';
 export type { BoardSetBundle, TerminalChanges } from './set.ts';
 export { BoardImportPage, MODULE_ID };

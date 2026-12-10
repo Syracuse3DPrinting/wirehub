@@ -40,7 +40,7 @@ export interface RepinConnection {
 /** For each joint the edge draws, which side of it this end of the edge is — or nothing, if any joint has no such side. */
 export function endSides(design: CableDesign, edge: RepinEdge, end: EdgeEnd): Omit<JointEndMove, 'to'>[] | undefined {
   const data = edge.data;
-  if (data === undefined || data.mould !== undefined || data.docked === true || data.stub === true) return undefined;
+  if (data === undefined || data.mold !== undefined || data.docked === true || data.stub === true) return undefined;
   const handle = end === 'source' ? edge.sourceHandle : edge.targetHandle;
   if (handle === null || handle === undefined || data.joints.length === 0) return undefined;
   const key = terminalKeyOfHandle(handle);

@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { autoLayout, deriveNodes, type EditorNode } from '../src/derive.ts';
 import { estimateNodeSize, overlappingPairs, type NodeRect } from '../src/layout-size.ts';
 import { designRanks } from '../src/ranks.ts';
-import { canvasView, mouldIds, rankView } from '../src/moulds.ts';
+import { canvasView, moldIds, rankView } from '../src/molds.ts';
 import { editorReducer, initialEditorState } from '../src/store.ts';
 import { diskDepictions } from './fixture.ts';
 
@@ -52,8 +52,8 @@ describe.each([
     );
     const own = (id: string): string => docked.get(id) ?? id;
     const broken: string[] = [];
-    // the columns the canvas draws: a breakout mould between its trunk and its legs
-    for (const [u, v] of designRanks(rankView(canvasView(design, db)), new Map(), mouldIds(design)).constraints) {
+    // the columns the canvas draws: a breakout mold between its trunk and its legs
+    for (const [u, v] of designRanks(rankView(canvasView(design, db)), new Map(), moldIds(design)).constraints) {
       const a = rects.get(own(u));
       const b = rects.get(own(v));
       if (a === undefined || b === undefined || a === b) continue;

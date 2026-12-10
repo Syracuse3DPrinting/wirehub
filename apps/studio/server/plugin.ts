@@ -29,13 +29,15 @@ import { editLockLayer, type EditLockDeps } from './locks/lock-api.ts';
 import { LOCK_HEADER } from '../src/locks/records.ts';
 
 import { isModelPath, MAX_MODEL_REQUEST_BYTES } from './models/api.ts';
+import { isCadPublishPath } from './auth/imports-grant.ts';
 import { isKnowledgeUploadPath } from './knowledge.ts';
 import { isPrintUploadPath } from './print/files.ts';
 import { runtimeEnv } from './runtime-settings.ts';
 import { importUploadLimit, importUploadRefusal, isImportPath, startImportUpload } from './jobs/api.ts';
 import { parseModuleIoPath } from './module-io.ts';
-import { legacyEnvWarning } from './env.ts';
-import { MAX_JSON_BODY_BYTES as MAX_JSON_BYTES, contentTypeRefusal, crossSiteRefusal, tooLargeRefusal, type GuardRefusal } from './request-guard.ts';
+import { legacyEnvWarning, requestHost } from './env.ts';
+import { MAX_JSON_BODY_BYTES as MAX_JSON_BYTES, contentTypeRefusal, isDrawingArtPath, crossSiteRefusal, tooLargeRefusal, type GuardRefusal } from './request-guard.ts';
+import { withoutApiVersion } from './canonical-path.ts';
 
 export { defaultWorkbenchDeps } from './default-deps.ts';
 
@@ -52,14 +54,14 @@ export function guardWrite(req: IncomingMessage, upload: boolean, hasBody: boole
       method,
       origin: header(req, 'origin'),
       secFetchSite: header(req, 'sec-fetch-site'),
-      host: header(req, 'x-forwarded-host') ?? header(req, 'host'),
+      host: requestHost(header(req, 'x-forwarded-host'), header(req, 'host')),
     }) ?? (hasBody ? contentTypeRefusal(method, header(req, 'content-type'), upload) : undefined)
   );
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
   // a model upload (50a.55) is a base64 file, bigger than any document
-  const MAX_BODY_BYTES = isModelPath(req.url ?? '') || isImportPath(req.url ?? '') || isKnowledgeUploadPath(req.url ?? '') || isPrintUploadPath(req.url ?? '') ? MAX_MODEL_REQUEST_BYTES : MAX_JSON_BYTES;
+  const MAX_BODY_BYTES = isModelPath(req.url ?? '') || isImportPath(req.url ?? '') || isCadPublishPath(req.url ?? '') || isKnowledgeUploadPath(req.url ?? '') || isPrintUploadPath(req.url ?? '') || isDrawingArtPath(req.url ?? '') ? MAX_MODEL_REQUEST_BYTES : MAX_JSON_BYTES;
   return new Promise((resolve, reject) => {
     let text = '';
     let size = 0;
@@ -166,7 +168,8 @@ export function workbenchJsonMiddleware(
   deps: WorkbenchDeps = defaultWorkbenchDeps(),
 ): (req: IncomingMessage, res: ServerResponse, next: () => void) => void {
   return (req, res, next) => {
-    const path = req.url ?? '';
+    // `/api/v1/…` is `/api/…` (canonical-path.ts)
+    const path = withoutApiVersion(req.url ?? '');
     if (!path.startsWith('/api/') && path !== '/api') {
       next();
       return;
@@ -211,12 +214,13 @@ export function workbenchJsonMiddleware(
         const ifMatch = ifMatchOf(req);
         const ifNoneMatch = header(req, 'if-none-match');
         const lockHeader = header(req, LOCK_HEADER);
+        const idempotencyKey = header(req, 'idempotency-key');
         const response = await handleWorkbenchRequest(
           {
             method: req.method ?? 'GET',
             path,
             ...(body === undefined ? {} : { body }),
-            ...(ifMatch === undefined && ifNoneMatch === undefined && lockHeader === undefined ? {} : { headers: { ...(ifMatch === undefined ? {} : { 'if-match': ifMatch }), ...(ifNoneMatch === undefined ? {} : { 'if-none-match': ifNoneMatch }), ...(lockHeader === undefined ? {} : { [LOCK_HEADER]: lockHeader }) } }),
+            ...(ifMatch === undefined && ifNoneMatch === undefined && lockHeader === undefined && idempotencyKey === undefined ? {} : { headers: { ...(ifMatch === undefined ? {} : { 'if-match': ifMatch }), ...(ifNoneMatch === undefined ? {} : { 'if-none-match': ifNoneMatch }), ...(lockHeader === undefined ? {} : { [LOCK_HEADER]: lockHeader }), ...(idempotencyKey === undefined ? {} : { 'idempotency-key': idempotencyKey }) } }),
           },
           deps,
         );

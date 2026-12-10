@@ -77,9 +77,11 @@ import { workbenchDefinitions } from './definitions.browser.ts';
 import { workbenchVocab } from './vocab.browser.ts';
 import { localLayoutStore } from './layout.browser.ts';
 import { workbenchAssets, workbenchDrawings, workbenchPersistence } from './persistence.browser.ts';
-import { cableListKey, dbKey, designKey, designsKey, dropDesignFromLists, loadDb, loadDesign, loadDesigns } from './queries.ts';
+import { cableListKey, dbKey, designKey, designsKey, dropDesignFromLists, loadDb, loadDesign, loadDesigns, type DesignQueryData } from './queries.ts';
 import { applyTheme, initialTheme, isThemeChoice, persistTheme, resolveTheme, storedChoice, watchSystemTheme, type Theme, type ThemeChoice } from './theme.ts';
 import { hydratePrefs } from './prefs.browser.ts';
+import { useLockClient } from './locks/lock-context.tsx';
+import { designRecord } from './locks/records.ts';
 import { captureDesign, restoreDesign } from './design-undo.ts';
 
 export interface StudioApi {
@@ -137,6 +139,13 @@ export interface StudioApi {
   offlineCopy: CableDesign | undefined;
   /** ask the workbench for `cableId` again */
   retryOpen: () => void;
+  /**
+   * The open design was deleted or renamed elsewhere while it was open: the
+   * draft (and `stored`, the last copy) stay, but nothing saves in place —
+   * `restoreGone` saves the draft as a new design under its id.
+   */
+  gone: boolean;
+  restoreGone: () => Promise<boolean>;
   /** the open cable's draft (what the editor shows) */
   design: CableDesign | undefined;
   /** the open cable as stored — the Save baseline and the Documents label */
@@ -153,6 +162,8 @@ export interface StudioApi {
    * draft the editor shows, dropping any unsaved buffer.
    */
   reloadCable: (design: CableDesign) => void;
+  /** the stored version (ETag) the open draft of `id` is based on — what a Save version quotes */
+  designTag?: (id: string) => string | undefined;
 
   editorStatus: EditorStatus | undefined;
   setEditorStatus: (status: EditorStatus) => void;
@@ -237,8 +248,8 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
   const definitions = useMemo<DefinitionsAdapter>(
     () => ({
       ...rawDefinitions,
-      save: async (kind, record) => {
-        const outcome = await rawDefinitions.save(kind, record);
+      save: async (kind, record, base) => {
+        const outcome = await rawDefinitions.save(kind, record, base);
         if (!outcome.ok && isStaleWrite(outcome)) {
           toast.error('Changed on disk', { description: STALE_WRITE_DESCRIPTION });
         }
@@ -337,8 +348,13 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
    * reacts to `onCatalogChange`.
    * ------------------------------------------------------------------ */
 
+  /** per design, the draft its save in flight sent — `commitSaved` tells later edits apart by it */
+  const sentDrafts = useRef(new Map<string, CableDesign>());
   const saveMutation = useMutation({
-    mutationFn: (design: CableDesign) => rawPersistence.save(design),
+    mutationFn: (design: CableDesign) => {
+      sentDrafts.current.set(design.id, design);
+      return rawPersistence.save(design);
+    },
     onSuccess: (outcome, design) => {
       if (outcome.ok) {
         queryClient.setQueryData(designKey(outcome.value.id), { design: outcome.value });
@@ -347,6 +363,10 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
         // the release chip's "unreleased changes" follows the stored working copy
         void queryClient.invalidateQueries({ queryKey: ['studio', 'versions', outcome.value.id] });
         toast.success(`Saved ${outcome.value.label}`, findingsToast(outcome));
+      } else if (outcome.status === 404) {
+        // deleted or renamed elsewhere: a read marks it gone and the editor offers Save as new
+        toast.error('This design no longer exists', { id: `design-gone-${design.id}`, description: 'It was deleted or renamed elsewhere. Your changes are still here.' });
+        void queryClient.invalidateQueries({ queryKey: designKey(design.id) });
       } else if (isStaleWrite(outcome)) {
         // the draft is deliberately left exactly as it was — only the stored
         // baseline is invalidated, so a refetch (or reopening the cable)
@@ -461,9 +481,24 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
   const [cableId, setCableId] = useState<string | undefined>(undefined);
   const [notFoundId, setNotFoundId] = useState<string | undefined>(undefined);
   const [design, setDesign] = useState<CableDesign | undefined>(undefined);
+  /** the open draft as of the last edit — what a save that finishes later compares against */
+  const latestDraft = useRef<CableDesign | undefined>(undefined);
+  latestDraft.current = design;
   /** unsaved buffers, per design id; a design is in here only while it differs */
   const drafts = useRef(new Map<string, CableDesign>());
   const [dirtyIds, setDirtyIds] = useState<string[]>([]);
+  // A design left with unsaved changes keeps its edit lock (EditLockScope `keepsDraft`): when that
+  // draft goes while the design is not on screen (deleted, renamed, reloaded), its lock goes too.
+  const lockClient = useLockClient();
+  const dirtyBefore = useRef<string[]>([]);
+  const openIdNow = useRef<string | undefined>(undefined);
+  openIdNow.current = requestedId;
+  useEffect(() => {
+    for (const id of dirtyBefore.current) {
+      if (!dirtyIds.includes(id) && id !== openIdNow.current) void lockClient?.release(designRecord(id));
+    }
+    dirtyBefore.current = dirtyIds;
+  }, [dirtyIds, lockClient]);
   // an unsaved draft of any cable (open or not) makes a reload ask first
   useUnsavedChangesGuard(dirtyIds.length > 0);
   /** which id's draft has already been seeded for the *current* open — guards
@@ -474,7 +509,30 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
 
   const designQuery = useQuery({
     queryKey: designKey(requestedId ?? ''),
-    queryFn: () => loadDesign(rawPersistence, requestedId as string),
+    queryFn: async (): Promise<DesignQueryData> => {
+      const id = requestedId as string;
+      const next = await loadDesign(rawPersistence, id);
+      // A background refetch that failed (offline for a moment, a 5xx) is not a reason to swap the
+      // open editor for the read-only offline view: keep what was loaded, say so once, and let the
+      // next refetch (or Save) find the server again. Only a first load shows the error view.
+      const before = queryClient.getQueryData<DesignQueryData>(designKey(id));
+      // Gone (404) while open, or while an unsaved draft of it waits in this tab: deleted or renamed
+      // elsewhere. Dropping the stored copy would leave a draft whose edits go nowhere; keep the last
+      // copy as the baseline, marked `gone`, so the editor says so and the draft can still be recovered.
+      // (Reopened later with only the draft left in this tab, the draft is its own last copy.)
+      const lastCopy = before?.design ?? drafts.current.get(id);
+      if (next.design === undefined && next.loadError === undefined && lastCopy !== undefined && (openedFor.current === id || drafts.current.has(id))) {
+        return { ...(before ?? {}), design: lastCopy, gone: true };
+      }
+      if (next.loadError !== undefined && before?.design !== undefined && openedFor.current === id) {
+        toast.warning('Could not refresh this design', {
+          id: `design-refresh-${id}`,
+          description: `${next.loadError} You can keep editing; your changes stay in this tab.`,
+        });
+        return before;
+      }
+      return next;
+    },
     enabled: requestedId !== undefined,
   });
   // keyed by `requestedId`, not `cableId`: while a new id is still loading,
@@ -502,10 +560,30 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
     // a failed load is not "initialised": a retry that succeeds seeds the draft
     if (failed) openedFor.current = undefined;
     setNotFoundId(storedNow === undefined && !failed ? requestedId : undefined);
-    setDesign(storedNow === undefined ? undefined : (drafts.current.get(requestedId) ?? storedNow));
-  }, [requestedId, designQuery.isPending, designQuery.data]);
+    const kept = drafts.current.get(requestedId);
+    // a draft seeded from this read saves against this read's version; a draft
+    // kept from an earlier open keeps the version it was made from
+    if (kept === undefined && designQuery.data?.etag !== undefined) rawPersistence.adopt(requestedId, designQuery.data.etag);
+    setDesign(storedNow === undefined ? undefined : (kept ?? storedNow));
+  }, [requestedId, designQuery.isPending, designQuery.data, rawPersistence]);
+
+  // A later read (a background refetch on focus or a live event) found a
+  // version other than the one the draft is based on — someone else saved.
+  // An untouched draft follows it; one with edits stays as it is, still based
+  // on the old version, so its Save comes back as the stale-write conflict
+  // instead of silently reverting the other person's work.
+  const dirtyOpen = requestedId !== undefined && dirtyIds.includes(requestedId);
+  useEffect(() => {
+    if (requestedId === undefined || openedFor.current !== requestedId || dirtyOpen) return;
+    const data = designQuery.data;
+    if (data?.design === undefined || data.etag === undefined || data.etag === rawPersistence.baseOf(requestedId)) return;
+    if (rawPersistence.superseded(data.etag)) return; // a read that left before this browser's own save landed
+    rawPersistence.adopt(requestedId, data.etag);
+    setDesign(data.design);
+  }, [requestedId, designQuery.data, dirtyOpen, rawPersistence]);
 
   const loadError = requestedId === undefined ? undefined : designQuery.data?.loadError;
+  const gone = requestedId !== undefined && designQuery.data?.gone === true;
   const offlineCopy = requestedId === undefined ? undefined : designQuery.data?.offlineCopy;
   const refetchDesign = designQuery.refetch;
   const retryOpen = useCallback((): void => {
@@ -519,6 +597,7 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       const id = cableId;
       if (id === undefined || stored === undefined) return;
       setDesign(next);
+      latestDraft.current = next;
       if (isDirty(next, stored)) drafts.current.set(id, next);
       else drafts.current.delete(id);
       setDirtyIds([...drafts.current.keys()]);
@@ -533,11 +612,33 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       // history of the work that was just saved. Only the stored baseline
       // moves — via the query cache, so it is what the next read sees too.
       queryClient.setQueryData(designKey(next.id), { design: next });
-      drafts.current.delete(next.id);
+      // edits made while the save was out are not in `next`: the draft that holds them stays
+      // (dirty against the new baseline) instead of being dropped as if it had been saved
+      const sent = sentDrafts.current.get(next.id) ?? next;
+      sentDrafts.current.delete(next.id);
+      const now = next.id === cableId ? latestDraft.current : drafts.current.get(next.id);
+      if (now !== undefined && isDirty(now, sent) && isDirty(now, next)) drafts.current.set(next.id, now);
+      else drafts.current.delete(next.id);
       setDirtyIds([...drafts.current.keys()]);
     },
-    [queryClient],
+    [queryClient, cableId],
   );
+
+  /** the open design is gone elsewhere: save the draft as a new design under its id */
+  const restoreGone = useCallback(async (): Promise<boolean> => {
+    const id = cableId;
+    const draft = latestDraft.current;
+    if (id === undefined || draft === undefined || draft.id !== id) return false;
+    const outcome = await createMutation.mutateAsync(draft).catch((error: unknown): Outcome<CableDesign> => ({ ok: false, message: error instanceof Error ? error.message : String(error) }));
+    if (!outcome.ok) {
+      toast.error(`Could not save ${displayName(draft.label, 'design')} as new`, { description: outcome.hint ?? outcome.message });
+      return false;
+    }
+    // the created design is the new baseline (and its version the save base); the draft stays on screen
+    commitSaved(outcome.value);
+    void queryClient.invalidateQueries({ queryKey: designKey(id) });
+    return true;
+  }, [cableId, createMutation, commitSaved, queryClient]);
 
   const dropDraft = useCallback((id: string): void => {
     drafts.current.delete(id);
@@ -551,6 +652,9 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       // the open effect re-seeds the draft from the new stored design
       openedFor.current = undefined;
       queryClient.setQueryData(designKey(next.id), { design: next });
+      // the write that produced `next` did not go through this adapter: a read
+      // brings its version, which the (now clean) draft adopts
+      void queryClient.invalidateQueries({ queryKey: designKey(next.id) });
       void invalidateDesignLists();
     },
     [queryClient, invalidateDesignLists],
@@ -559,6 +663,8 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
   const meQuery = useQuery({ queryKey: meKey, queryFn: () => loadMe(), staleTime: Infinity });
   const me = meQuery.data;
   const user = me?.name ?? 'local';
+  // a viewer reads: the lock client never asks for a lease on their behalf (the hub would answer 403)
+  useEffect(() => { lockClient?.setReadOnly(me?.role === 'viewer'); }, [lockClient, me?.role]);
   // this person's preferences from the hub (pins, theme, column choices); this browser's copy answers until then
   useEffect(() => {
     if (me !== undefined) void hydratePrefs(me.name).then((answered) => { if (answered) setPrefsLoaded(true); });
@@ -596,6 +702,8 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       loadError,
       offlineCopy,
       retryOpen,
+      gone,
+      restoreGone,
       design,
       stored,
       openCable,
@@ -603,6 +711,7 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       commitSaved,
       dropDraft,
       reloadCable,
+      designTag: rawPersistence.baseOf,
       editorStatus,
       setEditorStatus,
       newCableOpen,
@@ -637,6 +746,8 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       loadError,
       offlineCopy,
       retryOpen,
+      gone,
+      restoreGone,
       design,
       stored,
       openCable,
@@ -644,6 +755,7 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       commitSaved,
       dropDraft,
       reloadCable,
+      rawPersistence,
       editorStatus,
       newCableOpen,
       openNewCableWizard,

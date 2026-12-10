@@ -49,6 +49,8 @@ export const ENTITY_KINDS = [
   'vocab',
   'build',
   'depiction',
+  'item',
+  'item-type',
 ] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
 
@@ -94,6 +96,14 @@ export interface DerivedRow {
 /** `studio.design_revision` */
 export interface RevisionRow {
   design: string;
+  rev: number;
+  body: string;
+}
+
+/** `studio.item_revision`: `data/revisions/<list>/<item>/<rev>.json`, a saved revision of a library item (`ItemRevisionFile`) */
+export interface ItemRevisionRow {
+  kind: EntityKind;
+  item: string;
   rev: number;
   body: string;
 }
@@ -164,6 +174,7 @@ export interface CatalogRows {
   docs: DocRow[];
   derived: DerivedRow[];
   revisions: RevisionRow[];
+  itemRevisions: ItemRevisionRow[];
   working: WorkingRow[];
   drafts: DraftRow[];
   artwork: ArtworkRow[];
@@ -181,6 +192,7 @@ export function emptyRows(): CatalogRows {
     docs: [],
     derived: [],
     revisions: [],
+    itemRevisions: [],
     working: [],
     drafts: [],
     artwork: [],
@@ -312,7 +324,24 @@ export const LIST_FILES: readonly { file: string; kind: EntityKind }[] = [
   { file: 'kits.json', kind: 'kit' },
   { file: 'wire-parts.json', kind: 'wire-part' },
   { file: 'wire-recipes.json', kind: 'wire-recipe' },
+  { file: 'items.json', kind: 'item' },
+  { file: 'item-types.json', kind: 'item-type' },
 ];
+
+/** The lists whose items keep revisions (`data/revisions/<list>/<item>/<rev>.json`), and their entity kinds. */
+export const ITEM_REVISION_LISTS: Readonly<Record<string, EntityKind>> = {
+  connectors: 'connector',
+  components: 'component',
+  wires: 'wire',
+  pcbas: 'pcba',
+  bodies: 'body',
+  interfaces: 'interface',
+  mechanicals: 'mechanical',
+  kits: 'kit',
+  items: 'item',
+};
+const ITEM_REVISION_PATH = /^data\/revisions\/([a-z]+)\/([^/]+)\/(\d+)\.json$/;
+const listOfKind = (kind: EntityKind): string | undefined => Object.entries(ITEM_REVISION_LISTS).find(([, k]) => k === kind)?.[0];
 
 /** The tag builder's outputs (derived, §3.2). */
 export const DERIVED_TAG_FILES = ['tags/signal-tags.json', 'tags/instance-slots.json', 'tags/report.md'] as const;
@@ -376,11 +405,12 @@ export const FILE_MAP: readonly FileMapEntry[] = [
   { pattern: 'data/designs/_versions/<id>/working.json', class: 'truth', table: 'design_working', match: re(/^data\/designs\/_versions\/[^/]+\/working\.json$/) },
   { pattern: 'data/designs/_versions/<id>/drafts/<n>.json', class: 'truth', table: 'design_draft', match: re(/^data\/designs\/_versions\/[^/]+\/drafts\/\d+\.json$/) },
   { pattern: 'data/designs/_versions/<id>/artwork/<sha>.<ext>', class: 'truth', table: 'design_artwork → blob', match: re(/^data\/designs\/_versions\/[^/]+\/artwork\/[^/]+$/) },
+  { pattern: 'data/revisions/<list>/<item>/<rev>.json', class: 'truth', table: 'item_revision', match: (p) => { const m = ITEM_REVISION_PATH.exec(p); return m !== null && ITEM_REVISION_LISTS[m[1] as string] !== undefined; } },
   { pattern: 'data/drawings/<id>.photo-ref.json', class: 'truth', table: 'drawing_photo → asset', match: re(/^data\/drawings\/[^/]+\.photo-ref\.json$/) },
   { pattern: 'data/drawings/<id>.json', class: 'truth', table: "record('drawing') of the design", match: re(/^data\/drawings\/[^/]+\.json$/) },
   { pattern: 'data/assets/index.json', class: 'truth', table: 'asset (envelope catalog_doc)', match: (p) => p === 'data/assets/index.json' },
   { pattern: 'data/assets/<sha>.<ext>', class: 'truth', table: "asset → blob(class 'record')", match: re(/^data\/assets\/[0-9a-f]{64}\.[a-z0-9]+$/) },
-  { pattern: 'data/{connectors,components,wires,pcbas,bodies,interfaces,mechanicals,kits,wire-parts,wire-recipes}.json', class: 'truth', table: 'entity + record, ordered (envelope catalog_doc)', match: (p) => listPaths.has(p) },
+  { pattern: 'data/{connectors,components,wires,pcbas,bodies,interfaces,mechanicals,kits,wire-parts,wire-recipes,items,item-types}.json', class: 'truth', table: 'entity + record, ordered (envelope catalog_doc)', match: (p) => listPaths.has(p) },
   { pattern: 'data/models.json', class: 'truth', table: 'model_link (envelope catalog_doc)', match: (p) => p === 'data/models.json' },
   { pattern: 'data/vocab/<list>.json', class: 'truth', table: 'entity(vocab) + record', match: re(/^data\/vocab\/[^/]+\.json$/) },
   { pattern: 'data/builds/<name>.json', class: 'truth', table: 'entity(build) + record', match: re(/^data\/builds\/[^/]+\.json$/) },
@@ -505,6 +535,18 @@ export function explode(files: CatalogFiles): ExplodeResult {
         rows.revisions.push({ design, rev, body: parsed.body });
         break;
       }
+      case 'data/revisions/<list>/<item>/<rev>.json': {
+        const [, list, item, revText] = ITEM_REVISION_PATH.exec(path) as RegExpExecArray;
+        const parsed = json(path, content);
+        if (parsed === undefined || !slugOk(path, 'item id', item as string)) break;
+        const rev = Number(revText);
+        if (!isObject(parsed.value) || parsed.value['rev'] !== rev || parsed.value['id'] !== item || rev < 1) {
+          errors.push(`${path}: its "rev" is not ${rev}, or its "id" is not '${item}'`);
+          break;
+        }
+        rows.itemRevisions.push({ kind: ITEM_REVISION_LISTS[list as string] as EntityKind, item: item as string, rev, body: parsed.body });
+        break;
+      }
       case 'data/designs/_versions/<id>/working.json': {
         const design = parts[3] as string;
         const parsed = json(path, content);
@@ -568,7 +610,7 @@ export function explode(files: CatalogFiles): ExplodeResult {
         assetFiles.set(sha, { name, bytes, size });
         break;
       }
-      case 'data/{connectors,components,wires,pcbas,bodies,interfaces,mechanicals,kits,wire-parts,wire-recipes}.json': {
+      case 'data/{connectors,components,wires,pcbas,bodies,interfaces,mechanicals,kits,wire-parts,wire-recipes,items,item-types}.json': {
         const list = LIST_FILES.find((l) => `data/${l.file}` === path) as { file: string; kind: EntityKind };
         const parsed = json(path, content);
         if (parsed === undefined) break;
@@ -826,6 +868,7 @@ export function render(rows: CatalogRows, options: RenderOptions = {}): Map<stri
   }
   for (const row of rows.derived) put(row.path, row.mediaType === 'application/json' ? fromBody(row.body) : row.body);
   for (const row of rows.revisions) put(`data/designs/_versions/${row.design}/${row.rev}.json`, fromBody(row.body));
+  for (const row of rows.itemRevisions) put(`data/revisions/${listOfKind(row.kind) ?? row.kind}/${row.item}/${row.rev}.json`, fromBody(row.body));
   for (const row of rows.working) put(`data/designs/_versions/${row.design}/working.json`, fromBody(row.body));
   for (const row of rows.drafts) put(`data/designs/_versions/${row.design}/drafts/${row.n}.json`, fromBody(row.body));
   for (const row of rows.drawingPhotos) put(`data/drawings/${row.design}.photo-ref.json`, canonicalJson({ assetId: row.sha256 }));
@@ -836,13 +879,15 @@ export function render(rows: CatalogRows, options: RenderOptions = {}): Map<stri
   return new Map([...out.entries()].sort(([a], [b]) => codePointCompare(a, b)));
 }
 
-/** Every entity the rows name, sorted — a design exists if any of its records, revisions or side rows does. */
+/** Every entity the rows name, sorted — a design exists if any of its records, revisions or side rows does; a library item if its record or a saved revision does. */
 export function entitiesOf(rows: CatalogRows): { kind: EntityKind; slug: string }[] {
   const keys = new Set<string>();
   const add = (kind: EntityKind, slug: string): void => void keys.add(`${kind}\u0000${slug}`);
   for (const r of rows.records) add(r.kind, r.slug);
   for (const r of [...rows.revisions, ...rows.working, ...rows.drafts, ...rows.artwork, ...rows.drawingPhotos]) add('design', r.design);
   for (const r of rows.depictionFiles) add('depiction', r.def);
+  // an item keeps its entity while it has saved revisions (its record may have been deleted)
+  for (const r of rows.itemRevisions) add(r.kind, r.item);
   return [...keys]
     .sort(codePointCompare)
     .map((key) => {

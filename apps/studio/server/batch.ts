@@ -12,6 +12,7 @@
  *   staged writes. `"dryRun": true` previews the whole batch.
  */
 
+import { canonicalApiPath, isCanonicalApiPath, routedApiPath, withoutApiVersion } from './canonical-path.ts';
 import { contentETag } from './etag.ts';
 import type { ApiRequest, ApiResponse, WorkbenchDeps } from './api.ts';
 import { derivedFor, currentValue, UnitOfWork } from './storage/unit-of-work.ts';
@@ -121,8 +122,15 @@ export interface BatchRequestItem {
 export function batchRefusal(item: BatchRequestItem): string | undefined {
   const method = item.method?.toUpperCase?.();
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method ?? '')) return 'only writes (POST, PUT, PATCH, DELETE) ride in a batch';
-  const path = (item.path ?? '').split('?')[0] ?? '';
-  if (!path.startsWith('/api/')) return 'a batch request path starts with /api/';
+  const raw = (item.path ?? '').split('?')[0] ?? '';
+  if (!raw.startsWith('/api/')) return 'a batch request path starts with /api/';
+  // one spelling: the checks here and the scope checks of the batch route compare paths
+  if (!isCanonicalApiPath(raw)) return `write the path as ${JSON.stringify(canonicalApiPath(raw))} (no doubled or trailing slash, no . or .. segments)`;
+  const path = routedApiPath(raw);
+  // the inventory keeps its own transactions (not catalog data), so it cannot join the batch's one commit
+  for (const prefix of ['/api/inventory', '/api/units']) {
+    if (path === prefix || path.startsWith(`${prefix}/`)) return `${prefix} does not ride in a batch: inventory writes are their own transactions and could not be rolled back with the batch (send each as its own request; ?dryRun=1 previews one)`;
+  }
   for (const prefix of ['/api/batch', '/api/models', '/api/depictions', '/api/locks', '/api/setup', '/api/modules', '/api/auth', '/api/account', '/api/invitations', '/api/blobs', '/api/export']) {
     if (path === prefix || path.startsWith(`${prefix}/`)) return `${prefix} does not ride in a batch (uploads go first, as their own requests)`;
   }
@@ -135,7 +143,8 @@ export function readBatch(body: unknown): { ok: true; message?: string; dryRun: 
   const b = body as { message?: unknown; dryRun?: unknown; requests?: unknown };
   if (!Array.isArray(b.requests) || b.requests.length === 0) return { ok: false, error: 'A batch needs at least one request.' };
   if (b.requests.length > MAX_BATCH) return { ok: false, error: `A batch holds at most ${MAX_BATCH} requests.` };
-  const requests = b.requests as BatchRequestItem[];
+  // `/api/v1/…` is `/api/…`: every check below and the batch route's scope checks see the one spelling
+  const requests = (b.requests as BatchRequestItem[]).map((item) => (typeof item === 'object' && item !== null && typeof item.path === 'string' ? { ...item, path: withoutApiVersion(item.path) } : item));
   for (const [i, item] of requests.entries()) {
     if (typeof item !== 'object' || item === null || typeof item.path !== 'string' || typeof item.method !== 'string') return { ok: false, error: `Request ${i} needs a method and a path.` };
     const refused = batchRefusal(item);
@@ -144,13 +153,20 @@ export function readBatch(body: unknown): { ok: true; message?: string; dryRun: 
   return { ok: true, ...(typeof b.message === 'string' && b.message.trim() !== '' ? { message: b.message.trim().slice(0, 500) } : {}), dryRun: b.dryRun === true, requests };
 }
 
-/** The sub-request a batch item becomes. */
-export function batchItemRequest(item: BatchRequestItem, parent: Pick<ApiRequest, 'user'>): ApiRequest {
+/**
+ * The sub-request a batch item becomes: its own `if-match`, and the edit-lock
+ * tokens the batch was sent with (`x-edit-lock`), so a route that checks
+ * leases itself (a version save pinning its sub-assemblies, a bulk tag) sees
+ * the caller's own leases as the caller's.
+ */
+export function batchItemRequest(item: BatchRequestItem, parent: Pick<ApiRequest, 'user' | 'headers'>): ApiRequest {
+  const lock = parent.headers?.['x-edit-lock'];
+  const headers = { ...(item.ifMatch === undefined ? {} : { 'if-match': item.ifMatch }), ...(lock === undefined ? {} : { 'x-edit-lock': lock }) };
   return {
     method: item.method.toUpperCase(),
     path: item.path,
     ...(item.body === undefined ? {} : { body: item.body }),
-    ...(item.ifMatch === undefined ? {} : { headers: { 'if-match': item.ifMatch } }),
+    ...(Object.keys(headers).length === 0 ? {} : { headers }),
     ...(parent.user === undefined ? {} : { user: parent.user }),
   };
 }

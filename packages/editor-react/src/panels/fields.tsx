@@ -11,6 +11,7 @@
  * which holds the draft — one place where "what the user has typed" lives.
  */
 
+import { Select, fromNone, toNone } from '../ui/Select.tsx';
 import { IconChevronDown, IconChevronUp, IconTrash } from '@tabler/icons-react';
 import type { JSX, ReactNode } from 'react';
 
@@ -103,13 +104,12 @@ export function Choice(props: ChoiceProps): JSX.Element {
   return (
     <label className="cs-field" {...(props.say === undefined ? {} : { title: props.say })}>
       <span>{props.label}</span>
-      <select value={props.value} onChange={(event) => props.onChange(event.target.value)}>
-        {props.choices.map((choice) => (
-          <option key={choice.value} value={choice.value}>
-            {choice.label}
-          </option>
-        ))}
-      </select>
+      <Select
+        aria-label={props.label}
+        value={toNone(props.value)}
+        onValueChange={(value) => props.onChange(fromNone(value))}
+        options={props.choices.map((choice) => ({ value: toNone(choice.value), label: choice.label }))}
+      />
     </label>
   );
 }

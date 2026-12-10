@@ -24,8 +24,15 @@ import { PART_CARD_LAYOUT, estimateNodeSize, nodeHeading, partCardSize, partCard
 
 export type CanvasDetail = 'parts' | 'pins';
 
-/** Below this zoom the canvas draws Parts whatever the toggle says. */
-export const LOD_ZOOM = 0.5;
+/**
+ * Below this zoom the canvas draws Parts whatever the toggle says. Pin text is 10 px and card titles 12 px, so
+ * this keeps text at about 9 to 11 px or more; a design too wide to fit at this zoom opens as cards, refitted
+ * (`fitLegible` in CableEditor, with `FIT_CARDS`), instead of as pins at 7 px.
+ */
+export const LOD_ZOOM = 0.9;
+export const FIT_VIEW = { padding: 0.15, maxZoom: 2 } as const;
+/** the refit of a card canvas never goes below ~10 px for the 12 px card title (a very wide design pans instead) */
+export const FIT_CARDS = { ...FIT_VIEW, minZoom: 0.85 } as const;
 
 export const CARD_LAYOUT = PART_CARD_LAYOUT;
 
@@ -173,10 +180,10 @@ export function partsFlow(flow: { nodes: readonly EditorNode[]; edges: readonly 
   const edges: BundleEdge[] = [];
   for (const pair of pairs.values()) {
     const joints = [...pair.joints].sort((p, q) => p - q);
-    // a mould's runs are no joints (`moulds.ts`), but the bundle still says the parts are joined
-    const mould = joints.length === 0;
+    // a mold's runs are no joints (`molds.ts`), but the bundle still says the parts are joined
+    const mold = joints.length === 0;
     const first = joints[0] ?? -1;
-    if (mould && pair.members === 0) continue;
+    if (mold && pair.members === 0) continue;
     // the bundle runs left to right, card edge to card edge
     const [source, target] =
       (centres.get(pair.a) ?? 0) <= (centres.get(pair.b) ?? 0) ? [pair.a, pair.b] : [pair.b, pair.a];
@@ -188,13 +195,13 @@ export function partsFlow(flow: { nodes: readonly EditorNode[]; edges: readonly 
       sourceHandle: 'r',
       target,
       targetHandle: 'l',
-      selected: !mould && all,
+      selected: !mold && all,
       deletable: false,
-      ...(mould ? { selectable: false } : {}),
+      ...(mold ? { selectable: false } : {}),
       data: {
         joints,
         jointIndex: first,
-        count: mould ? pair.members : joints.length,
+        count: mold ? pair.members : joints.length,
         ...(!all && (pair.chosen > 0 || pair.partial) ? { partial: true } : {}),
       },
     });

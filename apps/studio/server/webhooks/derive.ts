@@ -1,5 +1,7 @@
 /** Webhook events read off a request and its answer where the handler itself does not say (the pack lifecycle). */
 
+import { lifecycleOf } from '@wirehub/model';
+
 import type { DomainEvent } from './events.ts';
 
 /** `pack.installed` for a pack install, update or disable that went through. */
@@ -36,3 +38,16 @@ export function pnAssignedEvent(subject: { kind: string; id: string; label?: str
 export const MAX_SUMMARY_LINES = 30;
 
 export const clip = (lines: readonly string[]): { lines: string[]; more?: number } => ({ lines: lines.slice(0, MAX_SUMMARY_LINES).map((l) => l.slice(0, 300)), ...(lines.length > MAX_SUMMARY_LINES ? { more: lines.length - MAX_SUMMARY_LINES } : {}) });
+
+/**
+ * `item.released`, `item.superseded` or `item.obsolete` when a save moves a record's lifecycle into
+ * that state (any item type: designs and every library kind save through the same guard).
+ */
+export function lifecycleEvent(subject: { kind: string; id: string; label?: string }, current: object, next: object): DomainEvent | undefined {
+  const from = lifecycleOf(current as Parameters<typeof lifecycleOf>[0]);
+  const to = lifecycleOf(next as Parameters<typeof lifecycleOf>[0]);
+  if (from === to || to === 'draft') return undefined;
+  const by = (next as { supersededBy?: { type?: unknown; id?: unknown } }).supersededBy;
+  const successor = typeof by?.type === 'string' && typeof by.id === 'string' ? { supersededBy: { type: by.type, id: by.id } } : {};
+  return { type: to === 'released' ? 'item.released' : to === 'superseded' ? 'item.superseded' : 'item.obsolete', subject, summary: { from, to, ...successor } };
+}

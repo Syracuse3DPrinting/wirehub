@@ -5,6 +5,9 @@
  * share it without pulling in the token store.
  */
 
+import { routedApiPath } from '../canonical-path.ts';
+import { honoursDryRun } from '../dry-run-routes.ts';
+
 export const DRAFT_SCOPE = 'drafts:write';
 
 const DESIGN_ID = '[^/]+';
@@ -41,9 +44,12 @@ export function isDraftWrite(method: string, path: string): boolean {
   return DRAFT_WRITES.some(([dm, re]) => dm === m && re.test(p));
 }
 
-/** Writes that never spend a token's budget: dry runs and edit-lock leases. */
+/**
+ * Writes that never spend a token's budget: dry runs of routes that honour
+ * `?dryRun=1` (`dry-run-routes.ts`; any other route refuses the flag with 400,
+ * and that request is charged like any write) and edit-lock leases.
+ */
 export function isFreeWrite(method: string, path: string): boolean {
-  const p = path.split('?')[0] ?? '';
-  const query = new URLSearchParams(path.split('?')[1] ?? '');
-  return query.get('dryRun') === '1' || (method.toUpperCase() === 'POST' && /^\/api\/locks\//.test(p));
+  const p = routedApiPath(path.split('?')[0] ?? '');
+  return honoursDryRun(method, path) || (method.toUpperCase() === 'POST' && /^\/api\/locks\//.test(p));
 }

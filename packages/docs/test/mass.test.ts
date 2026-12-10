@@ -72,3 +72,20 @@ describe('the BOM CSV', () => {
     expect(wireRow.slice(BOM_HEADERS.length)).toEqual(['', 21.5, 39.345, 'exact']);
   });
 });
+
+describe('a stock whose mass per metre is a lower bound', () => {
+  it('makes the wire line, the total and the summary a floor (≥)', async () => {
+    const { massSummaryText } = await import('../src/bom-sheet.ts');
+    const design = loadDesign('dc-pigtail-lead');
+    const exact = deriveMass(design, weighed(live));
+    const floorDb = { ...weighed(live), wires: weighed(live).wires.map((w) => ({ ...w, massPerLength: { gPerM: 21.5, basis: 'lower-bound' as const } })) };
+    const floor = deriveMass(design, floorDb);
+    expect(floor.total.g).toBe(exact.total.g);
+    expect(exact.total.bound).toBe('exact');
+    expect(floor.total.bound).toBe('floor');
+    const wire = floor.lines.find((l) => l.category === 'wire')!;
+    expect(wire).toMatchObject({ bound: 'floor', rate: { gPerM: 21.5, bound: 'floor' } });
+    expect(floor.missing.map((m) => m.reason)).toEqual(['lower-bound']);
+    expect(massSummaryText(floor)).toMatch(/^Mass, one unit: ≥ .* — at least \(a lower bound per metre\): /);
+  });
+});

@@ -514,6 +514,8 @@ export interface CrossSectionRing {
    * jacket paints like the jacket, not like the core's colour
    */
   jacket?: boolean;
+  /** a filler, binder or tape layer (`InsulationElement.role`) */
+  role?: 'filler' | 'binder' | 'tape';
 }
 
 /**
@@ -601,6 +603,8 @@ export interface CrossSection {
   /** the outline of a stock that is not one round jacket (figure-8) */
   outline?: CrossSectionOutline;
   overallShield?: CrossSectionRing;
+  /** fillers, binders and tapes over the lay, outermost first: drawn under the overall shield */
+  wraps?: CrossSectionRing[];
   /** ring cores in lay order, then the centre core, then the drain */
   cores: CrossSectionCore[];
   key: CrossSectionKeyEntry[];
@@ -667,7 +671,7 @@ export interface Diagram {
   depictions: DepictionDiagnostic[];
   /** whatever `validateDesign` reported; the renderer surfaces errors */
   issues: Issue[];
-  /** breakout moulds on the trunk; absent when there are none */
+  /** breakout molds on the trunk; absent when there are none */
   breakouts?: DiagramBreakout[];
 }
 
@@ -675,15 +679,15 @@ export interface Diagram {
  * Breakouts
  * ------------------------------------------------------------------ */
 
-/** One trunk track entering a breakout mould, and what becomes of it there. */
+/** One trunk track entering a breakout mold, and what becomes of it there. */
 export interface DiagramBreakoutRow {
-  /** the trunk terminal key at the mould end: `w1:core-red.center@b` */
+  /** the trunk terminal key at the mold end: `w1:core-red.center@b` */
   key: string;
   y: number;
   /** where the end sits when it is not on the trunk's edge (a leg's NC end), and which way it faces */
   x?: number;
   dir?: -1 | 1;
-  /** `through`: drawn straight across the mould; `terminated`: ends on a solder dot inside it; `nc`: cut back */
+  /** `through`: drawn straight across the mold; `terminated`: ends on a solder dot inside it; `nc`: cut back */
   fate: 'through' | 'terminated' | 'nc';
   role: TrackRole;
   colorName?: string;
@@ -693,7 +697,7 @@ export interface DiagramBreakoutRow {
   net?: string;
 }
 
-/** A conductor passing uncut out of the mould onto its leg: mould edge → the leg's end. */
+/** A conductor passing uncut out of the mold onto its leg: mold edge → the leg's end. */
 export interface DiagramThrough {
   /** trunk terminal key */
   from: string;
@@ -709,16 +713,16 @@ export interface DiagramThrough {
 /**
  * A connector `breakout.housed` names ( — the owner,
  * 2026-09-29: "the female TRS is female and inside the breakout"): drawn as
- * itself, inside the mould's own outline, its opening facing the same way
- * the mould's legs run. `connectorArt` is absent only for a definition or
+ * itself, inside the mold's own outline, its opening facing the same way
+ * the mold's legs run. `connectorArt` is absent only for a definition or
  * family the schematic has no drawing for.
  */
-export interface DiagramMouldJack {
+export interface DiagramMoldJack {
   instanceId: string;
   /** `3.5 mm TRS jack (female)` */
   label: string;
   connectorArt?: DiagramConnectorArt;
-  /** one stub per trunk terminal (or pigtail) landing on it, all inside the mould */
+  /** one stub per trunk terminal (or pigtail) landing on it, all inside the mold */
   leads: { from: string; terminal: string; points: Point[] }[];
 }
 
@@ -726,18 +730,18 @@ export interface DiagramBreakout {
   id: string;
   /** `bk1 · Overmold breakout` */
   label: string;
-  /** the mould part, when named */
+  /** the mold part, when named */
   sublabel?: string;
-  /** `sublabel` wrapped to the mould's width, printed under it */
+  /** `sublabel` wrapped to the mold's width, printed under it */
   sublabelLines?: string[];
-  /** the mould outline; the trunk band's end sits inside it */
+  /** the mold outline; the trunk band's end sits inside it */
   rect: Rect;
   /** x of the trunk band's end, where every row starts */
   edgeX: number;
-  /** +1: the mould is on the trunk's right (end at the band's right edge) */
+  /** +1: the mold is on the trunk's right (end at the band's right edge) */
   dir: -1 | 1;
   rows: DiagramBreakoutRow[];
   throughs: DiagramThrough[];
-  /** connectors housed in this mould — drawn here, not as a block on a lead */
-  jacks: DiagramMouldJack[];
+  /** connectors housed in this mold — drawn here, not as a block on a lead */
+  jacks: DiagramMoldJack[];
 }

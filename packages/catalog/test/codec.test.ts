@@ -151,6 +151,23 @@ describe("a module's derived records", () => {
   });
 });
 
+describe('item revisions', () => {
+  it('are item_revision rows that keep their entity, beside an old history document, and render back byte for byte', () => {
+    const rev = { format: 'wirehub/item-revision@1', type: 'connector', id: 'plug-a', rev: 1, savedAt: '2026-10-05T00:00:00.000Z', savedBy: '', note: 'synthetic example', record: { id: 'plug-a' }, history: [] };
+    const files = new Map<string, string | Uint8Array>([
+      ['data/revisions/connectors/plug-a/1.json', `${JSON.stringify(rev, null, 2)}\n`],
+      ['data/revisions/connectors/plug-a.json', `${JSON.stringify({ kind: 'connectors', id: 'plug-a', revisions: [] }, null, 2)}\n`],
+    ]);
+    const { rows, errors } = explode(files);
+    expect(errors).toEqual([]);
+    expect(rows.itemRevisions.map((r) => [r.kind, r.item, r.rev])).toEqual([['connector', 'plug-a', 1]]);
+    expect(rows.docs.map((d) => d.path)).toEqual(['data/revisions/connectors/plug-a.json']);
+    expect(entitiesOf(rows)).toEqual([{ kind: 'connector', slug: 'plug-a' }]);
+    expectIdentity(files);
+    expect(explode(new Map([['data/revisions/connectors/plug-b/2.json', `${JSON.stringify(rev, null, 2)}\n`]])).errors).toHaveLength(1);
+  });
+});
+
 describe('codec coverage and refusals', () => {
   it('skips the gitignored caches and temp files of the catalog', () => {
     // every pattern in the catalog section of .gitignore

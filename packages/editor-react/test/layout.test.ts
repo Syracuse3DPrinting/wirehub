@@ -55,8 +55,8 @@ describe('node sizes', () => {
     for (const design of designs) {
       for (const node of deriveNodes(design, db)) {
         // a docked connector (mounted on a board, or housed in a breakout
-        // mould) is sized to its own drawing alone, no
-        // header, no base width of its own — its board/mould reserves room
+        // mold) is sized to its own drawing alone, no
+        // header, no base width of its own — its board/mold reserves room
         if (node.data.kind === 'connector' && node.data.dock !== undefined) continue;
         const base = NODE_BASE_WIDTH[node.data.kind];
         const size = estimateNodeSize(node.data);
@@ -103,7 +103,7 @@ describe('autoLayout', () => {
       const { positions } = autoLayout(design, db);
       for (const node of deriveNodes(design, db)) {
         // a docked connector has no position of its own: it rides inside its
-        // board's or mould's node (`dock.offset`, relative) instead
+        // board's or mold's node (`dock.offset`, relative) instead
         if (node.data.kind === 'connector' && node.data.dock !== undefined) continue;
         expect(positions[node.id]).toBeDefined();
       }
@@ -138,7 +138,7 @@ describe('every node can be grabbed', () => {
       expect(nodes.length).toBeGreaterThan(0);
       for (const node of nodes) {
         // a docked connector is not grabbed on its own: it moves with its
-        // board or mould (`draggable: false`, no drag handle of its own)
+        // board or mold (`draggable: false`, no drag handle of its own)
         if (node.data.kind === 'connector' && node.data.dock !== undefined) {
           expect(node.draggable).toBe(false);
           continue;

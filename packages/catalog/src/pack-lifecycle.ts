@@ -385,7 +385,9 @@ function mergeKeyedFile(file: string, currentText: string | undefined, drop: Rea
     if (target !== undefined) target[key] = entry;
   }
   const empty = [...bySection.values()].every((m) => Object.keys(m).length === 0);
-  if (empty && drop.size > 0) return null;
+  // a file that still names something else (the drawing art's `profileRefs`) is kept, never removed with its last keyed entry
+  const named = Object.keys(base).some((k) => k !== 'src' && !sections.includes(k));
+  if (empty && drop.size > 0 && !named) return null;
   const next: Record<string, Json> = { ...base };
   for (const [section, m] of bySection) {
     if (Object.keys(m).length > 0) next[section] = m;

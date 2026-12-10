@@ -12,6 +12,7 @@
  * `boardPartsWithBuilds`, so an edited build shows at once.
  */
 
+import { ownStatus } from './items.ts';
 import { buildPopulation, definitionsOfBuild, type BoardBuilds } from './builds.ts';
 import type {
   BoardPartsBuild,
@@ -98,7 +99,7 @@ export function boardPartsWithBuilds(
 ): BoardPartsEntry[] {
   return entries.map((entry) => {
     const file = buildFileFor(files, entry.board, entry.revision);
-    const ofRevision = pcbas.filter((p) => p.partNumber === entry.board && p.revision === entry.revision && p.status !== 'retired');
+    const ofRevision = pcbas.filter((p) => p.partNumber === entry.board && p.revision === entry.revision && ownStatus(p) !== 'retired');
     const builds: BoardPartsBuild[] =
       file === undefined
         ? [{ key: 'as-designed', build: 'as-designed', defIds: ofRevision.map((p) => p.id).sort(), omitted: [], bridged: [] }]

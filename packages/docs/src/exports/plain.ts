@@ -7,7 +7,7 @@
 
 import { placedDesign, terminalKey, type CableDesign, type Db } from '@wirehub/model';
 
-import { deriveBench } from '../bench/model.ts';
+import { bondLine, deriveBench, removedPinsLine } from '../bench/model.ts';
 import { deriveBomSheet } from '../bom-sheet.ts';
 import { benchOptions } from '../build-sheet.ts';
 import { deriveTestSpec } from '../test-spec.ts';
@@ -77,7 +77,9 @@ export function buildSheetMarkdown(design: CableDesign, db: Db, options: ExportO
         ),
       );
     }
-    for (const bridge of end.bridges) out.push('', `- Bridge ${bridge.from} to ${bridge.to}${bridge.part === undefined ? '' : ` through ${bridge.part}`}${bridge.note === undefined ? '' : ` — ${bridge.note}`}`);
+    for (const r of end.removedPins ?? []) out.push('', `- ${removedPinsLine(r)}`);
+    for (const bridge of end.bridges.filter((b) => b.bond !== undefined)) out.push('', `- ${bondLine(bridge)}${bridge.note === undefined ? '' : ` — ${bridge.note}`}`);
+    for (const bridge of end.bridges.filter((b) => b.bond === undefined)) out.push('', `- Bridge ${bridge.from} to ${bridge.to}${bridge.part === undefined ? '' : ` through ${bridge.part}`}${bridge.note === undefined ? '' : ` — ${bridge.note}`}`);
   }
 
   const labels = deriveLabels(design, db);

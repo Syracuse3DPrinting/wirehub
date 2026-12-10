@@ -7,7 +7,7 @@
  * token's changes), which can be undone together (`CheckpointPanel`).
  */
 
-import { Button, DataTable, Input, Page, PageBody, Select, SidePanel, Toolbar, type DataColumn } from '@wirehub/editor-react';
+import { Button, DataTable, FilterChip, Input, Page, PageBody, SidePanel, Toolbar, type DataColumn } from '@wirehub/editor-react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState, type JSX } from 'react';
 
@@ -23,8 +23,15 @@ import { HISTORY_KINDS, parseSubject, type CheckpointSummary, type HistoryCapabi
 
 const KIND_LABEL: Readonly<Record<HistoryKind, string>> = { design: 'Designs', library: 'Library', vocab: 'Lists', builds: 'Board builds', other: 'Other' };
 const URL_KIND: Readonly<Record<string, string>> = { pcbas: 'boards', mechanicals: 'hardware' };
-const ALL_KINDS = 'all';
 const ALL_TOKENS = 'all';
+/** the When chip's own from/to range */
+const CUSTOM_WHEN = 'custom';
+const WHEN_DAYS: Readonly<Record<string, { label: string; days: number }>> = { today: { label: 'Today', days: 0 }, week: { label: 'Last 7 days', days: 7 }, month: { label: 'Last 30 days', days: 30 }, quarter: { label: 'Last 90 days', days: 90 } };
+/** a local calendar date (YYYY-MM-DD) `days` ago */
+const sinceDate = (days: number): string => {
+  const d = new Date(Date.now() - days * 86_400_000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 /** A link to the record a subject names, when it has a page. */
 function SubjectLink(props: { subject: string; label: string }): JSX.Element {
@@ -75,6 +82,7 @@ export function HistoryRoute(): JSX.Element {
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState<string>();
+  const [when, setWhen] = useState<string>();
   const names = useRecordNames();
   const columns = useMemo(() => columnsOf(names), [names]);
 
@@ -129,9 +137,18 @@ export function HistoryRoute(): JSX.Element {
     setFilters(Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined && v !== '')) as HubHistoryQuery);
   };
 
-  const f = capabilities?.filters;
+  const pickWho = (value: string): void => {
+    const { person: _drop, ...rest } = filters;
+    if (value.startsWith('token:')) {
+      setFilter(rest);
+      void navigate({ to: '/history', search: { token: value.slice('token:'.length) } });
+      return;
+    }
+    setFilter(value.startsWith('person:') ? { ...rest, person: value.slice('person:'.length) } : rest);
+    if (token !== undefined) void navigate({ to: '/history', search: {} });
+  };
   const entry = useMemo(() => entries.find((e) => e.id === open), [entries, open]);
-  const kindOptions = useMemo(() => [{ value: ALL_KINDS, label: 'Everything' }, ...HISTORY_KINDS.map((k) => ({ value: k, label: KIND_LABEL[k] }))], []);
+  const f = capabilities?.filters;
   const filtered = Object.values(filters).some((v) => v !== undefined && v !== '');
   return (
     <Page testId="history">
@@ -144,52 +161,68 @@ export function HistoryRoute(): JSX.Element {
           <InfoTip topic="history" text={capabilities.note} />
         </span>
       )}
-      <Toolbar label="History filters">
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            aria-label="Who"
-            className="w-52"
-            value={who}
-            disabled={f?.person === false && checkpoints.length === 0}
-            options={whoOptions}
-            onValueChange={(value) => {
-              const { person: _drop, ...rest } = filters;
-              if (value.startsWith('token:')) {
-                setFilter(rest);
-                void navigate({ to: '/history', search: { token: value.slice('token:'.length) } });
-                return;
-              }
-              setFilter(value.startsWith('person:') ? { ...rest, person: value.slice('person:'.length) } : rest);
-              if (token !== undefined) void navigate({ to: '/history', search: {} });
-            }}
-            data-testid="history-who"
-          />
-          <Input aria-label="From date" type="date" className="w-36" value={filters.from ?? ''} disabled={f?.date === false} onChange={(e) => setFilter({ ...filters, from: e.target.value })} />
-          <Input aria-label="To date" type="date" className="w-36" value={filters.to ?? ''} disabled={f?.date === false} onChange={(e) => setFilter({ ...filters, to: e.target.value })} />
-          <Select
-            aria-label="Kind"
-            className="w-36"
-            value={filters.kind ?? ALL_KINDS}
-            disabled={f?.kind === false}
-            options={kindOptions}
-            onValueChange={(value) => {
-              const { kind: _drop, ...rest } = filters;
-              setFilter(value === ALL_KINDS ? rest : { ...rest, kind: value as HistoryKind });
+      {capabilities?.backend === 'none' ? null : <Toolbar label="History filters">
+        {!(f?.person === false && checkpoints.length === 0) ? (
+  <FilterChip
+            group={{
+              label: 'Who',
+              options: whoOptions.filter((o) => o.value !== ALL_TOKENS).map((o) => o.value),
+              selected: who === ALL_TOKENS ? [] : [who],
+              optionLabel: (v) => whoOptions.find((o) => o.value === v)?.label ?? v,
+              onChange: (next) => pickWho(next.filter((v) => v !== who).pop() ?? ALL_TOKENS),
             }}
           />
+        ) : null}
+        {f?.date !== false ? (
+  <FilterChip
+            group={{
+              label: 'When',
+              options: [...Object.keys(WHEN_DAYS), CUSTOM_WHEN],
+              selected: when === undefined ? [] : [when],
+              optionLabel: (v) => (v === CUSTOM_WHEN ? 'Custom…' : WHEN_DAYS[v]!.label),
+              onChange: (next) => {
+                const pick = next.filter((v) => v !== when).pop();
+                setWhen(pick);
+                const { from: _f, to: _t, ...rest } = filters;
+                setFilter(pick === undefined || pick === CUSTOM_WHEN ? rest : { ...rest, from: sinceDate(WHEN_DAYS[pick]!.days) });
+              },
+            }}
+          />
+        ) : null}
+        {f?.date !== false && when === CUSTOM_WHEN ? (
+          <>
+            <Input aria-label="From date" type="date" className="w-36" value={filters.from ?? ''} onChange={(e) => setFilter({ ...filters, from: e.target.value })} />
+            <Input aria-label="To date" type="date" className="w-36" value={filters.to ?? ''} onChange={(e) => setFilter({ ...filters, to: e.target.value })} />
+          </>
+        ) : null}
+        {f?.kind !== false ? (
+  <FilterChip
+            group={{
+              label: 'Kind',
+              options: [...HISTORY_KINDS],
+              selected: filters.kind === undefined ? [] : [filters.kind],
+              optionLabel: (v) => KIND_LABEL[v as HistoryKind],
+              onChange: (next) => {
+                const { kind: _drop, ...rest } = filters;
+                const pick = next.filter((v) => v !== filters.kind).pop();
+                setFilter(pick === undefined ? rest : { ...rest, kind: pick as HistoryKind });
+              },
+            }}
+          />
+        ) : null}
           {filtered || token !== undefined ? (
             <Button
               variant="ghost"
               onClick={() => {
                 setFilter({});
+                setWhen(undefined);
                 if (token !== undefined) void navigate({ to: '/history', search: {} });
               }}
             >
               Clear
             </Button>
           ) : null}
-        </div>
-      </Toolbar>
+      </Toolbar>}
       {capabilities?.backend === 'none' ? (
         <p className="m-0 px-4 py-2 text-xs text-faint" data-testid="history-capabilities" data-backend={capabilities.backend}>
           {capabilities.note}

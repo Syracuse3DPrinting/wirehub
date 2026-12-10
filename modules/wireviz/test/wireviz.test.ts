@@ -164,7 +164,8 @@ describe('export and round trip', () => {
     expect(out.body).not.toContain('pigtail(s)');
     const doc = parse(String(out.body)) as { connectors: Record<string, { loops?: unknown }>; cables: Record<string, { length: number; shield: boolean }>; connections: unknown[] };
     expect(Object.keys(doc.connectors)).toEqual(['J1', 'J2']);
-    expect(doc.connectors['J1']!.loops).toEqual([['7', '8'], ['4', '6'], ['4', '1']]);
+    // each pin bond is a star of loops from its first pin
+    expect(doc.connectors['J1']!.loops).toEqual([['7', '8'], ['1', '4'], ['1', '6']]);
     expect(doc.cables['W1']).toMatchObject({ length: 1.83, shield: true });
     expect(doc.connections.length).toBeGreaterThan(0);
     expect(JSON.stringify(doc.connections)).toContain('{"W1":["s"]}');

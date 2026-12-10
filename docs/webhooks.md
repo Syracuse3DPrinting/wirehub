@@ -43,7 +43,9 @@ The API (owner, session): `GET`/`PUT /api/settings/webhooks`, `PUT`/`DELETE
 | `design.deleted` | a cable was deleted |
 | `version.saved` | a revision was saved and locked |
 | `version.submitted` / `version.approved` / `version.rejected` | the release approval steps (approvals on) |
-| `version.released` | a version became the released revision: on save with approvals off (when it was saved without unresolved errors), on approve with them on |
+| `version.released` | a version was released: by Release with approvals off, on approve with them on (`summary.label`: its label). Saving a version never raises it |
+| `change.submitted` / `change.approved` / `change.rejected` / `change.released` | a change order's steps (subject kind `change`, id its number; summary: title, status, items with from/to revisions). A release also raises `version.released` per revision, with `summary.changeOrder` ([change orders](change-orders.md)) |
+| `deviation.approved` | a deviation was approved (subject kind `change`) |
 | `part-number.assigned` | a number was set or changed on a cable (`productRef`), a drawing, or a library part |
 | `product.changed` | a product family was created, changed, merged, split or removed (`docs/products.md`); the payload links the family and the lineup |
 | `pack.installed` | a catalog pack was installed, updated, disabled or released to the hub (`summary.action`: `installed`, `updated`, `disabled`, `released`) |
@@ -51,6 +53,8 @@ The API (owner, session): `GET`/`PUT /api/settings/webhooks`, `PUT`/`DELETE
 | `inventory.changed` | stock was received, moved, adjusted, reserved, consumed, returned or released, a lot's details were edited, units or a print batch were recorded (subject `batch`), or a location changed (`docs/inventory.md`); not a catalog change, so no `catalog.changed` with it |
 | `note.changed` | a note or decision was created, saved or deleted (subject `note`; summary: action, kind, the records it links) |
 | `project.changed` | a project was created, saved or deleted (subject `project`; summary: action, item count) |
+| `item.released` / `item.superseded` / `item.obsolete` | an item of **any type** (a design, a library record, a custom item, an assembly) moved into that lifecycle state, by its Lifecycle menu, `PUT /api/items/:type/:id/lifecycle` or a save (summary: `from`, `to`, and `supersededBy` `{ type, id }` when set) |
+| `structure.changed` | a released revision of an item with a structure (a design, a kit, a board, an assembly) has different lines from the previously released revision (summary: `rev`, `label`, `previousRev`, counts `added` / `removed` / `changed`, and `fetch.compare`), or is its first release (`previousRev: null`, `first: true`, `lines`). Raised after the `version.released` it belongs to |
 | `catalog.changed` | any committed change: the records it touched |
 | `webhook.test` | only from **Send a test** |
 
@@ -68,22 +72,34 @@ could break a receiver becomes `/2`):
   "occurredAt": "2026-10-05T14:03:11.000Z",
   "hub": { "url": "https://wirehub.example.com", "env": "prod", "version": "0.3.0" },
   "actor": { "name": "Olive Owner", "email": "olive@example.com", "via": "session" },
-  "subject": { "kind": "design", "id": "de9-crossover", "label": "DE-9 crossover", "rev": 3 },
-  "summary": { "rev": 3, "note": "moved sync to pin 20", "approved": false },
+  "subject": { "kind": "design", "id": "de9-crossover", "label": "DE-9 crossover", "rev": 3, "type": "cable", "partNumber": "CBL-00001", "revLabel": "Rev 3" },
+  "summary": { "rev": 3, "label": "Rev 3", "note": "moved sync to pin 20", "approved": false },
   "links": { "ui": "https://wirehub.example.com/cables/de9-crossover", "api": "https://wirehub.example.com/api/designs/de9-crossover" },
   "fetch": {
     "auth": "GET these with the header \"Authorization: Bearer <API token>\" (Settings, API tokens)",
-    "design": "https://wirehub.example.com/api/designs/de9-crossover",
-    "version": "https://wirehub.example.com/api/designs/de9-crossover/versions/3",
-    "exports": { "bom.csv": "https://wirehub.example.com/api/designs/de9-crossover/exports/bom.csv?rev=3", "production.xlsx": "…", "continuity.json": "…", "mass.json": "…", "processes.json": "…" },
-    "released": "https://wirehub.example.com/api/designs/de9-crossover/exports/bom.csv?rev=released",
-    "documents": "https://wirehub.example.com/api/designs/de9-crossover/versions/3/documents"
+    "design": "https://wirehub.example.com/api/v1/designs/de9-crossover",
+    "version": "https://wirehub.example.com/api/v1/designs/de9-crossover/versions/3",
+    "exports": { "bom.csv": "https://wirehub.example.com/api/v1/designs/de9-crossover/exports/bom.csv?rev=3", "production.xlsx": "…", "continuity.json": "…", "mass.json": "…", "processes.json": "…" },
+    "released": "https://wirehub.example.com/api/v1/designs/de9-crossover/exports/bom.csv?rev=released",
+    "documents": "https://wirehub.example.com/api/v1/designs/de9-crossover/versions/3/documents",
+    "item": "https://wirehub.example.com/api/v1/items/cable/de9-crossover",
+    "structure": "https://wirehub.example.com/api/v1/structure/cable/de9-crossover?rev=3"
   }
 }
 ```
 
 - `actor.via` is `session`, `token`, `local` or `system`. `subject.kind` is `design`, a library kind
   (`connectors`, `wires` …), `product`, `pack`, `job` or `catalog`.
+- An event about an item also names it the way every integration keys it: `subject.type` (the item
+  type: `cable`, `connector`, `pcba`, `assembly`, a custom type) with `subject.id` — the item is
+  `/api/v1/items/<type>/<id>` — and `subject.partNumber` when it has one; an event about a labelled
+  revision carries `subject.revLabel` (`Rev 3`, `Rev 4-PT1`, `1.2.0`) beside `subject.rev` (the
+  internal revision number, which URLs use). On Postgres it also carries `subject.uuid` (the item's
+  entity id, unchanged by a rename) and, for a saved revision, `subject.revUuid`; a regrouped board
+  record adds `subject.boardItem` (item, revision label, released, fabricated). Its `fetch` adds `item`, `structure` (at the
+  revision), `structure.csv` and `whereUsed`; a library record's adds `revisions` and `revision`.
+- **`fetch` links use the stable prefix `/api/v1`** (`docs/integration.md`); `links.api` keeps the
+  plain `/api` form. Both reach the same handlers.
 - `summary` is the **diff summary**, small by construction: for `design.saved`, `changes` (change
   lines such as joints added or moved, at most 30) and counts; for `catalog.changed`, the `records`
   touched (`{ kind, key, op }`, at most 50); for `part-number.assigned`, the field, the number and
@@ -126,6 +142,23 @@ function verify(secret, rawBody, header, now = Date.now() / 1000) {
 
 Answer with a 2xx within 10 seconds. Treat the event id as an idempotency key.
 
+## Where a webhook may go
+
+A delivery is a request the hub makes from inside its own network, so the receiver's address is
+checked when a subscription is saved and again at every delivery: every address the host name
+resolves to is checked, and the connection goes to the address that was checked.
+
+- **Always refused:** single-label host names (on the server they name the stack's own services,
+  such as the tool runner's Docker proxy or the database), `localhost` and `*.localhost`,
+  `*.internal`, the Docker API ports 2375 and 2376, and unspecified, link-local (cloud metadata),
+  multicast and reserved addresses.
+- **Refused unless an owner allows it:** private (`10/8`, `172.16/12`, `192.168/16`), shared
+  (`100.64/10`, tailnets), unique-local (`fc00::/7`) and loopback addresses. Turn on
+  *Webhooks: allow local-network receivers* (Settings, Integrations; `WIREHUB_WEBHOOK_ALLOW_PRIVATE=1`)
+  for a receiver on your LAN.
+
+A refused address fails the delivery at once; it is not retried.
+
 ## Delivery, retries and the log
 
 A delivery attempt is a job (`webhook`), run by the worker on Postgres and in the server process on
@@ -144,6 +177,8 @@ attempts on files. On Postgres the daily `blob-gc` job removes completed attempt
 delivery with an active retry stay until that delivery finishes. Other job history is unchanged.
 
 ## The ERP pattern
+
+The longer guide, with what to pull and how to retry safely, is [Pairing a business system](integration.md).
 
 1. In the ERP, make an API token for a WireHub person with the role it needs (an editor to push back).
 2. In Settings, Webhooks, add the ERP's receiver URL for **Version released** (and

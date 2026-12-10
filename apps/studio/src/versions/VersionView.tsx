@@ -4,16 +4,17 @@
  * against the definitions frozen when it was saved, under a banner that says
  * which revision it is, when, who and why.
  *
- * Unlock asks for a reason and makes it editable; Save & lock writes the edit
- * (recorded in the version's history with that reason) and locks it again.
+ * Unlock (an unreleased revision only) asks for a reason and makes it editable; Save & lock writes
+ * the edit (recorded in the version's history with that reason) and locks it again. Release (approvals
+ * off) and Mark target are recorded steps; a released revision never changes.
  * "New version from this" replaces the working copy with this revision.
  */
 
 import { useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { IconArrowLeft, IconFileZip, IconGitBranch, IconListDetails, IconLock, IconLockOpen, IconPhotoExclamation } from '@tabler/icons-react';
-import { CableEditor, type DocumentRelease, type DocumentReport, type EditorView } from '@wirehub/editor-react';
-import { versionDb, type CableDesign } from '@wirehub/model';
+import { CableEditor, Select, type DocumentRelease, type DocumentReport, type EditorView } from '@wirehub/editor-react';
+import { DESIGN_VERSION_FORMAT, versionDb, type CableDesign, type ReleaseBump } from '@wirehub/model';
 import { useCallback, useEffect, useMemo, useState, type JSX } from 'react';
 import { toast } from 'sonner';
 
@@ -23,21 +24,32 @@ import { useModules } from '../modules/ModulesContext.tsx';
 import { cableRoute, type CableSearch } from '../router.tsx';
 import { useEditorChrome } from '../shell/editor-chrome.tsx';
 import { useStudio } from '../studio-context.tsx';
-import { approvalStep, approvalsOf, branchVersion, editVersion, getVersion, loadVersionArt, lockVersion, revisionRow, shortTime, unlockVersion, type ApprovalStep, type VersionArt } from '../versions.browser.ts';
+import { approvalStep, approvalsOf, branchVersion, editVersion, getVersion, loadVersionArt, lockVersion, releaseStep, revisionRow, shortTime, unlockVersion, type ApprovalStep, type VersionArt } from '../versions.browser.ts';
 import { versionDepictionSource } from '../depictions.browser.ts';
 import { withAssemblyLibrary, workbenchAssemblies } from '../persistence.browser.ts';
 import { PLAIN_BUTTON, PRIMARY_BUTTON, TEXT_INPUT, useVersionFile, useVersionListing } from './shared.tsx';
 import { InputsPanel, useVersionInputs } from './InputsPanel.tsx';
 import { DevicePane } from '../devices/DevicePane.tsx';
 import { versionPackageHref } from '../repro/repro.browser.ts';
+import { frozenDrawings } from './frozen-drawing.ts';
+
+type Step = ApprovalStep | 'release';
 
 type Mode =
   | { kind: 'idle' }
   | { kind: 'unlock'; reason: string }
   | { kind: 'branch' }
   | { kind: 'approval'; step: ApprovalStep; comment: string }
+  // approvals off: release it, with an optional comment (and, semver, what it raises)
+  | { kind: 'release'; comment: string; bump: ReleaseBump }
   // the release boundary named unresolved items: acknowledge them, or step back
-  | { kind: 'acknowledge'; step: ApprovalStep; comment: string; items: string[] };
+  | { kind: 'acknowledge'; step: Step; comment: string; bump?: ReleaseBump; items: string[] };
+
+const BUMP_OPTIONS = [
+  { value: 'major', label: 'Major' },
+  { value: 'minor', label: 'Minor' },
+  { value: 'patch', label: 'Patch' },
+];
 
 export function VersionView(props: {
   id: string;
@@ -61,7 +73,16 @@ export function VersionView(props: {
   const chrome = useEditorChrome();
   const queryClient = useQueryClient();
   const { listing, refresh } = useVersionListing(id);
+  // what people call this version: its label (`revisionLabels`), else its number
+  const revName = listing?.revisions.find((r) => r.rev === rev)?.label ?? `Rev ${rev}`;
   const { file, error } = useVersionFile(id, rev);
+  // who may take an approval step (the server refuses the rest): an approver role; not the submitter unless the hub allows it
+  const me = studio.me;
+  const roles = listing?.working.approverRoles ?? ['owner'];
+  const rejectBlocked = me?.role !== undefined && !(roles as string[]).includes(me.role) ? `Only ${roles.join(' or ')} can approve or reject a release` : undefined;
+  const approveBlocked = file?.approval?.state === 'submitted' && me !== undefined && file.approval.by === me.name && !(listing?.working.selfApproval ?? me.source === 'local')
+    ? 'You submitted it, so someone else approves it (Settings › Release approvals can allow self-approval)'
+    : undefined;
   const [mode, setMode] = useState<Mode>({ kind: 'idle' });
   const [edited, setEdited] = useState<CableDesign>();
   const [busy, setBusy] = useState(false);
@@ -73,6 +94,9 @@ export function VersionView(props: {
   // the designs the revision places (pinned to their saved versions), fetched by the editor
   const assemblies = useMemo(() => workbenchAssemblies(), []);
   const documentFacts = useMemo(() => documentFactsFor(), []);
+  // its drawing details as saved with it (a version saved before they were frozen reads today's)
+  const frozen = file?.drawing;
+  const drawings = useMemo(() => (frozen === undefined ? studio.drawings : frozenDrawings(studio.drawings, frozen, rev)), [frozen, studio.drawings, rev]);
   const locked = file?.unlocked === undefined;
   const editorKey = file === undefined ? '' : `${id}@${rev}#${file.history.length}`;
 
@@ -124,45 +148,81 @@ export function VersionView(props: {
     await queryClient.invalidateQueries({ queryKey: ['studio', 'version', id, rev] });
   }, [refresh, queryClient, id, rev]);
 
+  /** someone changed the revision since it was shown: nothing was done; reload it and say so */
+  async function reloadedStale(out: { ok: boolean; issues?: { code: string }[] }): Promise<boolean> {
+    if (out.ok || !(out.issues ?? []).some((issue) => issue.code === 'stale-write' || issue.code === 'if-match-required')) return false;
+    toast.error(`${revName} changed since you opened it`, { description: 'Nothing was changed. It has been reloaded: look at it again.' });
+    await after();
+    return true;
+  }
+
   async function onUnlock(reason: string): Promise<void> {
     setBusy(true);
-    const out = await unlockVersion(id, rev, reason);
+    const out = await unlockVersion(id, rev, reason, file?.versionTag);
     setBusy(false);
+    if (await reloadedStale(out)) return;
     if (!out.ok) {
-      toast.error('Not unlocked', { description: out.hint ?? out.message });
+      // released, or pinned by a released parent: named by the server
+      toast.error(out.message, { description: out.hint });
       return;
     }
     setMode({ kind: 'idle' });
-    toast.warning(`Rev ${rev} unlocked`, { description: 'Edits are recorded in its history. Save & lock when done.' });
+    toast.warning(`${revName} unlocked`, { description: 'Edits are recorded in its history. Save & lock when done.' });
     await after();
   }
 
   async function onSaveLock(): Promise<void> {
     setBusy(true);
-    const out = edited === undefined ? await lockVersion(id, rev) : await editVersion(id, rev, edited);
+    const out = edited === undefined ? await lockVersion(id, rev, file?.versionTag) : await editVersion(id, rev, edited, file?.versionTag);
     setBusy(false);
+    if (await reloadedStale(out)) return;
     if (!out.ok) {
-      toast.error(`Rev ${rev} not saved`, { description: out.issues?.[0]?.message ?? out.hint ?? out.message });
+      toast.error(`${revName} not saved`, { description: out.issues?.[0]?.message ?? out.hint ?? out.message });
       return;
     }
-    toast.success(edited === undefined ? `Rev ${rev} locked` : `Rev ${rev} saved and locked`);
+    toast.success(edited === undefined ? `${revName} locked` : `${revName} saved and locked`);
     await after();
   }
 
   async function onApproval(step: ApprovalStep, comment: string, acknowledge = false): Promise<void> {
     setBusy(true);
-    const out = await approvalStep(id, rev, step, comment, acknowledge);
+    // the content tag of the revision on screen: approving one that changed since answers 409
+    const out = await approvalStep(id, rev, step, comment, file?.versionTag, acknowledge);
     setBusy(false);
+    const stale = !out.ok && (out.issues ?? []).some((issue) => issue.code === 'stale-write' || issue.code === 'if-match-required');
+    if (stale) {
+      toast.error(`${revName} changed since you opened it`, { description: 'Nothing was recorded. It has been reloaded: look at it again before you approve.' });
+      await after();
+      return;
+    }
     if (!out.ok && out.status === 409 && !acknowledge && (out.issues?.length ?? 0) > 0) {
       setMode({ kind: 'acknowledge', step, comment, items: (out.issues ?? []).map((issue) => issue.message) });
       return;
     }
     if (!out.ok) {
-      toast.error(`Rev ${rev}: not ${step === 'submit' ? 'submitted' : step === 'approve' ? 'approved' : 'rejected'}`, { description: out.hint ?? out.message });
+      toast.error(`${revName}: not ${step === 'submit' ? 'submitted' : step === 'approve' ? 'approved' : 'rejected'}`, { description: out.hint ?? out.message });
       return;
     }
     setMode({ kind: 'idle' });
-    toast.success(step === 'submit' ? `Rev ${rev} submitted for approval` : step === 'approve' ? `Rev ${rev} approved` : `Rev ${rev} rejected`);
+    toast.success(step === 'submit' ? `${revName} submitted for approval` : step === 'approve' ? `${revName} approved` : `${revName} rejected`);
+    await after();
+  }
+
+  async function onRelease(step: 'release' | 'target', comment = '', bump?: ReleaseBump, acknowledge = false): Promise<void> {
+    setBusy(true);
+    const out = await releaseStep(id, rev, step, { ...(comment.trim() === '' ? {} : { comment }), ...(bump === undefined ? {} : { bump }), ...(acknowledge ? { acknowledge: true } : {}) }, file?.versionTag);
+    setBusy(false);
+    if (await reloadedStale(out)) return;
+    if (!out.ok && out.status === 409 && step === 'release' && !acknowledge && (out.issues?.length ?? 0) > 0) {
+      setMode({ kind: 'acknowledge', step: 'release', comment, ...(bump === undefined ? {} : { bump }), items: (out.issues ?? []).map((issue) => issue.message) });
+      return;
+    }
+    if (!out.ok) {
+      toast.error(out.message, { description: out.hint });
+      return;
+    }
+    setMode({ kind: 'idle' });
+    toast.success(step === 'release' ? `Released as ${out.value.version.label ?? `Rev ${rev}`}` : `Marked as ${out.value.version.label ?? 'a working target'}`);
     await after();
   }
 
@@ -177,7 +237,7 @@ export function VersionView(props: {
     }
     studio.reloadCable(out.value.design);
     await refresh();
-    toast.success(`Working copy is now based on Rev ${rev}`, {
+    toast.success(`Working copy is now based on ${revName}`, {
       ...(out.value.keptDraft === undefined ? {} : { description: `The previous working copy is kept as draft #${out.value.keptDraft}.` }),
     });
     await navigate({ to: cableRoute.id, params: { id }, search: (prev: CableSearch) => ({ view: prev.view }) });
@@ -197,11 +257,16 @@ export function VersionView(props: {
     );
   }
   if (file === undefined || db === undefined || artReady !== editorKey) {
-    return <div className="flex h-full items-center justify-center text-sm text-faint">Loading Rev {rev}…</div>;
+    return <div className="flex h-full items-center justify-center text-sm text-faint">Loading {revName}…</div>;
   }
 
   const dirtyStudio = studio.dirtyIds.includes(id);
   const artChanged = file.artworkChanged ?? [];
+  const summary = listing?.revisions.find((r) => r.rev === rev);
+  const released = summary?.released === true;
+  const semver = listing?.working.labelScheme === 'semver';
+  // release and working targets are recorded on versions saved since they existed; older ones keep their meaning
+  const recordable = file.format === DESIGN_VERSION_FORMAT && !released && listing !== undefined;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -212,7 +277,12 @@ export function VersionView(props: {
         }`}
       >
         {locked ? <IconLock size={14} className="shrink-0 text-accent" /> : <IconLockOpen size={14} className="shrink-0 text-warn" />}
-        <span className="shrink-0 font-mono text-xs font-semibold">Rev {rev}</span>
+        <span className="shrink-0 font-mono text-xs font-semibold" title={`Saved version ${rev}`} data-testid="version-label">{summary?.label ?? `Rev ${rev}`}</span>
+        {released && listing?.working.approvals !== true ? (
+          <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 text-2xs font-semibold text-ok" title={file.release === undefined ? 'Saved before release was a recorded step: it counts as released' : `Released by ${file.release.by} ${shortTime(file.release.at)}${file.release.comment === undefined ? '' : `: ${file.release.comment}`}`} data-testid="released-badge">
+            released
+          </span>
+        ) : null}
         {locked ? (
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-dim">
             <span className="shrink-0">{shortTime(file.savedAt)}</span>
@@ -238,7 +308,7 @@ export function VersionView(props: {
         {artChanged.length === 0 ? null : (
           <span
             className="flex shrink-0 items-center gap-1 text-2xs text-warn"
-            title={`The Library's artwork changed since Rev ${rev} was saved: ${artChanged.join(', ')} — this revision draws its own saved copy`}
+            title={`The Library's artwork changed since ${revName} was saved: ${artChanged.join(', ')} — this revision draws its own saved copy`}
           >
             <IconPhotoExclamation size={13} /> artwork changed since
           </span>
@@ -297,8 +367,38 @@ export function VersionView(props: {
             <button type="button" className={PLAIN_BUTTON} onClick={() => setMode({ kind: 'idle' })}>
               Cancel
             </button>
-            <button type="submit" className={PRIMARY_BUTTON} disabled={busy || mode.reason.trim() === ''} title="The reason is kept in the version's history">
+            <button
+              type="submit"
+              className={PRIMARY_BUTTON}
+              disabled={busy || mode.reason.trim() === ''}
+              title="The reason is kept in the version's history"
+            >
               Unlock
+            </button>
+          </form>
+        ) : mode.kind === 'release' ? (
+          <form
+            className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto sm:min-w-[320px]"
+            data-testid="release-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void onRelease('release', mode.comment, semver ? mode.bump : undefined);
+            }}
+          >
+            {semver ? <Select aria-label="Release raises" value={mode.bump} options={BUMP_OPTIONS} onValueChange={(value) => setMode({ ...mode, bump: value as ReleaseBump })} /> : null}
+            <input
+              autoFocus
+              aria-label="Release comment"
+              value={mode.comment}
+              onChange={(event) => setMode({ ...mode, comment: event.target.value })}
+              placeholder="Comment (optional)"
+              className={TEXT_INPUT}
+            />
+            <button type="button" className={PLAIN_BUTTON} onClick={() => setMode({ kind: 'idle' })}>
+              Cancel
+            </button>
+            <button type="submit" className={PRIMARY_BUTTON} disabled={busy} title="A released revision never changes; a change is a new version">
+              Release
             </button>
           </form>
         ) : mode.kind === 'approval' ? (
@@ -332,13 +432,19 @@ export function VersionView(props: {
             <button type="button" className={PLAIN_BUTTON} onClick={() => setMode({ kind: 'idle' })}>
               Cancel
             </button>
-            <button type="button" className={PRIMARY_BUTTON} disabled={busy} onClick={() => void onApproval(mode.step, mode.comment, true)} title="Release it as it is; the acknowledgement is kept with the approval">
-              Acknowledge and {mode.step === 'submit' ? 'submit' : 'approve'}
+            <button
+              type="button"
+              className={PRIMARY_BUTTON}
+              disabled={busy}
+              onClick={() => void (mode.step === 'release' ? onRelease('release', mode.comment, mode.bump, true) : onApproval(mode.step, mode.comment, true))}
+              title="Release it as it is; the acknowledgement is kept with the release"
+            >
+              Acknowledge and {mode.step === 'submit' ? 'submit' : mode.step === 'approve' ? 'approve' : 'release'}
             </button>
           </span>
         ) : mode.kind === 'branch' ? (
           <span className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
-            <span className="text-xs">Replace the working copy with Rev {rev}?</span>
+            <span className="text-xs">Replace the working copy with {revName}?</span>
             <button type="button" className={PLAIN_BUTTON} onClick={() => setMode({ kind: 'idle' })}>
               Cancel
             </button>
@@ -356,27 +462,39 @@ export function VersionView(props: {
               className={PLAIN_BUTTON}
               disabled={dirtyStudio}
               onClick={() => setMode({ kind: 'branch' })}
-              title={dirtyStudio ? 'The working copy has unsaved edits — save or revert them first' : `New version from Rev ${rev}: it becomes the working copy`}
+              title={dirtyStudio ? 'The working copy has unsaved edits — save or revert them first' : `New version from ${revName}: it becomes the working copy`}
             >
               <IconGitBranch size={13} /> <span className="max-sm:hidden">New version from this</span>
             </button>
             {listing?.working.approvals !== true ? null : file.approval?.state === 'submitted' ? (
               <>
-                <button type="button" className={PLAIN_BUTTON} onClick={() => setMode({ kind: 'approval', step: 'approve', comment: '' })} title="Approve this revision as the release">
+                <button type="button" className={PLAIN_BUTTON} disabled={approveBlocked !== undefined || rejectBlocked !== undefined} onClick={() => setMode({ kind: 'approval', step: 'approve', comment: '' })} title={approveBlocked ?? rejectBlocked ?? 'Approve this revision as the release'}>
                   Approve…
                 </button>
-                <button type="button" className={PLAIN_BUTTON} onClick={() => setMode({ kind: 'approval', step: 'reject', comment: '' })} title="Reject this revision">
+                <button type="button" className={PLAIN_BUTTON} disabled={rejectBlocked !== undefined} onClick={() => setMode({ kind: 'approval', step: 'reject', comment: '' })} title={rejectBlocked ?? 'Reject this revision'}>
                   Reject…
                 </button>
               </>
-            ) : file.approval?.state === 'approved' ? null : (
+            ) : file.approval?.state === 'approved' || released ? null : (
               <button type="button" className={PLAIN_BUTTON} onClick={() => setMode({ kind: 'approval', step: 'submit', comment: '' })} title="Ask for release approval">
                 Submit for approval…
               </button>
             )}
-            <button type="button" className={PLAIN_BUTTON} onClick={() => setMode({ kind: 'unlock', reason: '' })} title="Unlock to correct this revision — needs a reason">
-              <IconLockOpen size={13} /> <span className="max-sm:hidden">Unlock…</span>
-            </button>
+            {!recordable || listing?.working.approvals === true ? null : (
+              <button type="button" className={PLAIN_BUTTON} data-testid="release-button" onClick={() => setMode({ kind: 'release', comment: '', bump: 'minor' })} title="Release this revision: it gets the next release label and never changes again">
+                Release…
+              </button>
+            )}
+            {!recordable || file.target !== undefined ? null : (
+              <button type="button" className={PLAIN_BUTTON} data-testid="target-button" disabled={busy} onClick={() => void onRelease('target', '', semver ? 'minor' : undefined)} title="Mark as the next working target of the coming release (PT1, PT2 …), e.g. what a sample batch was built from">
+                Mark target
+              </button>
+            )}
+            {released ? null : (
+              <button type="button" className={PLAIN_BUTTON} onClick={() => setMode({ kind: 'unlock', reason: '' })} title="Unlock to correct this unreleased revision — needs a reason">
+                <IconLockOpen size={13} /> <span className="max-sm:hidden">Unlock…</span>
+              </button>
+            )}
           </span>
         ) : (
           <span className="flex shrink-0 items-center gap-1.5">
@@ -398,7 +516,7 @@ export function VersionView(props: {
           db={db}
           readOnly={locked}
           depictionSource={depictions}
-          drawings={studio.drawings}
+          drawings={drawings}
           {...(studio.partNumbers === undefined ? {} : { partNumbers: studio.partNumbers })}
           documentFacts={documentFacts}
           layout={studio.layout}

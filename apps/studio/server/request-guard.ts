@@ -120,3 +120,9 @@ export async function readLimited(request: Request, limit: number): Promise<{ ok
   }
   return { ok: true, bytes };
 }
+
+/** The drawing-art settings routes take whole art records (every profile inline on the branding PUT), larger than an ordinary JSON document. */
+export function isDrawingArtPath(path: string): boolean {
+  const p = path.split('?')[0] ?? '';
+  return p === '/api/settings/branding' || p.startsWith('/api/settings/branding/profiles') || p === '/api/v1/settings/branding' || p.startsWith('/api/v1/settings/branding/profiles');
+}

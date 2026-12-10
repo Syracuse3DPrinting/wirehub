@@ -183,25 +183,7 @@ export function readAuthConfig(env: Env, options: { /** sign-in methods modules 
     throw new AuthConfigError(`AUTH_OIDC_PROVIDER_ID '${oidc.providerId}' is already used by the enabled built-in provider.`);
   }
 
-  let smtp: SmtpConfig | undefined;
-  if (text(env, 'AUTH_SMTP_HOST') !== undefined) {
-    const secure = flag(env, 'AUTH_SMTP_SECURE', true);
-    const rawPort = text(env, 'AUTH_SMTP_PORT');
-    const port = rawPort === undefined ? (secure ? 465 : 587) : Number(rawPort);
-    if (!Number.isInteger(port) || port <= 0) {
-      throw new AuthConfigError(`AUTH_SMTP_PORT must be a positive integer; got '${rawPort}'.`);
-    }
-    const user = text(env, 'AUTH_SMTP_USER');
-    const pass = text(env, 'AUTH_SMTP_PASS');
-    smtp = {
-      host: required(env, 'AUTH_SMTP_HOST', 'set it to the SMTP server'),
-      port,
-      secure,
-      ...(user === undefined ? {} : { user }),
-      ...(pass === undefined ? {} : { pass }),
-      from: text(env, 'AUTH_SMTP_FROM') ?? user ?? required(env, 'AUTH_SMTP_FROM', 'set the address sign-in links are sent from'),
-    };
-  }
+  const smtp = smtpConfigFromEnv(env);
 
   if (github === undefined && google === undefined && oidc === undefined && smtp === undefined && !localAccounts && (options.moduleProviders ?? 0) === 0) {
     throw new AuthConfigError('no sign-in method is configured — set AUTH_OIDC_ISSUER (+ client id/secret), AUTH_SMTP_HOST (+ credentials), or enable GitHub/Google with their client credentials.');
@@ -220,4 +202,27 @@ export function readAuthConfig(env: Env, options: { /** sign-in methods modules 
     localAccounts,
     database,
   };
+}
+
+/** The SMTP server the environment names (`AUTH_SMTP_*`), or `undefined` when none is set. Throws on a bad port. */
+export function smtpConfigFromEnv(env: Env): SmtpConfig | undefined {
+  if (text(env, 'AUTH_SMTP_HOST') !== undefined) {
+    const secure = flag(env, 'AUTH_SMTP_SECURE', true);
+    const rawPort = text(env, 'AUTH_SMTP_PORT');
+    const port = rawPort === undefined ? (secure ? 465 : 587) : Number(rawPort);
+    if (!Number.isInteger(port) || port <= 0) {
+      throw new AuthConfigError(`AUTH_SMTP_PORT must be a positive integer; got '${rawPort}'.`);
+    }
+    const user = text(env, 'AUTH_SMTP_USER');
+    const pass = text(env, 'AUTH_SMTP_PASS');
+    return {
+      host: required(env, 'AUTH_SMTP_HOST', 'set it to the SMTP server'),
+      port,
+      secure,
+      ...(user === undefined ? {} : { user }),
+      ...(pass === undefined ? {} : { pass }),
+      from: text(env, 'AUTH_SMTP_FROM') ?? user ?? required(env, 'AUTH_SMTP_FROM', 'set the address sign-in links are sent from'),
+    };
+  }
+  return undefined;
 }

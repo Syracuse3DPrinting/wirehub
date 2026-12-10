@@ -8,7 +8,7 @@ Balanced and unbalanced audio for WireHub, as a catalog pack (`pack/`):
 - XLR3 (AES14 / IEC 61076-2-103), RCA and 3.5 mm TRS bodies, pinouts and
   connectors;
 - microphone (2-core + braid) and stereo (2-core + spiral) stocks;
-- an XLR microphone cable and a 3.5 mm TRS to 2 × RCA Y lead whose moulded
+- an XLR microphone cable and a 3.5 mm TRS to 2 × RCA Y lead whose molded
   breakout uses the base's Y body;
 - for the resolver (`docs/resolver.md`): an audio interface's balanced line
   output, a mixer's microphone and line inputs, the microphone level, and a

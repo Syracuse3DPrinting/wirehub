@@ -21,6 +21,7 @@ import { costIssues, type PartCost } from './cost.ts';
 import { massIssues } from './mass.ts';
 import { sourcingShapeIssues, type PartRoute, type PartSupplier } from './products.ts';
 import type { Issue } from './model.ts';
+import { envelopeIssues, type ApprovedMaker, type AttributeValue, type CustomerNumber, type ItemFile, type ItemRef, type LifecycleState } from './items.ts';
 
 /** How a record's values were obtained. */
 export const PROVENANCE_METHODS = ['transcribed', 'derived', 'measured', 'generated', 'synthetic'] as const;
@@ -69,8 +70,62 @@ export interface VendorDoc {
   src: string;
 }
 
+/** One file of a CAD publish, as the source system sent it (`docs/cad-publish.md`). */
+export interface CadSourceFile {
+  /** what the file is for: `kicad_pcb`, `step`, `drawing` … */
+  role: string;
+  name: string;
+  /** the sha256 of its bytes, hex; the bytes are in the hub's asset library under this id */
+  sha256: string;
+  bytes: number;
+}
+
+/**
+ * Where a record was published from: an external CAD system's saved revision
+ * (`POST /api/imports/cad`, `docs/cad-publish.md`). `(system, project, item)`
+ * names the record; a publish of the same `revision` again changes nothing.
+ */
+export interface CadSource {
+  system: string;
+  project: string;
+  /** the item's stable key within the project */
+  item: string;
+  /** the saved revision's id in the source system */
+  revision: string;
+  /** how people name that revision (`Rev3`) */
+  revisionLabel?: string;
+  /** a link back to the revision in the source system */
+  url?: string;
+  reviewedBy?: string;
+  /** ISO time of the publish */
+  publishedAt: string;
+  files: CadSourceFile[];
+  /** the slot of a design the part was made for, and the fit context it was made against (`docs/fit-context.md`) */
+  fitContext?: CadFitBinding;
+}
+
+/**
+ * A published part's binding to a slot of a design (`docs/fit-context.md`): the fit context it was
+ * made against, by sha256. The part is **stale** when the design's current context for the slot no
+ * longer hashes to `accepted.sha256` (when a person accepted a later one), else to `sha256`.
+ */
+export interface CadFitBinding {
+  /** the design id */
+  design: string;
+  /** `breakout:<id>`, `end:<segment>@<a|b>` or `shell:<instance>` */
+  target: string;
+  /** the fit context's sha256 the part was made against (64 hex) */
+  sha256: string;
+  /** the saved design revision whose context hashed to `sha256`, when the hub found it */
+  revision?: number;
+  /** a person's acceptance of a later context: the part fits it as it is */
+  accepted?: { sha256: string; revision?: number; by: string; at: string };
+}
+
 /** The optional fields a catalog record may carry besides `src`. */
 export interface RecordMeta {
+  /** published from an external CAD system (`CadSource`) */
+  cadSource?: CadSource;
   license?: string;
   /** the manufacturer's own documents for this record, by content address (`VendorDoc`) */
   vendorDocs?: VendorDoc[];
@@ -84,6 +139,18 @@ export interface RecordMeta {
   suppliers?: readonly PartSupplier[];
   /** who builds it, for a contract-manufactured part */
   maker?: string;
+  /** where the item stands (`items.ts`); absent = its old `status`, else Released */
+  lifecycle?: LifecycleState;
+  /** what replaces it, while Superseded */
+  supersededBy?: ItemRef;
+  /** values by attribute key of its item type's schema (`item-types.ts`) */
+  attributes?: Record<string, AttributeValue>;
+  /** datasheets, drawings, firmware images (`itemFiles` also reads the old `vendorDocs`) */
+  files?: ItemFile[];
+  /** the approved manufacturer parts (`makersOf` also reads the old `manufacturer` + `mpn`) */
+  makers?: ApprovedMaker[];
+  /** customers' own numbers for it */
+  customerNumbers?: CustomerNumber[];
 }
 
 const SPDX_ID = /^(?:LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9][A-Za-z0-9.-]*\+?)$/;
@@ -202,12 +269,41 @@ export function recordMetaIssues(record: object, where: string): Issue[] {
     }
   }
 
+  const cad = r['cadSource'];
+  if (cad !== undefined) {
+    const files = isObject(cad) ? cad['files'] : undefined;
+    const shaped =
+      isObject(cad) &&
+      ['system', 'project', 'item', 'revision', 'publishedAt'].every((k) => isText(cad[k])) &&
+      ['revisionLabel', 'reviewedBy'].every((k) => cad[k] === undefined || isText(cad[k])) &&
+      (cad['url'] === undefined || isSourceUrl(cad['url'])) &&
+      Array.isArray(files) &&
+      files.length <= 50 &&
+      files.every((f) => isObject(f) && isText(f['role']) && isText(f['name']) && typeof f['sha256'] === 'string' && /^[0-9a-f]{64}$/.test(f['sha256']) && Number.isInteger(f['bytes']));
+    const fit = isObject(cad) ? cad['fitContext'] : undefined;
+    const sha = (v: unknown): boolean => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+    const rev = (v: unknown): boolean => v === undefined || (Number.isSafeInteger(v) && (v as number) >= 0);
+    const accepted = isObject(fit) ? fit['accepted'] : undefined;
+    const fitShaped =
+      fit === undefined ||
+      (isObject(fit) &&
+        isText(fit['design']) &&
+        typeof fit['target'] === 'string' &&
+        /^(breakout|end|shell):\S+$/.test(fit['target']) &&
+        sha(fit['sha256']) &&
+        rev(fit['revision']) &&
+        (accepted === undefined || (isObject(accepted) && sha(accepted['sha256']) && rev(accepted['revision']) && isText(accepted['by']) && isText(accepted['at']))));
+    if (!fitShaped) bad('record-cad-source', 'cadSource.fitContext must be { design, target (breakout:… | end:… | shell:…), sha256 (64 hex), revision?, accepted?: { sha256, revision?, by, at } }');
+    if (!shaped) bad('record-cad-source', 'cadSource must be { system, project, item, revision, publishedAt, revisionLabel?, url? (http(s)), reviewedBy?, files: [{ role, name, sha256, bytes }] }');
+  }
+
   const derived = r['derivedFrom'];
   if (derived !== undefined) {
     if (!isObject(derived) || typeof derived['pack'] !== 'string' || !KEBAB.test(derived['pack']) || !isText(derived['id']) || typeof derived['version'] !== 'string' || !SEMVER.test(derived['version'])) {
       bad('record-derived-from', 'derivedFrom must be { pack (kebab-case), id, version (semver) }');
     }
   }
+  issues.push(...envelopeIssues(record, where));
   issues.push(...costIssues(record, where));
   issues.push(...massIssues(record, where));
   issues.push(...sourcingShapeIssues(record, where));

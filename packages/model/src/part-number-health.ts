@@ -14,6 +14,7 @@
 
 import { DEFAULT_PART_NUMBER_SCHEME, canonicalPartNumber, type KnownPartNumber, type PartNumberScheme, type PnKind, type PnSuggestion } from './part-numbers.ts';
 import type { CableDesign, Db, Issue } from './model.ts';
+import { makersOf } from './items.ts';
 
 /** One place a number is written. */
 export interface PnHolder {
@@ -44,6 +45,14 @@ export interface PnDuplicate {
   holders: PnHolder[];
 }
 
+/** A number on several records that are not a clash, and why: shown so it does not read as a missed duplicate. */
+export interface PnShared {
+  /** canonical, upper-cased */
+  pn: string;
+  holders: PnHolder[];
+  reason: string;
+}
+
 export interface PnUnnumbered {
   kind: PnKind;
   id: string;
@@ -68,12 +77,24 @@ export interface PnFormatFinding {
 
 export interface PartNumberReport {
   duplicates: PnDuplicate[];
+  /** numbers several records carry on purpose (one body with several pinouts, a board's revisions) */
+  shared: PnShared[];
   unnumbered: PnUnnumbered[];
   disagreements: PnDisagreement[];
   /** numbers the scheme itself objects to (`PartNumberScheme.check`) */
   format: PnFormatFinding[];
   /** how many numbered things were read */
   numbered: number;
+  /** one maker part (or one customer's number) on two different records: a likely duplicate item */
+  makerDuplicates: MakerDuplicate[];
+}
+
+export interface MakerDuplicate {
+  kind: 'maker' | 'customer';
+  /** `Maker MPN` or `Customer number`, as written on the first record */
+  key: string;
+  /** `connectors/de9-male` places */
+  holders: { where: string; label: string }[];
 }
 
 export interface PnDrawings {
@@ -104,7 +125,7 @@ function clash(a: PnHolder, b: PnHolder): boolean {
 
 /** Every number written anywhere in the catalog, the designs and their drawings. */
 export function partNumberHolders(
-  db: Pick<Db, 'connectors' | 'wires' | 'components' | 'pcbas' | 'mechanicals' | 'bodies' | 'kits' | 'products'>,
+  db: Pick<Db, 'connectors' | 'wires' | 'components' | 'pcbas' | 'mechanicals' | 'bodies' | 'kits' | 'products'> & Partial<Pick<Db, 'items' | 'itemTypes'>>,
   designs: readonly Pick<CableDesign, 'id' | 'label' | 'productRef'>[] = [],
   drawings: PnDrawings = {},
   scheme: PartNumberScheme = DEFAULT_PART_NUMBER_SCHEME,
@@ -135,6 +156,7 @@ export function partNumberHolders(
     add(m.partNumber, kind, m.id, m.label, `mechanicals/${m.id}`, `mechanicals/${m.id}`, 'partNumber');
   }
   for (const k of db.kits ?? []) add(k.sku, 'kit', k.id ?? k.sku, k.label, `kits/${k.id ?? k.sku}`, `kits/${k.id ?? k.sku}`, 'sku');
+  for (const i of db.items ?? []) add(i.partNumber, db.itemTypes?.find((t) => t.id === i.type)?.numbering ?? i.type, i.id, i.label, `items/${i.id}`, `items/${i.id}`, 'partNumber');
   for (const d of designs) {
     add(d.productRef, 'design', d.id, d.label, `designs/${d.id}`, `designs/${d.id}`, 'productRef');
     add(drawings[d.id]?.partNumber, 'design', d.id, d.label, `drawings/${d.id}`, `designs/${d.id}`, 'drawing');
@@ -162,6 +184,35 @@ export function duplicatesOf(holders: readonly PnHolder[]): PnDuplicate[] {
 }
 
 /**
+ * Numbers on several records that do not clash, with the reason. A design's own two copies (product
+ * reference and drawing) are not listed: they are one record saying its number twice.
+ */
+export function sharedOf(holders: readonly PnHolder[]): PnShared[] {
+  const clashing = new Set(duplicatesOf(holders).map((d) => d.pn));
+  const byNumber = new Map<string, PnHolder[]>();
+  for (const h of holders) byNumber.set(h.canonical, [...(byNumber.get(h.canonical) ?? []), h]);
+  const out: PnShared[] = [];
+  for (const [pn, list] of byNumber) {
+    if (clashing.has(pn)) continue;
+    const seen = new Set<string>();
+    const records = list.filter((h) => {
+      const key = h.where.replace(/^drawings\//, 'designs/');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (records.length < 2) continue;
+    const reason = records.every((h) => h.revision !== undefined)
+      ? 'revisions of one board share its number'
+      : records.some((h) => h.identity.startsWith('body/'))
+        ? 'one body: its connectors (pinouts) carry the body’s number'
+        : 'the same part, listed more than once';
+    out.push({ pn, holders: records, reason });
+  }
+  return out.sort((a, b) => (a.pn < b.pn ? -1 : a.pn > b.pn ? 1 : 0));
+}
+
+/**
  * `validateDb`'s part: one `pn-duplicate` warning per record that shares a number with a
  * different part. Designs are not in the library, so they are the report's.
  */
@@ -180,6 +231,18 @@ export function pnDuplicateIssues(db: Db, scheme: PartNumberScheme = DEFAULT_PAR
   );
 }
 
+/** `validateDb`'s maker part: a warning on each record sharing a maker part (or a customer number) with another. */
+export function makerDuplicateIssues(db: Parameters<typeof makerDuplicates>[0]): Issue[] {
+  return makerDuplicates(db).flatMap((d) =>
+    d.holders.map((h) => ({
+      code: d.kind === 'maker' ? 'maker-duplicate' : 'customer-number-duplicate',
+      severity: 'warning' as const,
+      message: `${d.kind === 'maker' ? 'maker part' : 'customer number'} '${d.key}' is also on ${d.holders.filter((o) => o !== h).map((o) => o.where).join(', ')}`,
+      where: h.where,
+    })),
+  );
+}
+
 /**
  * Which holders (other than `except`'s own identity) already carry `pn`. With `revision`
  * (a board's `pnRevisionKey`), other revisions of a board are not counted as taking it.
@@ -195,6 +258,36 @@ const NUMBERED_GROUPS: readonly { group: 'connectors' | 'wires' | 'components' |
   { group: 'components', kind: 'component' },
   { group: 'pcbas', kind: 'pcba' },
 ];
+
+const MAKER_GROUPS = ['connectors', 'wires', 'components', 'pcbas', 'mechanicals', 'items'] as const;
+
+/**
+ * The same manufacturer + manufacturer part number, or the same customer's number, on two different
+ * records (a connector body and its connector are one part and not counted; boards count per record id).
+ */
+export function makerDuplicates(db: Partial<Pick<Db, 'connectors' | 'wires' | 'components' | 'pcbas' | 'mechanicals' | 'items'>>): MakerDuplicate[] {
+  const fold = (s: string): string => s.trim().toLowerCase();
+  const found = new Map<string, MakerDuplicate>();
+  const add = (kind: MakerDuplicate['kind'], id: string, shown: string, where: string, label: string): void => {
+    const entry = found.get(`${kind}|${id}`) ?? { kind, key: shown, holders: [] };
+    if (!entry.holders.some((h) => h.where === where)) entry.holders.push({ where, label });
+    found.set(`${kind}|${id}`, entry);
+  };
+  for (const group of MAKER_GROUPS) {
+    for (const r of (db[group] ?? []) as readonly (Numbered & { makers?: never; manufacturer?: string; mpn?: string })[]) {
+      const where = `${group}/${r.id}`;
+      const rec = r as unknown as Parameters<typeof makersOf>[0] & { customerNumbers?: { customer: string; number: string }[] };
+      for (const m of makersOf(rec)) {
+        if (fold(m.mpn) === '' || m.status === 'obsolete' || m.status === 'not-recommended') continue;
+        add('maker', `${fold(m.manufacturer)}|${fold(m.mpn)}`, `${m.manufacturer} ${m.mpn}`, where, r.label);
+      }
+      for (const c of rec.customerNumbers ?? []) {
+        if (fold(c.number) !== '') add('customer', `${fold(c.customer)}|${fold(c.number)}`, `${c.customer} ${c.number}`, where, r.label);
+      }
+    }
+  }
+  return [...found.values()].filter((d) => d.holders.length > 1).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
 
 /** The whole report: duplicates, unnumbered parts and designs, disagreements, and the scheme's own findings. */
 export function partNumberReport(
@@ -242,5 +335,5 @@ export function partNumberReport(
     for (const f of scheme.check(h.pn, h.kind)) format.push({ holder: h, code: f.code, message: f.message });
   }
 
-  return { duplicates: duplicatesOf(holders), unnumbered, disagreements, format, numbered: holders.length };
+  return { duplicates: duplicatesOf(holders), shared: sharedOf(holders), unnumbered, disagreements, format, numbered: holders.length, makerDuplicates: makerDuplicates(db) };
 }

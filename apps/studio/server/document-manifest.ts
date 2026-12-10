@@ -19,7 +19,7 @@ import { stableJson, type DesignVersionFile } from '@wirehub/model';
 
 import type { ApiResponse } from './api.ts';
 import { sha256Hex } from './document-cache.ts';
-import { downloadName, loadRevision, releasedOf, renderContextOf, resolveRevision, serveRevision, type DocumentDeps, type Loaded } from './documents.ts';
+import { downloadName, loadRevision, releasedOf, renderContextOf, resolveRevision, serveRevision, type DocumentDeps, type DrawingDetails, type Loaded } from './documents.ts';
 import { DOCUMENT_KIND_FORMATS, DOCUMENT_KINDS } from './render/index.ts';
 import { runtimeEnv } from './runtime-settings.ts';
 
@@ -40,6 +40,11 @@ export interface ManifestDocument {
   renderKey: string;
   /** how a PDF was made (`browser`, `text-layout`, `raster`, `vector`) */
   renderer?: string;
+  /**
+   * the drawing sheets: the caveats their CHECK block prints, kept with the render (`[]`: none);
+   * absent on a render stored before caveats were kept
+   */
+  caveats?: string[];
 }
 
 export interface DocumentManifest {
@@ -47,11 +52,23 @@ export interface DocumentManifest {
   version: 1;
   design: { id: string; label: string; productRef?: string };
   rev: number;
+  /** its label (`revisionLabels`): `Rev 3`, `Rev 4-PT1` … */
+  label: string;
   locked: true;
+  /** whether this is the revision `released` resolves to (the latest released one) */
   released: boolean;
   approval?: { state: string; at: string; by: string };
+  /** its recorded release */
+  release?: { at: string; by: string; label: string };
   savedAt: string;
   versionEtag: string;
+  /**
+   * `frozen`: the drawing details (title block, lengths, remarks, test values) were saved with the
+   * revision. `live`: saved before they were frozen, so its documents print the design's drawing
+   * details as they are now, and an edit to those changes them (`drawingNote` says so).
+   */
+  drawingDetails: DrawingDetails;
+  drawingNote?: string;
   packageHash: string;
   documents: ManifestDocument[];
   unavailable: { name: string; reason: string }[];
@@ -140,6 +157,7 @@ async function buildManifest(deps: DocumentDeps, id: string, file: DesignVersion
       sha256: doc.sha256,
       renderKey: served.key,
       ...(doc.renderer === undefined ? {} : { renderer: doc.renderer }),
+      ...(doc.caveats === undefined ? {} : { caveats: doc.caveats }),
     });
   }
 
@@ -149,11 +167,15 @@ async function buildManifest(deps: DocumentDeps, id: string, file: DesignVersion
     version: 1,
     design: { id, label: file.design.label, ...(file.design.productRef === undefined ? {} : { productRef: file.design.productRef }) },
     rev,
+    label: context.label,
     locked: true,
     released: released === rev,
     ...(file.approval === undefined ? {} : { approval: { state: file.approval.state, at: file.approval.at, by: file.approval.by } }),
+    ...(file.release === undefined ? {} : { release: { at: file.release.at, by: file.release.by, label: file.release.label } }),
     savedAt: file.savedAt,
     versionEtag: context.versionEtag,
+    drawingDetails: context.drawingDetails,
+    ...(context.drawingDetails === 'live' ? { drawingNote: `Drawing details were not frozen for Rev ${rev} (saved before revisions kept them): its documents print the design's current drawing details.` } : {}),
     packageHash: packageHashOf(documents),
     documents,
     unavailable,

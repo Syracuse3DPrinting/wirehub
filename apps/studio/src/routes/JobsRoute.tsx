@@ -6,7 +6,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearch } from '@tanstack/react-router';
-import { Button, Chip, DataTable, KeyValues, Page, PageBody, Select, SidePanel, StatusDot, Switch, Toolbar, type DataColumn } from '@wirehub/editor-react';
+import { Button, Chip, DataTable, FilterChip, KeyValues, Page, PageBody, SidePanel, StatusDot, Switch, Toolbar, type DataColumn } from '@wirehub/editor-react';
 import { useMemo, useState, type JSX } from 'react';
 
 import { EMPTY_PRIMARY, EmptyState } from '../shell/EmptyState.tsx';
@@ -15,7 +15,7 @@ import { ImportJob } from '../modules/ImportJob.tsx';
 import { useModules } from '../modules/ModulesContext.tsx';
 import type { RecordNames } from '../history/labels.ts';
 import { useRecordNames } from '../history/names.ts';
-import { cancelJob, canRetry, fetchJobs, isFinished, jobsKey, retryJob, type JobView } from '../jobs.browser.ts';
+import { cancelJob, canRetry, cleanupKey, fetchCleanup, fetchJobs, isFinished, jobsKey, retryJob, type JobView } from '../jobs.browser.ts';
 import { localDateTime } from '../when.ts';
 import { ago } from '../backup.browser.ts';
 
@@ -39,18 +39,42 @@ const KIND_LABEL: Readonly<Record<string, string>> = {
 };
 export const kindLabel = (kind: string): string => KIND_LABEL[kind] ?? (kind.replace(/[-_]+/g, ' ').replace(/^./, (c) => c.toUpperCase()));
 const REASON: Readonly<Record<string, string>> = { schedule: 'scheduled', boot: 'at start-up', commit: 'after a save', requested: 'on request' };
+const sizeOf = (bytes: number): string => (bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
+
+/** Files removed from the library (a pack update, an edit) that the clean-up job has not deleted yet. */
+export function PendingCleanup(): JSX.Element | null {
+  const query = useQuery({
+    queryKey: cleanupKey,
+    queryFn: async () => {
+      const answer = await fetchCleanup();
+      if (!answer.ok) throw new Error(answer.error);
+      return answer.value;
+    },
+    refetchInterval: 30_000,
+  });
+  const view = query.data;
+  if (view?.available !== true || view.pending === undefined || view.pending.count === 0) return null;
+  const p = view.pending;
+  const files = `${p.count} ${p.count === 1 ? 'file' : 'files'} (${sizeOf(p.bytes)})`;
+  return (
+    <div data-testid="pending-cleanup" className="border-b border-line px-4 py-2 text-xs text-dim">
+      <span className="font-medium text-ink">Pending clean-up:</span> {files} removed from the library, not deleted yet.{' '}
+      {p.unmarked.count > 0 ? `${p.unmarked.count} wait for the next clean-up run` : ''}
+      {p.unmarked.count > 0 && p.marked.count > 0 ? '; ' : ''}
+      {p.marked.count > 0 ? `${p.marked.count} are held ${p.retentionDays} days${p.earliestDeleteAt === undefined ? '' : ` (first deletable ${when(p.earliestDeleteAt)}, once a backup has captured it)`}` : ''}
+      {'. '}
+      {view.lastRun?.at === undefined ? 'The clean-up job has not run yet.' : `Last ran ${when(view.lastRun.at)}${view.lastRun.status === 'done' ? '' : ` (${view.lastRun.status})`}.`}
+      {p.nextRunAt === undefined ? '' : ` Next run ${when(p.nextRunAt)}.`}
+    </div>
+  );
+}
+
 /** A job nobody asked for: the worker's schedule, its start-up work, housekeeping after a save. */
 export const isSystemJob = (job: JobView): boolean => job.requestedBy === undefined && job.kind !== 'import';
 
-const STATUS_FILTERS = [
-  { value: 'all', label: 'Any state' },
-  { value: 'active', label: 'Queued or running' },
-  { value: 'done', label: 'Done' },
-  { value: 'failed', label: 'Failed' },
-  { value: 'cancelled', label: 'Cancelled' },
-] as const;
+const STATE_LABEL: Readonly<Record<string, string>> = { active: 'Queued or running', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
 const statusMatches = (job: JobView, filter: string): boolean =>
-  filter === 'all' ? true : filter === 'active' ? !isFinished(job) : filter === 'failed' ? job.status === 'failed' || job.status === 'interrupted' : job.status === filter;
+  filter === 'active' ? !isFinished(job) : filter === 'failed' ? job.status === 'failed' || job.status === 'interrupted' : job.status === filter;
 
 /** What a job names, as people call it: records by their labels (`useRecordNames`), an importer by its label. */
 export interface JobNames extends RecordNames {
@@ -123,8 +147,8 @@ export function JobsRoute(): JSX.Element {
   const [selected, setSelected] = useState<string | undefined>(search.job);
   const [note, setNote] = useState<string>();
   const [system, setSystem] = useState(false);
-  const [kind, setKind] = useState('all');
-  const [status, setStatus] = useState('all');
+  const [kind, setKind] = useState<string[]>([]);
+  const [status, setStatus] = useState<string[]>([]);
   const recordNames = useRecordNames();
   const modules = useModules();
   const names = useMemo((): JobNames => {
@@ -143,9 +167,9 @@ export function JobsRoute(): JSX.Element {
   });
   const data = query.data;
   const all = data?.jobs ?? [];
-  const jobs = all.filter((j) => (system || !isSystemJob(j) || j.id === selected) && (kind === 'all' || j.kind === kind) && statusMatches(j, status));
+  const jobs = all.filter((j) => (system || !isSystemJob(j) || j.id === selected) && (kind.length === 0 || kind.includes(j.kind)) && (status.length === 0 || status.some((f) => statusMatches(j, f))));
   const hiddenSystem = system ? 0 : all.filter(isSystemJob).length;
-  const kindOptions = [{ value: 'all', label: 'Any kind' }, ...[...new Set(all.filter((j) => system || !isSystemJob(j)).map((j) => j.kind))].sort().map((k) => ({ value: k, label: kindLabel(k) }))];
+  const kindOptions = [...new Set(all.filter((j) => system || !isSystemJob(j)).map((j) => j.kind))].sort();
   const job = all.find((j) => j.id === selected);
   const worker = data?.worker;
   const runnerTone = worker === null ? 'warn' : worker !== undefined && Date.now() - new Date(worker.beatAt).getTime() > 5 * 60_000 ? 'warn' : 'ok';
@@ -179,7 +203,7 @@ export function JobsRoute(): JSX.Element {
     <Page testId="jobs">
       <RouteHeader
         title="Jobs"
-        count={data === undefined ? undefined : `${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}`}
+        count={data === undefined ? undefined : `${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}${hiddenSystem === 0 ? '' : ` · ${hiddenSystem} system hidden`}`}
         secondary={
           data === undefined ? undefined : (
             <span className="flex items-center gap-1.5 text-xs text-dim" title={worker === undefined ? undefined : worker === null ? 'No worker has reported in yet.' : `The worker (version ${worker.version}) last reported ${when(worker.beatAt)}.`}>
@@ -193,10 +217,11 @@ export function JobsRoute(): JSX.Element {
         }
       />
       <Toolbar label="Job filters">
-        <Select aria-label="Kind" className="w-44" value={kind} options={kindOptions} onValueChange={setKind} />
-        <Select aria-label="State" className="w-44" value={status} options={[...STATUS_FILTERS]} onValueChange={setStatus} />
+        <FilterChip group={{ label: 'Kind', options: kindOptions, selected: kind, onChange: setKind, optionLabel: kindLabel }} />
+        <FilterChip group={{ label: 'State', options: Object.keys(STATE_LABEL), selected: status, onChange: setStatus, optionLabel: (v) => STATE_LABEL[v] ?? v }} />
         <Switch label={hiddenSystem > 0 ? `Show system jobs (${hiddenSystem})` : 'Show system jobs'} checked={system} onCheckedChange={setSystem} aria-label="Show system jobs" />
       </Toolbar>
+      <PendingCleanup />
       {query.isError ? <div role="alert" className="px-4 py-2 text-err">{query.error instanceof Error ? query.error.message : 'The jobs could not be read.'}</div> : null}
       <PageBody
         panel={
@@ -237,7 +262,12 @@ export function JobsRoute(): JSX.Element {
             columnsKey="jobs"
             rowAttrs={(j) => ({ 'data-job': j.id, 'data-status': j.status })}
             empty={
-              all.length > 0 ? <div className="px-4 py-3 text-faint">No jobs match.</div> : <EmptyState
+              all.length > 0 ? (
+                <div className="flex items-center gap-2 px-4 py-3 text-faint">
+                  No jobs match.
+                  {hiddenSystem > 0 ? <Button size="xs" onClick={() => setSystem(true)}>Show {hiddenSystem} system {hiddenSystem === 1 ? 'job' : 'jobs'}</Button> : null}
+                </div>
+              ) : <EmptyState
                 topic="jobs"
                 action={
                   <Link to="/extensions" search={{ tab: 'installed' }} className={`${EMPTY_PRIMARY} inline-flex items-center`}>

@@ -43,6 +43,18 @@ describe('the starter catalog', () => {
     expect(board?.integratedConnectors?.[0]?.terminalPrefix).toBe('tb');
   });
 
+  it('checks a board build\'s unfitted reference designators', () => {
+    const board = db.pcbas.find((p) => p.id === 'pair-terminal-board')!;
+    const codes = (unfitted: unknown): string[] =>
+      validateDb({ ...db, pcbas: db.pcbas.map((p) => (p === board ? { ...board, unfitted: unfitted as string[] } : p)) })
+        .filter((i) => i.code.startsWith('pcba-unfitted'))
+        .map((i) => i.code);
+    expect(codes(['C7', 'R12', 'U3'])).toEqual([]);
+    expect(codes(['R12', '12'])).toEqual(['pcba-unfitted-invalid']);
+    expect(codes('U3')).toEqual(['pcba-unfitted-invalid']);
+    expect(codes(['U3', 'U3'])).toEqual(['pcba-unfitted-duplicate']);
+  });
+
   it('keeps two-terminal parts on terminals a/b with a = +', () => {
     for (const c of db.components) {
       expect(c.terminals.map((t) => t.id)).toEqual(['a', 'b']);

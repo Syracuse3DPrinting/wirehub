@@ -11,7 +11,7 @@
  * thing re-rendering. Presentation only; never editor state or history.
  */
 
-import { deriveNets, type CableDesign, type Db } from '@wirehub/model';
+import { deriveNets, pinBondsOf, type CableDesign, type Db } from '@wirehub/model';
 import { terminalKey } from '@wirehub/model';
 import { useEffect, useRef, useState, type JSX, type RefObject } from 'react';
 
@@ -22,6 +22,8 @@ export interface NetHoverIndex {
   keysOf: Map<string, string[]>;
   /** net id → indices of the joints on it */
   jointsOf: Map<string, number[]>;
+  /** terminal keys in a pin bond: their bond's bus lights in place of their own box */
+  bonded: Set<string>;
 }
 
 export function netHoverIndex(design: CableDesign, db: Db): NetHoverIndex {
@@ -40,7 +42,9 @@ export function netHoverIndex(design: CableDesign, db: Db): NetHoverIndex {
     if (list === undefined) jointsOf.set(net, [index]);
     else list.push(index);
   });
-  return { netOf, keysOf, jointsOf };
+  const bonded = new Set<string>();
+  for (const ref of pinBondsOf(design)) for (const pin of ref.bond.pins) bonded.add(terminalKey({ instance: ref.instance, terminal: pin }));
+  return { netOf, keysOf, jointsOf, bonded };
 }
 
 function attr(value: string): string {
@@ -59,6 +63,17 @@ export function netHoverCss(index: NetHoverIndex, netId: string, scope = '.cs-ca
   // an edge's own stretch over its parts — into the pin, from the jacket into
   // the core, under the jacket to the port — lights with the edge
   const leads = keys.map((key) => `${scope} [data-lead="${attr(key)}"]`);
+  // a bonded pin is on the net through its bond: where the part draws that
+  // bond's bus, the bus lights and the pin keeps no box of its own
+  const bonded = keys.filter((key) => index.bonded.has(key));
+  const buses = bonded.map((key) => `${scope} [data-bond-bus~="${attr(key)}"]`);
+  const onPart = (key: string): string => `${scope} .react-flow__node:has([data-bond-bus~="${attr(key)}"])`;
+  const unboxed = bonded.flatMap((key) => [
+    `${onPart(key)} [data-terminal="${attr(key)}"]`,
+    `${onPart(key)} .react-flow__handle[data-handleid="${attr(key)}"]`,
+  ]);
+  // the selected row and the one under the pointer keep their own tint
+  const untinted = bonded.map((key) => `${onPart(key)} .cs-row[data-terminal="${attr(key)}"]:not(.is-selected):not(:hover)`);
   const joints = index.jointsOf.get(netId) ?? [];
   const edges = joints.map((i) => `${scope} .cs-edge[data-joints~="${i}"]`);
   return [
@@ -71,6 +86,12 @@ export function netHoverCss(index: NetHoverIndex, netId: string, scope = '.cs-ca
     `${leads.map((lead) => `${lead} .cs-lead-line`).join(',\n')} { stroke-width: 2.2px; }`,
     `${terminals.join(',\n')} { outline: 2px solid var(--cs-accent, var(--brand-copper)); outline-offset: 1px; box-shadow: 0 0 0 4px var(--accent-soft, rgba(227,146,86,.25)); }`,
     rows.length === 0 ? '' : `${rows.join(',\n')} { background: var(--accent-soft, rgba(226,138,80,.18)); }`,
+    unboxed.length === 0 ? '' : `${unboxed.join(',\n')} { outline: none; box-shadow: none; }`,
+    untinted.length === 0 ? '' : `${untinted.join(',\n')} { background: none; }`,
+    buses.length === 0 ? '' : `${buses.map((bus) => `${bus} .cs-bus-line`).join(',\n')} { stroke: var(--cs-accent, var(--brand-copper)); stroke-width: 3; }`,
+    buses.length === 0
+      ? ''
+      : `${buses.map((bus) => `${bus} :is(.cs-bus-junction, .cs-bus-label)`).join(',\n')} { fill: var(--cs-accent, var(--brand-copper)); }`,
   ]
     .filter((rule) => rule !== '')
     .join('\n');

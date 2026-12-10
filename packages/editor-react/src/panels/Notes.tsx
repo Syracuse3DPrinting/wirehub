@@ -12,12 +12,13 @@
 import { IconPlus, IconTrash } from '@tabler/icons-react';
 import { useEffect, useState, type JSX } from 'react';
 
-import { DESIGN_KIND_LABELS, DESIGN_KINDS, designKind, humanizeNote, type DesignKind, type Sourcing } from '@wirehub/model';
+import { DESIGN_KIND_LABELS, DESIGN_KINDS, LIFECYCLE_LABELS, designKind, humanizeNote, lifecycleOf, withLifecycle, type DesignKind, type Sourcing } from '@wirehub/model';
 
 import { classes, useEditorApi } from '../context.ts';
 import { SourcingFields, withSourcing } from './SourcingFields.tsx';
 import { ProcessesFields } from './ProcessesFields.tsx';
 import { Choice } from './fields.tsx';
+import { LifecycleMenu } from '../ui/LifecycleChip.tsx';
 import type { EditorState } from '../store.ts';
 
 /** The note the Issues tab's one-click fix adds for a floating end. */
@@ -26,7 +27,7 @@ export function floatingEndNote(where: string): string {
 }
 
 export function NotesPanel({ state }: { state: EditorState }): JSX.Element {
-  const { dispatch } = useEditorApi();
+  const { dispatch, owner } = useEditorApi();
   const notes = state.design.notes ?? [];
   // drafts, so typing does not commit (and validate) per keystroke
   const [drafts, setDrafts] = useState<string[]>(notes);
@@ -134,6 +135,14 @@ export function NotesPanel({ state }: { state: EditorState }): JSX.Element {
             </li>
           ) : null}
         </ol>
+        <div className="cs-field" title="Where the design stands: Draft, Released, Superseded (still built while stock lasts) or Obsolete. Saved with the design.">
+          <span>Lifecycle</span>
+          <LifecycleMenu
+            lifecycle={lifecycleOf(state.design)}
+            owner={owner === true}
+            onChange={(next) => dispatch({ type: 'apply-design', design: withLifecycle(state.design, next), description: `marked the design ${LIFECYCLE_LABELS[next]}` })}
+          />
+        </div>
         <Choice
           label="Kind"
           say="A cable is a finished cable. A sub-assembly (stock cut and stripped to length, one half of a cable) is always finished into a cable and never sold on its own."

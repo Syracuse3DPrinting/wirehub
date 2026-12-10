@@ -7,6 +7,8 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { writeFileAtomic } from '../atomic-write.ts';
+
 import type { UnitTest } from '../../src/units.ts';
 
 export interface UnitTestFilter {
@@ -18,6 +20,8 @@ export interface UnitTestStore {
   /** newest first */
   list(filter: UnitTestFilter): Promise<UnitTest[]>;
   add(test: UnitTest): Promise<void>;
+  /** a design renamed in the catalog: its results follow it (on Postgres the inventory's `renameDesign` carries them) */
+  renameDesign?(from: string, to: string): Promise<void>;
 }
 
 const matches = (t: UnitTest, f: UnitTestFilter): boolean => (f.unit === undefined || t.unit === f.unit) && (f.design === undefined || t.design === f.design);
@@ -30,6 +34,9 @@ export function memoryUnitTestStore(): UnitTestStore {
     add: async (t) => {
       if (all.some((x) => x.id === t.id)) throw new Error(`test ${t.id} already recorded`);
       all.push(structuredClone(t));
+    },
+    renameDesign: async (from, to) => {
+      for (const t of all) if (t.design === from) t.design = to;
     },
   };
 }
@@ -50,11 +57,26 @@ export function fileUnitTestStore(dir: string): UnitTestStore {
     }
     return out;
   };
+  // appends and the rename rewrite run one at a time, so a result appended while a rename
+  // rewrites the file is never lost under the rewritten copy
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T,>(fn: () => T): Promise<T> => {
+    const run = queue.then(fn);
+    queue = run.catch(() => undefined);
+    return run;
+  };
   return {
     list: async (f) => load().filter((t) => matches(t, f)).sort(newestFirst),
-    add: async (t) => {
-      mkdirSync(dir, { recursive: true });
-      appendFileSync(path, `${JSON.stringify(t)}\n`);
-    },
+    add: (t) =>
+      serial(() => {
+        mkdirSync(dir, { recursive: true });
+        appendFileSync(path, `${JSON.stringify(t)}\n`);
+      }),
+    renameDesign: (from, to) =>
+      serial(() => {
+        const all = load();
+        if (!all.some((t) => t.design === from)) return;
+        writeFileAtomic(path, all.map((t) => `${JSON.stringify(t.design === from ? { ...t, design: to } : t)}\n`).join(''));
+      }),
   };
 }

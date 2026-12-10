@@ -10,6 +10,7 @@
  * | `validation` | `validateDb`, and `validateDesign` per design (with the design library, `Db.assemblies`), over the file catalog and the pg snapshot |
  * | `documents` | per design: schematic SVG, build sheet, BOM and continuity spec, as strings (sub-assemblies flattened alike) |
  * | `refs-vs-usage` | `usageFromEdges(referencesOf …)` and the model's `definitionUsage`, for every definition; the `subassembly` edges and `subassemblyParents`, for every design |
+ * | `structure-vs-usage` | the designs `structure_line` names as users (`whereUsedDesigns`) and the model's `definitionUsage`, for every definition |
  * | `api-parity` | every GET route × every id through `handleWorkbenchRequest`: status, body (JSON text, key order included), ETag header — files vs pg |
  *
  * The file side of `api-parity` is the file backend's stores themselves
@@ -33,6 +34,7 @@ import { contentETag } from '../etag.ts';
 import { inOrg, type Db } from './db.ts';
 import { pgWorkbenchDeps, type SnapshotSource } from './deps.ts';
 import { usageFromEdges, referencesOf, type SourcedEdge } from './refs.ts';
+import { ensureLines, whereUsedDesigns } from './structure.ts';
 import { blobObjectKey } from './keys.ts';
 import type { Snapshot } from './snapshot.ts';
 import { liveModelLinks } from '../jobs/model-cache.ts';
@@ -229,6 +231,7 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
         const tables = [
           sql<Row>`SELECT e.kind || '/' || e.slug || '#' || r.collection AS k, r.body::text AS body, r.etag, true AS json FROM studio.record r JOIN studio.entity e ON e.id = r.entity_id`,
           sql<Row>`SELECT 'revision/' || design_id || '/' || rev AS k, body::text AS body, etag, true AS json FROM studio.design_revision`,
+          sql<Row>`SELECT 'item-revision/' || item_id || '/' || rev AS k, body::text AS body, etag, true AS json FROM studio.item_revision`,
           sql<Row>`SELECT 'working/' || design_id AS k, body::text AS body, etag, true AS json FROM studio.design_working`,
           sql<Row>`SELECT 'draft/' || design_id || '/' || n AS k, body::text AS body, etag, true AS json FROM studio.design_draft`,
           sql<Row>`SELECT 'model-link/' || record_key AS k, body::text AS body, etag, true AS json FROM studio.model_link`,
@@ -309,6 +312,26 @@ export async function runGate(options: GateOptions): Promise<GateReport> {
         const want = subassemblyParents(designs, id).map((p) => p.id);
         const got = [...new Set(edges.filter((e) => e.toKind === 'design' && e.toSlug === id && e.role === 'subassembly').map((e) => e.fromSlug))].sort();
         if (JSON.stringify(want) !== JSON.stringify(got)) diff(`design/${id}: placed by ${JSON.stringify(want)} ≠ edges ${JSON.stringify(got)}`);
+      }
+      return n;
+    }),
+  );
+
+  checks.push(
+    await check('structure-vs-usage', async (diff) => {
+      // the structure lines (0041), built if the import left none, against the model's where used
+      const version = await options.pg.cache.version();
+      await ensureLines(options.pg.db, options.pg.cache.orgId, async () => pgCatalog);
+      const designs = pgCatalog.loadDesigns();
+      let n = 0;
+      for (const kind of DEFINITION_KINDS) {
+        for (const id of (pgCatalog.readJsonFile<{ id: string }[]>(`${kind}.json`) ?? []).map((r) => r.id)) {
+          n += 1;
+          const want = [...new Set(definitionUsage(pgDb, designs, kind as UsageKind, id).designs.map((d) => d.id))].sort(codePointCompare);
+          const got = await whereUsedDesigns(options.pg.db, options.pg.cache.orgId, kind, id, version);
+          if (got === undefined) diff(`${kind}/${id}: the structure lines are not current`);
+          else if (JSON.stringify(want) !== JSON.stringify([...got].sort(codePointCompare))) diff(`${kind}/${id}: model ${JSON.stringify(want)} ≠ structure ${JSON.stringify(got)}`);
+        }
       }
       return n;
     }),

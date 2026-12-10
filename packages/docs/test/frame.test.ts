@@ -41,7 +41,7 @@ import { renderSchematic } from '@wirehub/render-svg';
 const db = loadDb();
 const ids = listDesignIds();
 
-const LONG = 'Terminal block → moulded Y → 2× JST XH, two-channel DC splitter with a long, long title that must wrap or shrink';
+const LONG = 'Terminal block → molded Y → 2× JST XH, two-channel DC splitter with a long, long title that must wrap or shrink';
 
 function spec(over: Partial<SheetFrameSpec> = {}): SheetFrameSpec {
   return {

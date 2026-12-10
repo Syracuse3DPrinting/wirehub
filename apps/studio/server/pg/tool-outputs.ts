@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import type { BlobStore } from '../blobs.ts';
 import type { ToolOutputStore, ToolRunRecord } from '../tools/outputs.ts';
 import { inOrg, type Db } from './db.ts';
+import { ensureObjects } from './blob-put.ts';
 import { derivedObjectKey } from './keys.ts';
 
 /** The media types the blob table takes; anything else is stored as octet-stream (the run keeps the real one). */
@@ -72,7 +73,7 @@ export function pgToolOutputStore(db: Db, orgId: string, blobs: BlobStore | unde
         if (!(await blobs.has(key))) await blobs.put(key, Buffer.from(data), output.mediaType);
         keys.set(output.sha256, key);
       }
-      return inOrg(db, orgId, async (tx) => {
+      const saved = await inOrg(db, orgId, async (tx) => {
         for (const output of run.outputs) {
           await sql`
             INSERT INTO studio.blob (org_id, sha256, size, media_type, class, object_key, state)
@@ -100,6 +101,9 @@ export function pgToolOutputStore(db: Db, orgId: string, blobs: BlobStore | unde
         const saved = (await sql<RunRow>`SELECT ${RUN_COLUMNS} FROM studio.tool_run r WHERE r.id = ${row.id}::uuid`.execute(tx)).rows[0]!;
         return toRecord(saved);
       });
+      // committed: GC no longer takes these; put back any it took while the rows were not there yet (blob-put.ts)
+      await ensureObjects(db, orgId, blobs, run.outputs.map((o) => ({ sha256: o.sha256, bytes: bytes.get(o.path)!, contentType: o.mediaType })));
+      return saved;
     },
     async runs(record, options = {}) {
       return inOrg(db, orgId, async (tx) =>

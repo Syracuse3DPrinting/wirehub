@@ -1,6 +1,6 @@
 /** Field editors patch the same JSON draft used by advanced editing; unshown fields survive. */
 import { useState, type JSX } from 'react';
-import { signalKinds, type ConditioningRecipe, type Db, type DevicePort, type DeviceProfile, type PinBinding, type PinOffer, type RecipePart, type RecipeSignal } from '@wirehub/model';
+import { isLifecycleState, LIFECYCLE_LABELS, LIFECYCLE_STATES, lifecycleOf, signalKinds, withLifecycle, type ConditioningRecipe, type Db, type DevicePort, type DeviceProfile, type PinBinding, type PinOffer, type RecipePart, type RecipeSignal } from '@wirehub/model';
 import { Button, DataTable, Input, Select } from '@wirehub/editor-react';
 
 const inputClass = 'rounded border border-line bg-panel px-1 py-1';
@@ -119,7 +119,7 @@ export function DeviceForm({ record, db, onChange }: { record: DeviceProfile; db
       <Text label="Manufacturer" value={record.manufacturer} onChange={(v) => onChange(patch(record, 'manufacturer', v))} />
       <Text label="Model" value={record.model} onChange={(v) => onChange(patch(record, 'model', v))} />
       <Text label="Device note" value={record.note} onChange={(v) => onChange(patch(record, 'note', v))} />
-      <Choice label="Device status" value={record.status ?? 'active'} options={[{ id: 'active', label: 'Active' }, { id: 'development', label: 'In development' }, { id: 'legacy', label: 'Legacy' }, { id: 'retired', label: 'Retired' }]} onChange={(v) => onChange(patch(record, 'status', v))} />
+      <Choice label="Device lifecycle" value={lifecycleOf(record)} options={LIFECYCLE_STATES.map((id) => ({ id, label: LIFECYCLE_LABELS[id] }))} onChange={(v) => onChange(withLifecycle(record, isLifecycleState(v) ? v : undefined))} />
       <Text label="Device kind" value={record.kind} onChange={(v) => onChange(patch(record, 'kind', v))} />
       <Choice label="Parent device" value={record.extends} options={(db.devices ?? []).filter((d) => d.id !== record.id)} onChange={(v) => onChange(patch(record, 'extends', v))} />
       <Choice label="Adapter board" value={record.board} options={db.pcbas} onChange={(v) => onChange(patch(record, 'board', v))} />
@@ -165,7 +165,7 @@ export function RecipeForm({ record, db, onChange }: { record: ConditioningRecip
 export function canEditFields(list: string, record: Record<string, unknown>): boolean {
   const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
   const strings = (v: Record<string, unknown>, keys: string[]): boolean => keys.every((key) => v[key] === undefined || typeof v[key] === 'string');
-  if (!strings(record, ['id', 'label', 'src', 'kind', 'extends', 'board', 'conditioning', 'location', 'manufacturer', 'model', 'note', 'status'])) return false;
+  if (!strings(record, ['id', 'label', 'src', 'kind', 'extends', 'board', 'conditioning', 'location', 'manufacturer', 'model', 'note', 'status', 'lifecycle'])) return false;
   if (list === 'devices') return Array.isArray(record.ports) && record.ports.every((p) => object(p) && strings(p, ['id', 'label', 'interface', 'body', 'gender', 'role', 'terminals', 'note']) && (p.requires === undefined || (Array.isArray(p.requires) && p.requires.every((r) => object(r) && strings(r, ['id', 'conditioning', 'text', 'src']) && Array.isArray(r.positions) && r.positions.every((v) => typeof v === 'string')))) && (p.pins === undefined || (object(p.pins) && Object.values(p.pins).every((v) => v === 'nc' || (object(v) && strings(v, ['signal', 'dir', 'level', 'confidence', 'note', 'src']) && (v.accepts === undefined || (Array.isArray(v.accepts) && v.accepts.every((a) => typeof a === 'string'))) && (v.needs === undefined || (Array.isArray(v.needs) && v.needs.every((n) => typeof n === 'string'))))))));
   if (list === 'hazards') return object(record.a) && object(record.b) && [record.a, record.b].every((pattern) => Object.values(pattern).every((v) => Array.isArray(v) && v.every((entry) => typeof entry === 'string'))) && strings(record, ['id', 'label', 'src', 'text', 'severity']);
   if (list === 'recipes') return Array.isArray(record.parts) && record.parts.every((p) => object(p) && strings(p, ['component', 'kind', 'value', 'placement'])) && (record.from === undefined || (object(record.from) && strings(record.from, ['signal', 'kind', 'level']))) && (record.to === undefined || (object(record.to) && strings(record.to, ['signal', 'kind', 'level'])));

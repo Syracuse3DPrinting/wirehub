@@ -47,7 +47,7 @@ export const KNOWN_BUDGETS: readonly number[] = [MAX_MODEL_TRIANGLES, 150_000, 1
 /** Infer the budget and painting profile from the exact key; signed legacy links are not rewritten. */
 export function buildProfileOf(link: Pick<ModelLink, 'asset' | 'files' | 'build'>, budgets: readonly number[] = KNOWN_BUDGETS): { budget: number; boardTextureProfile: BoardTextureProfile } | undefined {
   if (link.files === undefined) return undefined;
-  for (const boardTextureProfile of ['exporter', 'legacy', 'occurrence', 'appearance'] as const) for (const budget of budgets) {
+  for (const boardTextureProfile of ['exporter', 'exporter-2', 'legacy', 'occurrence', 'appearance'] as const) for (const budget of budgets) {
     if (sourceKey(link.files, budget, link.build, boardTextureProfile) === link.asset) return { budget, boardTextureProfile };
   }
   return undefined;
@@ -207,7 +207,7 @@ async function convertWith(
     return convert.model(file.bytes, build.name, options);
   }
   const byRef = new Map(library.map((f) => [f.path.slice(KICAD_ROOT.length + 1), of(f)] as const));
-  const { plan } = boardAssemblyPlan(board, (ref) => byRef.get(ref));
+  const { plan } = boardAssemblyPlan(board, (ref) => byRef.get(ref), build.unfitted);
   return convert.assembly(plan, name, options);
 }
 

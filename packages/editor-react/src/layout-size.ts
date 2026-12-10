@@ -37,9 +37,10 @@ import type {
   TerminalRow,
 } from './derive.ts';
 import { BOARD_LAYOUT } from './board-art.ts';
+import { pinListBus } from './bridge-bus.ts';
 import { CONNECTOR_LAYOUT, type ConnectorArt, type ConnectorArtLayout } from './connector-art.ts';
 import { WIRE_LAYOUT } from './wire-art.ts';
-import type { MouldNodeData } from './moulds.ts';
+import type { MoldNodeData } from './molds.ts';
 
 /* ------------------------------------------------------------------ *
  * Text
@@ -145,7 +146,7 @@ export const NODE_BASE_WIDTH = {
   segment: 268,
   component: 168,
   pcba: 250,
-  /** a breakout mould (`moulds.ts`): compact */
+  /** a breakout mold (`molds.ts`): compact */
   breakout: 180,
   /** another design placed as a sub-assembly: its ports, grouped */
   subassembly: 230,
@@ -311,8 +312,11 @@ function widest(values: number[]): number {
 }
 
 function connectorBody(data: ConnectorNodeData): NodeSize {
+  // a bus widens the rows' handle side to its gutter (`pinListBus`)
+  const { gutter } = pinListBus(data.rows, data.bridges);
+  const extra = (side: 'left' | 'right'): number => Math.max(0, gutter[side] - BOX.rowPadX);
   return {
-    width: widest(data.rows.map((row) => pinRowWidth(row, BOX.rowPadX))),
+    width: widest(data.rows.map((row) => pinRowWidth(row, BOX.rowPadX) + extra(row.side))),
     height: BOX.bodyPadY * 2 + data.rows.length * BOX.row,
   };
 }
@@ -359,12 +363,12 @@ function pcbaBody(data: PcbaNodeData): NodeSize {
 }
 
 /**
- * A mould: one row per conductor of the trunk end, its leg notes under them,
+ * A mold: one row per conductor of the trunk end, its leg notes under them,
  * then any connector it houses — drawn here, so the box
  * grows to hold it rather than the canvas placing it on a lead elsewhere
- * (`nodes/MouldNode.tsx`).
+ * (`nodes/MoldNode.tsx`).
  */
-function mouldBody(data: MouldNodeData): NodeSize {
+function moldBody(data: MoldNodeData): NodeSize {
   const housedHeight = data.housed.reduce((sum, h) => sum + (h.layout === undefined ? 0 : h.layout.height + BOX.bodyPadY), 0);
   const housedWidth = Math.max(0, ...data.housed.map((h) => (h.layout === undefined ? 0 : h.layout.width + BOX.rowPadX * 2)));
   return {
@@ -384,7 +388,7 @@ function bodySize(data: EditorNodeData): NodeSize {
     case 'pcba':
       return pcbaBody(data);
     case 'breakout':
-      return mouldBody(data);
+      return moldBody(data);
     case 'subassembly':
       return { width: Math.max(NODE_BASE_WIDTH.subassembly, widest(data.rows.map((row) => pinRowWidth(row, BOX.rowPadX)))), height: BOX.bodyPadY * 2 + data.rows.length * BOX.row + data.groups.length * BOX.sideLabel };
   }

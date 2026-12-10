@@ -24,7 +24,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-import type { CableDesign, Db, SignalTags, WireDefinition } from '@wirehub/model';
+import { composeConnector, type CableDesign, type ConnectorBody, type ConnectorRecord, type Db, type Interface, type PcbaDefinition, type SignalTags, type WireDefinition } from '@wirehub/model';
 
 import type { WorkbenchDeps } from '../api.ts';
 import type { AssetMime, AssetSummary, AssetStore } from '../assets.ts';
@@ -42,6 +42,7 @@ import type { DepictionStore } from '../depictions.ts';
 import { isCatalogFilePath, isDocPath, type CatalogFileStore, type DocStore } from './doc-store.ts';
 import { StaleRecordError, type ChangeSet, type CommitResult, type DerivedKind, type RecordChange, type RecordKind } from './change-set.ts';
 import { refuseAppendOnlyRewrites } from './append-only.ts';
+import { registerUnit } from './read-memo.ts';
 
 const ref = (kind: RecordKind, key: string): string => `${kind}\u0000${key}`;
 const clone = <T>(value: T): T => structuredClone(value);
@@ -99,24 +100,90 @@ export class UnitOfWork {
     if (base.files !== undefined) staged.files = this.files(base.files);
     if (base.depictions !== undefined) staged.depictions = this.depictions(base.depictions, staged.docs);
     this.deps = staged;
+    // a unit that has staged nothing reads what the backend holds: derived reads may come from the memo
+    registerUnit(staged, base, () => this.changes.length === 0);
   }
 
   /**
    * The request's db with the definitions this unit has staged laid in, so a later
-   * request of one batch (an import's design after its new connectors and stocks)
-   * validates against them. Records new in this unit are appended as written; a
-   * record the snapshot already has keeps its (composed) snapshot form.
+   * request of one batch (an import's design after its new connectors and stocks, a
+   * version save after an edit of a record it uses) validates and freezes against them.
+   * Staged vocabulary lists replace the snapshot's, and a staged tag review its tag table.
+   * Records new in this unit are appended as written; a record the snapshot already has
+   * is replaced only when this unit changed it — composed the way the catalog composes it
+   * (a connector over its body and interface, a board keeping the pads its pad table gives) —
+   * and otherwise keeps its snapshot form.
    */
-  private withStagedDefinitions(db: Db): Db {
+  private async withStagedDefinitions(db: Db): Promise<Db> {
+    const base = this.base.definitions;
     let out: Db | undefined;
-    for (const kind of ['connectors', 'wires', 'components', 'pcbas', 'mechanicals'] as const) {
-      const s = this.staged<{ id: string }[]>('definitions', kind);
-      if (!s.found || s.value === undefined) continue;
-      const have = new Set((db[kind] ?? []).map((r) => r.id));
-      const added = s.value.filter((r) => !have.has(r.id));
-      if (added.length === 0) continue;
+    const set = (kind: string, list: unknown[]): void => {
       out ??= { ...db };
-      (out as unknown as Record<string, unknown>)[kind] = [...(db[kind] ?? []), ...added];
+      (out as unknown as Record<string, unknown>)[kind] = list;
+    };
+    /** the staged records of `kind` this unit added or changed (by id), against the store as committed */
+    const changedOf = async <T extends { id: string }>(kind: DefinitionKind): Promise<{ staged: T[]; changed: Map<string, T> } | undefined> => {
+      const s = this.staged<T[]>('definitions', kind);
+      if (!s.found || s.value === undefined) return undefined;
+      const before = new Map(((await base?.list(kind)) ?? []).map((r) => [r.id, r]));
+      const changed = new Map<string, T>();
+      for (const r of s.value) if (!isDeepStrictEqual(before.get(r.id), r)) changed.set(r.id, r);
+      return { staged: s.value, changed };
+    };
+    const lay = <T extends { id: string }>(current: readonly T[], changed: Map<string, T>, form: (record: T, was: T | undefined) => T): T[] => {
+      const have = new Set(current.map((r) => r.id));
+      return [
+        ...current.map((r) => (changed.has(r.id) ? form(changed.get(r.id) as T, r) : r)),
+        ...[...changed.values()].filter((r) => !have.has(r.id)).map((r) => form(r, undefined)),
+      ];
+    };
+    // vocabulary lists this unit changed (a vocab PATCH before a version save freezes the new entries), and the
+    // signal-tag table a staged tag review will derive
+    const vocab = this.stagedKeys('vocab');
+    if (vocab.size > 0) {
+      out ??= { ...db };
+      const lists = { ...(db.vocab ?? {}) };
+      for (const [id, c] of vocab) {
+        if (c.op === 'put' && c.value !== undefined) lists[id] = clone(c.value as NonNullable<Db['vocab']>[string]);
+        else delete lists[id];
+      }
+      (out as Db).vocab = lists;
+    }
+    const review = this.staged<TagReview>('tag-review', 'review');
+    if (review.found && review.value !== undefined && this.base.tags?.preview !== undefined) {
+      out ??= { ...db };
+      (out as Db).tags = await this.base.tags.preview(review.value);
+    }
+    const bodies = await changedOf<ConnectorBody>('bodies');
+    const interfaces = await changedOf<Interface>('interfaces');
+    if (bodies !== undefined && bodies.changed.size > 0) set('bodies', lay(db.bodies ?? [], bodies.changed, (r) => r));
+    if (interfaces !== undefined && interfaces.changed.size > 0) set('interfaces', lay(db.interfaces ?? [], interfaces.changed, (r) => r));
+    for (const kind of ['wires', 'components', 'mechanicals'] as const) {
+      const c = await changedOf<{ id: string }>(kind);
+      if (c !== undefined && c.changed.size > 0) set(kind, lay((db[kind] ?? []) as { id: string }[], c.changed, (r) => r));
+    }
+    const pcbas = await changedOf<PcbaDefinition>('pcbas');
+    if (pcbas !== undefined && pcbas.changed.size > 0) {
+      // the snapshot's form carries the status and pad table laid over the stored record: keep what the edit does not say
+      set('pcbas', lay(db.pcbas, pcbas.changed, (r, was) => ({
+        ...r,
+        ...(r.status === undefined && was?.status !== undefined ? { status: was.status } : {}),
+        terminals: r.terminals.map((t) => {
+          const pads = was?.terminals.find((w) => w.id === t.id)?.pads;
+          return t.pads === undefined && pads !== undefined ? { ...t, pads } : t;
+        }),
+      })));
+    }
+    // connectors compose over their body and interface: recompose an edited record, and one whose body or interface changed
+    const records = await changedOf<ConnectorRecord>('connectors');
+    const movedParts = new Set([...(bodies?.changed.keys() ?? []), ...(interfaces?.changed.keys() ?? [])]);
+    if ((records !== undefined && records.changed.size > 0) || movedParts.size > 0) {
+      const now = out ?? db;
+      const library = { bodies: now.bodies ?? [], interfaces: now.interfaces ?? [], ...(now.vocab === undefined ? {} : { vocab: now.vocab }) };
+      const all = records?.staged ?? (((await base?.list('connectors')) ?? []) as ConnectorRecord[]);
+      const redo = new Map<string, ConnectorRecord>(records?.changed ?? []);
+      for (const r of all) if ((r.body !== undefined && movedParts.has(r.body)) || (r.interface !== undefined && movedParts.has(r.interface))) redo.set(r.id, r);
+      if (redo.size > 0) set('connectors', lay(db.connectors as unknown as ConnectorRecord[], redo, (r) => composeConnector(r, library) as unknown as ConnectorRecord) as unknown as Db['connectors']);
     }
     return out ?? db;
   }
@@ -283,6 +350,12 @@ export class UnitOfWork {
     };
     return {
       read,
+      // a photo staged in this unit has no asset id yet: the caller keeps its bytes instead
+      photoAsset: async (id) => {
+        if (this.latest('drawing-photo', id) !== undefined || this.latest('drawing', id)?.op === 'delete') return undefined;
+        const from = origin(id);
+        return from === undefined ? undefined : await base.photoAsset?.(from);
+      },
       writeMeta: async (id, meta) => {
         await read(id);
         this.stage({ kind: 'drawing', key: id, op: 'put', value: clone(meta) });

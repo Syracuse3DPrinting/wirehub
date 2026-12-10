@@ -28,7 +28,7 @@ export interface ToolOpInfo {
 export const TOOL_PACKS: Record<string, ToolPackInfo> = {
   kicad: {
     pack: 'kicad',
-    version: '10.0.6-7',
+    version: '10.0.6-8',
     tool: 'KiCad 10.0.6 (kicad-cli)',
     ops: {
       'board-render': { timeoutMs: 5 * 60_000, label: 'Board artwork and renders' },

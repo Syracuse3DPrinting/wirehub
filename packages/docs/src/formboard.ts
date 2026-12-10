@@ -9,12 +9,12 @@
  *   point at a fixed branch step;
  * - **pegs**: a numbered fixture point at every free end and at every breakout;
  * - **connectors**: a glyph at each free end naming what the end lands on;
- * - **moulds**: a glyph at each breakout, named after its mechanical part;
+ * - **molds**: a glyph at each breakout, named after its mechanical part;
  * - **labels**: the wire-label markers (`deriveLabels`) at their offset from each end;
  * - **sleeves and tape**: a heat-shrink sleeve or tape part attached to a
  *   connector, at that connector's end.
  *
- * Lengths and angles are the truth of the drawing; glyphs (connector, mould,
+ * Lengths and angles are the truth of the drawing; glyphs (connector, mold,
  * sleeve) are fixed-size symbols and say so. Pages are paper in millimetres:
  * an overview (the whole board fitted to one sheet, with tables and the tile
  * map) and, when the board is larger than a sheet at the chosen scale, tiles at
@@ -22,6 +22,7 @@
  * randomness; identical input gives identical bytes.
  */
 
+import { spell } from '@wirehub/model';
 import { breakoutAt, findComponent, findConnector, findMechanical, findPcba, findWire, flattenSubassemblies, hasSubassemblies, type CableDesign, type Db, type SegmentInstance, endName } from '@wirehub/model';
 
 import { brandFontFaces, brandStack } from './drawing/brand-font.ts';
@@ -45,8 +46,8 @@ export const TILE_OVERLAP_MM = 10;
 /** Fixed glyph sizes (board mm, scaled with the board but not to the part). */
 const CONNECTOR_LENGTH = 30;
 const CONNECTOR_WIDTH = 18;
-const MOULD_LENGTH = 40;
-const MOULD_WIDTH = 22;
+const MOLD_LENGTH = 40;
+const MOLD_WIDTH = 22;
 const SLEEVE_DEFAULT_MM = 25;
 const BOARD_MARGIN_MM = 40;
 const MARGIN = 12;
@@ -112,7 +113,7 @@ export interface FormboardTerminus {
   joined: FormboardJoined[];
 }
 
-export interface FormboardMould {
+export interface FormboardMold {
   breakout: string;
   at: BoardPoint;
   angleDeg: number;
@@ -142,7 +143,7 @@ export interface Formboard {
   runs: FormboardRun[];
   pegs: FormboardPeg[];
   termini: FormboardTerminus[];
-  moulds: FormboardMould[];
+  molds: FormboardMold[];
   markers: FormboardMarker[];
   /** things worth saying on the sheet: unset lengths, runs the supplier delivers, separate runs */
   notes: string[];
@@ -221,7 +222,7 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
 
   const runs: FormboardRun[] = [];
   const termini: FormboardTerminus[] = [];
-  const moulds: FormboardMould[] = [];
+  const molds: FormboardMold[] = [];
   const pegSpots: { at: BoardPoint; kind: 'end' | 'breakout'; note: string }[] = [];
   const placed = new Set<string>();
   const covered = new Set(suppliedEnds(design, db).flatMap((s) => [...s.covers]));
@@ -274,13 +275,13 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
         termini.push({ segment: id, end, at: { ...at }, angleDeg: outward, joined: joinedAt(design, db, id, end) });
         pegSpots.push({ at: { ...at }, kind: 'end', note: `${id} ${endName(end)}` });
       } else if (end === other(fromEnd)) {
-        const mouldInstance = here.breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === here.breakout.mould);
-        const mouldLabel = mouldInstance === undefined ? undefined : findMechanical(db, mouldInstance.def)?.label;
-        moulds.push({
+        const moldInstance = here.breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === here.breakout.mould);
+        const moldLabel = moldInstance === undefined ? undefined : findMechanical(db, moldInstance.def)?.label;
+        molds.push({
           breakout: here.breakout.id,
           at: { ...at },
           angleDeg,
-          label: mouldLabel ?? here.breakout.role ?? 'breakout',
+          label: moldLabel ?? here.breakout.role ?? 'breakout',
           housed: (here.breakout.housed ?? []).map((h) => designationOf(design, h)),
         });
         pegSpots.push({ at: { ...at }, kind: 'breakout', note: `${here.breakout.id} breakout point` });
@@ -304,12 +305,12 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
     const behind = breakoutAt(design, segment.id, start);
     place(segment.id, start, origin, 0, undefined, undefined);
     if (behind !== undefined) {
-      const mouldInstance = behind.breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === behind.breakout.mould);
-      moulds.push({
+      const moldInstance = behind.breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === behind.breakout.mould);
+      molds.push({
         breakout: behind.breakout.id,
         at: { ...origin },
         angleDeg: 180,
-        label: (mouldInstance === undefined ? undefined : findMechanical(db, mouldInstance.def)?.label) ?? behind.breakout.role ?? 'breakout',
+        label: (moldInstance === undefined ? undefined : findMechanical(db, moldInstance.def)?.label) ?? behind.breakout.role ?? 'breakout',
         housed: (behind.breakout.housed ?? []).map((h) => designationOf(design, h)),
       });
       pegSpots.push({ at: { ...origin }, kind: 'breakout', note: `${behind.breakout.id} breakout point` });
@@ -369,7 +370,7 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
     const far = point(t.at, t.angleDeg, CONNECTOR_LENGTH);
     xs.push(far.x, t.at.x), ys.push(far.y, t.at.y);
   }
-  for (const m of moulds) xs.push(m.at.x - MOULD_LENGTH, m.at.x + MOULD_LENGTH), ys.push(m.at.y - MOULD_LENGTH, m.at.y + MOULD_LENGTH);
+  for (const m of molds) xs.push(m.at.x - MOLD_LENGTH, m.at.x + MOLD_LENGTH), ys.push(m.at.y - MOLD_LENGTH, m.at.y + MOLD_LENGTH);
   const minX = xs.length === 0 ? 0 : Math.min(...xs) - BOARD_MARGIN_MM;
   const minY = ys.length === 0 ? 0 : Math.min(...ys) - BOARD_MARGIN_MM;
   const shift = (p: BoardPoint): BoardPoint => ({ x: r2(p.x - minX), y: r2(p.y - minY) });
@@ -383,7 +384,7 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
     t.at = shift(t.at);
     t.angleDeg = r2(t.angleDeg);
   }
-  for (const m of moulds) {
+  for (const m of molds) {
     m.at = shift(m.at);
     m.angleDeg = r2(m.angleDeg);
   }
@@ -399,7 +400,7 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
     runs,
     pegs,
     termini,
-    moulds,
+    molds,
     markers,
     notes: [...new Set(notes)],
   };
@@ -595,8 +596,8 @@ const bounds = (poly: Poly): { x0: number; x1: number } => ({ x0: Math.min(...po
 interface Captions {
   /** everything drawn that a later caption must keep clear of */
   occupied: Occupied;
-  /** how far a mould's or a terminus's whole caption moves from its home place */
-  mould: Map<string, Pt>;
+  /** how far a mold's or a terminus's whole caption moves from its home place */
+  mold: Map<string, Pt>;
   terminus: Map<string, Pt>;
   peg: Map<string, { x: number; y: number; anchor: 'start' | 'middle' | 'end' }>;
   tick: Map<string, Pt>;
@@ -609,13 +610,13 @@ interface Captions {
  * other side, or slid along the run. A caption the tile edge would cut is
  * pulled inside it when it fits whole. The fixed things are the glyphs, pegs,
  * ticks, runs, dimension lines and the texts that are not moved; captions are
- * placed in this order: pegs (whose labels may sit inside a mould), moulds, connectors, ticks.
+ * placed in this order: pegs (whose labels may sit inside a mold), molds, connectors, ticks.
  */
 function planCaptions(board: Formboard, frame: Frame, compact: boolean): Captions {
   const S = frame.scale;
   const view = frame.view;
   const occupied = new Occupied();
-  const plan: Captions = { occupied, mould: new Map(), terminus: new Map(), peg: new Map(), tick: new Map() };
+  const plan: Captions = { occupied, mold: new Map(), terminus: new Map(), peg: new Map(), tick: new Map() };
   const px = (p: BoardPoint): Pt => ({ x: frame.x(p.x), y: frame.y(p.y) });
   const byRun = new Map(board.runs.map((r) => [r.segment, r]));
 
@@ -678,7 +679,7 @@ function planCaptions(board: Formboard, frame: Frame, compact: boolean): Caption
     }
   }
 
-  // peg names first, beside the peg, on the first corner nothing is in (a breakout's peg sits inside its mould, so the mould's glyph is not in the way yet)
+  // peg names first, beside the peg, on the first corner nothing is in (a breakout's peg sits inside its mold, so the mold's glyph is not in the way yet)
   for (const peg of board.pegs) {
     const c = px(peg.at);
     const spots: { x: number; y: number; anchor: 'start' | 'middle' | 'end' }[] = [
@@ -694,24 +695,24 @@ function planCaptions(board: Formboard, frame: Frame, compact: boolean): Caption
     plan.peg.set(peg.id, placeFirstFree(occupied, spots, (s) => textPoly({ x: s.x, y: s.y }, peg.id, { size: 2.8, bold: true, anchor: s.anchor }), view));
   }
 
-  for (const m of board.moulds) occupied.add(rotatedRect(px(m.at), MOULD_LENGTH * S, MOULD_WIDTH * S, m.angleDeg, 0.2));
+  for (const m of board.molds) occupied.add(rotatedRect(px(m.at), MOLD_LENGTH * S, MOLD_WIDTH * S, m.angleDeg, 0.2));
 
-  // moulds: centred over the glyph; lifted clear or moved under it, and held whole inside the tile
-  for (const m of board.moulds) {
+  // molds: centred over the glyph; lifted clear or moved under it, and held whole inside the tile
+  for (const m of board.molds) {
     const c = px(m.at);
     const lines = (compact ? [m.breakout] : [`${m.breakout} · ${m.label}`, ...(m.housed.length === 0 ? [] : [`houses ${m.housed.join(', ')}`])]).map((body) => ({ body, size: 3, bold: true }));
-    const baseY = c.y - (MOULD_WIDTH * S) / 2 - 2.6 - (lines.length - 1) * 3.4;
+    const baseY = c.y - (MOLD_WIDTH * S) / 2 - 2.6 - (lines.length - 1) * 3.4;
     const home = blockPoly(c.x, baseY, lines, 3.4, 'middle');
     const inside = view !== undefined && c.x >= view.x0 && c.x <= view.x1;
     // lifted clear, or — when legs and dimension lines crowd the top — under the glyph
-    const below = c.y + (MOULD_WIDTH * S) / 2 + 5.4 - baseY;
+    const below = c.y + (MOLD_WIDTH * S) / 2 + 5.4 - baseY;
     const candidates = [0, -3.4, -6.8, below, below + 3.4].map((dy) => {
       const b = bounds(home);
       const dx = inside ? shiftIntoView(b.x0, b.x1, view) : 0;
       return { x: dx, y: dy };
     });
     const at = placeFirstFree(occupied, candidates, (shift) => translated(home, shift.x, shift.y), view);
-    plan.mould.set(m.breakout, at);
+    plan.mold.set(m.breakout, at);
   }
 
   // connector names: under the glyph, pushed away from it, flipped to its other side, or slid out
@@ -776,17 +777,17 @@ function drawBoard(board: Formboard, frame: Frame, compact = false, sink?: { occ
   const plan = planCaptions(board, frame, compact);
   if (sink !== undefined) sink.occupied = plan.occupied;
 
-  // moulds, under the runs
-  for (const m of board.moulds) {
+  // molds, under the runs
+  for (const m of board.molds) {
     const [cx, cy] = px(m.at);
     out.push(
-      `<g data-mould="${escapeHtml(m.breakout)}" transform="translate(${n2(cx)} ${n2(cy)}) rotate(${rotate(m.angleDeg)})">` +
-        `<rect x="${n2(-MOULD_LENGTH * S * 0.5)}" y="${n2(-MOULD_WIDTH * S * 0.5)}" width="${n2(MOULD_LENGTH * S)}" height="${n2(MOULD_WIDTH * S)}" rx="${n2(Math.min(6, 4 * S))}" fill="#e8eef5" stroke="${INK}" stroke-width="0.35" stroke-dasharray="1.6 1"/>` +
+      spell`<g data-mold="${escapeHtml(m.breakout)}"` + ` transform="translate(${n2(cx)} ${n2(cy)}) rotate(${rotate(m.angleDeg)})">` +
+        `<rect x="${n2(-MOLD_LENGTH * S * 0.5)}" y="${n2(-MOLD_WIDTH * S * 0.5)}" width="${n2(MOLD_LENGTH * S)}" height="${n2(MOLD_WIDTH * S)}" rx="${n2(Math.min(6, 4 * S))}" fill="#e8eef5" stroke="${INK}" stroke-width="0.35" stroke-dasharray="1.6 1"/>` +
         `</g>`,
     );
     const lines = compact ? [m.breakout] : [`${m.breakout} · ${m.label}`, ...(m.housed.length === 0 ? [] : [`houses ${m.housed.join(', ')}`])];
-    const lift = plan.mould.get(m.breakout) ?? { x: 0, y: 0 };
-    lines.forEach((line, i) => out.push(text(cx + lift.x, cy + lift.y - (MOULD_WIDTH * S) / 2 - 2.6 - (lines.length - 1 - i) * 3.4, 3, line, ` text-anchor="middle" font-weight="bold" data-caption="${escapeHtml(`mould:${m.breakout}`)}"`)));
+    const lift = plan.mold.get(m.breakout) ?? { x: 0, y: 0 };
+    lines.forEach((line, i) => out.push(text(cx + lift.x, cy + lift.y - (MOLD_WIDTH * S) / 2 - 2.6 - (lines.length - 1 - i) * 3.4, 3, line, ` text-anchor="middle" font-weight="bold" data-caption="${escapeHtml(spell`mold:${m.breakout}`)}"`)));
   }
 
   // runs, their dimensions and markers
@@ -1059,7 +1060,7 @@ function overviewSvg(board: Formboard, layout: FormboardLayout, options: Formboa
   });
   const noteTop = top + 3.5 * (Math.min(tableRows, Math.max(1, maxRows)) + 1) + 2;
   notes.forEach((note, i) => out.push(text(MARGIN, noteTop + i * 3.2, 2.7, note, ` fill="${MUTED}"`)));
-  out.push(footer(board, layout, size, 'glyphs (connector, mould, sleeve) are symbols, not to scale; lengths are true', options, 1));
+  out.push(footer(board, layout, size, spell('glyphs (connector, mold, sleeve) are symbols, not to scale; lengths are true'), options, 1));
   out.push('</svg>');
   return out.join('');
 }

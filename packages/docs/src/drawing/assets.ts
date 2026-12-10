@@ -54,6 +54,10 @@ export interface TitleBlockText {
   paper?: PaperId;
   /** the title-block layout of every sheet (Settings › Documents); unset = the paper's own convention (ISO for the A sizes, ANSI for the North American ones) */
   titleBlock?: TitleBlockStandard;
+  /** draw every sheet's title block as the studio block (a classic three-row block) instead of the standard above (Settings › Documents) */
+  studioBlock?: boolean;
+  /** the organisation's website, under the rights line in the studio block; unset = none */
+  website?: string;
   /** the label stock the wire labels print on (`exports/label-presets.ts`); unset = the paper's own sheet grid */
   labelPreset?: string;
   /** a QR code on each wire label (the part number and revision, or the URL pattern below); unset = none */
@@ -66,6 +70,75 @@ export interface TitleBlockText {
   labelPrinter?: string;
 }
 
+/**
+ * One view of a part at true scale: millimetres, y down; the cable leaves at `exit` towards -x and
+ * the mating face, when there is one, is at `mating`. Paths use absolute `M L H V Z` only.
+ */
+export interface ProfileView {
+  /** extent: minX, minY, maxX, maxY */
+  box: readonly [number, number, number, number];
+  /** silhouettes, far to near, painted white; `ring` is painted the colour of the plug (an RCA's or BNC's band) */
+  fills: readonly { d: string; role?: string }[];
+  /** the lines, one path */
+  edges: string;
+  /**
+   * The lettering and logos on the part (a molded name, a frequency mark), one path in the same
+   * units, drawn in the edges' line. Kept apart from `edges` so a part drawn pointing the other way
+   * (turned half round) can draw them turned back about their own box, reading as on the part
+   * (bands 8). Absent: the lettering, if any, is in `edges` and turns with the part.
+   */
+  marks?: string;
+  /** where the cable leaves (the origin by convention) */
+  exit: readonly [number, number];
+  /** the way the cable leaves, a unit vector; absent: towards -x. A part drawn in its own orientation (a SCART hood's angled exit) keeps it, so its logo reads as on the part */
+  cableDir?: readonly [number, number];
+  /** the centre of the mating face; absent on a breakout or splitter body */
+  mating?: readonly [number, number];
+  /** where a breakout's or splitter's legs leave, one point per leg in order (a whip's exit on an end) */
+  legs?: readonly (readonly [number, number])[];
+}
+
+/**
+ * A part as line art for the assembly illustration (`specs/assembly-art.md`): a plug, an overmold,
+ * a breakout or splitter body, in one or more views. `view` names the one the sheet draws: `top`
+ * (the face a mold's logo or key mark is on) where there is one, else `side`.
+ */
+export interface ProfileArt {
+  /** what it is ("HD15 male overmold") */
+  label: string;
+  units: 'mm';
+  view: 'top' | 'side';
+  views: Readonly<Partial<Record<'top' | 'side', ProfileView>>>;
+  /** where the numbers came from */
+  src: string;
+  /** the outline is a family's general shape, not a projection of the part */
+  approximate?: string;
+}
+
+/** The extent of an absolute `M L H V Z` path: minX, minY, maxX, maxY; `undefined` when it has no point. */
+export function pathBox(d: string): [number, number, number, number] | undefined {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  let x = 0;
+  let y = 0;
+  for (const m of d.matchAll(/([MLHVZ])([^MLHVZ]*)/g)) {
+    const nums = (m[2] ?? '').trim().split(/[\s,]+/).filter((t) => t !== '').map(Number);
+    const cmd = m[1];
+    if (cmd === 'Z') continue;
+    for (let i = 0; i < nums.length; i += cmd === 'H' || cmd === 'V' ? 1 : 2) {
+      if (cmd === 'H') x = nums[i] as number;
+      else if (cmd === 'V') y = nums[i] as number;
+      else [x, y] = [nums[i] as number, nums[i + 1] as number];
+      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
+    }
+  }
+  return Number.isFinite(x0) ? [x0, y0, x1, y1] : undefined;
+}
+
+/** The view a profile is drawn in. */
+export function profileView(art: ProfileArt): ProfileView {
+  return (art.views[art.view] ?? art.views.top ?? art.views.side)!;
+}
+
 export interface DrawingArt {
   /** traced solder-side faces, by connector definition id */
   faces?: Readonly<Record<string, FaceArt>>;
@@ -73,12 +146,19 @@ export interface DrawingArt {
   plugs?: Readonly<Record<string, FaceArt>>;
   /** cutaway art per wire stock id */
   cutaways?: Readonly<Record<string, CutawayArt>>;
+  /** side views at true scale for the assembly illustration, by mold, shell, connector or body id */
+  profiles?: Readonly<Record<string, ProfileArt>>;
   logo?: LogoArt;
   titleBlock?: TitleBlockText;
   /** tape label templates by id (`exports/label-templates.ts`); the earliest registration to define an id wins */
   labelTemplates?: Readonly<Record<string, LabelTemplate>>;
   /** the typeface the documents are set in (the first registration to set one wins) */
   font?: BrandFont;
+  /**
+   * Typefaces a wire stock's jacket marking names (`WireJacketMarking.font`), by the hub's font id:
+   * the cutaway prints the marking in it. The earliest registration to have an id wins.
+   */
+  markingFonts?: Readonly<Record<string, BrandFace>>;
   /**
    * Where depictions come from for faces and cutaways (a catalog's own tree,
    * a pack's). Several registrations layer, the earliest first.
@@ -145,6 +225,12 @@ export function registeredPlugIds(): string[] {
   return [...new Set(registered.flatMap((art) => Object.keys(art.plugs ?? {})))].sort();
 }
 
+/** The registered side view under an id (the first registration to have one). */
+export function registeredProfile(id: string): ProfileArt | undefined {
+  for (const art of registered) if (art.profiles?.[id] !== undefined) return art.profiles[id];
+  return undefined;
+}
+
 export function registeredCutaway(wireId: string): CutawayArt | undefined {
   for (const art of registered) if (art.cutaways?.[wireId] !== undefined) return art.cutaways[wireId];
   return undefined;
@@ -153,6 +239,12 @@ export function registeredCutaway(wireId: string): CutawayArt | undefined {
 /** The registered brand typeface, if any (the first registration to set one). */
 export function registeredBrandFont(): BrandFont | undefined {
   return registered.find((art) => art.font !== undefined)?.font;
+}
+
+/** The registered face for a jacket marking's font id, if any (the earliest registration to have it). */
+export function registeredMarkingFont(id: string): BrandFace | undefined {
+  for (const art of registered) if (art.markingFonts?.[id] !== undefined) return art.markingFonts[id];
+  return undefined;
 }
 
 export function registeredLogo(): LogoArt | undefined {
@@ -164,7 +256,7 @@ export function registeredTitleBlock(): TitleBlockText {
   const blocks = registered.map((art) => art.titleBlock).filter((t): t is TitleBlockText => t !== undefined);
   const notes = blocks.find((t) => t.notes !== undefined)?.notes;
   const tolerances = blocks.find((t) => t.tolerances !== undefined)?.tolerances;
-  const first = <K extends 'size' | 'organisation' | 'standard' | 'rights' | 'designer' | 'filePrefix' | 'paper' | 'titleBlock' | 'labelPreset' | 'labelQr' | 'labelQrUrl' | 'labelTemplate' | 'labelPrinter'>(key: K): Partial<Record<K, NonNullable<TitleBlockText[K]>>> => {
+  const first = <K extends 'size' | 'organisation' | 'standard' | 'rights' | 'designer' | 'filePrefix' | 'paper' | 'titleBlock' | 'studioBlock' | 'website' | 'labelPreset' | 'labelQr' | 'labelQrUrl' | 'labelTemplate' | 'labelPrinter'>(key: K): Partial<Record<K, NonNullable<TitleBlockText[K]>>> => {
     const found = blocks.find((t) => t[key] !== undefined && t[key] !== '')?.[key];
     return found === undefined ? {} : ({ [key]: found } as Record<K, NonNullable<TitleBlockText[K]>>);
   };
@@ -179,6 +271,8 @@ export function registeredTitleBlock(): TitleBlockText {
     ...first('filePrefix'),
     ...first('paper'),
     ...first('titleBlock'),
+    ...first('studioBlock'),
+    ...first('website'),
     ...first('labelPreset'),
     ...first('labelQr'),
     ...first('labelQrUrl'),
@@ -225,6 +319,7 @@ export function drawingArtProblems(raw: unknown): string[] {
   };
   for (const [id, f] of Object.entries(art.faces ?? {})) face('face', id, f);
   for (const [id, f] of Object.entries(art.plugs ?? {})) face('plug', id, f);
+  for (const [id, p] of Object.entries(art.profiles ?? {})) problems.push(...profileProblems(id, p));
   for (const [id, c] of Object.entries(art.cutaways ?? {})) {
     if (typeof c?.svg !== 'string' || typeof c.width !== 'number' || typeof c.height !== 'number') problems.push(`cutaway '${id}' needs svg, width and height`);
   }
@@ -236,8 +331,49 @@ export function drawingArtProblems(raw: unknown): string[] {
   if (art.font !== undefined) {
     for (const [slot, f] of [['regular', art.font.regular], ['bold', art.font.bold]] as const) {
       if (f === undefined && slot === 'bold') continue;
-      if (typeof f?.base64 !== 'string' || typeof f.family !== 'string' || typeof f.widths !== 'object' || f.widths === null || typeof f.embeddable !== 'boolean' || !['font/ttf', 'font/otf', 'font/woff2'].includes(f.mime)) problems.push(`the ${slot} font needs family, mime, base64 and widths`);
+      if (!faceOk(f)) problems.push(`the ${slot} font needs family, mime, base64 and widths`);
     }
   }
+  if (art.markingFonts !== undefined) {
+    if (typeof art.markingFonts !== 'object' || art.markingFonts === null || Array.isArray(art.markingFonts)) problems.push('markingFonts is an object keyed by font id');
+    else for (const [id, f] of Object.entries(art.markingFonts)) if (!faceOk(f)) problems.push(`the marking font '${id}' needs family, mime, base64 and widths`);
+  }
   return problems;
+}
+
+const ABSOLUTE_PATH = /^[MLHVZ0-9.\s,-]*$/;
+const pair = (v: unknown): boolean => Array.isArray(v) && v.length === 2 && v.every((n) => typeof n === 'number' && Number.isFinite(n));
+
+/** What a sheet cannot use in a profile, one sentence each. */
+function profileProblems(id: string, p: ProfileArt | undefined): string[] {
+  if (typeof p !== 'object' || p === null) return [`profile '${id}' is not an object`];
+  const out: string[] = [];
+  if (typeof p.label !== 'string' || p.label === '' || typeof p.src !== 'string' || p.src === '') out.push(`profile '${id}' needs a label and a src`);
+  if (p.units !== 'mm') out.push(`profile '${id}' is in mm (units: "mm")`);
+  const views = typeof p.views === 'object' && p.views !== null ? Object.entries(p.views) : [];
+  if (p.view !== 'top' && p.view !== 'side') out.push(`profile '${id}' view is top or side`);
+  else if (p.views?.[p.view] === undefined) out.push(`profile '${id}' has no ${p.view} view`);
+  for (const [name, v] of views) {
+    const at = `profile '${id}' ${name} view`;
+    if (name !== 'top' && name !== 'side') {
+      out.push(`profile '${id}' views are top and side, not ${name}`);
+      continue;
+    }
+    if (typeof v !== 'object' || v === null) {
+      out.push(`${at} is not an object`);
+      continue;
+    }
+    if (!Array.isArray(v.box) || v.box.length !== 4 || !v.box.every((n) => typeof n === 'number' && Number.isFinite(n)) || v.box[2] <= v.box[0] || v.box[3] <= v.box[1]) out.push(`${at} needs a box [minX, minY, maxX, maxY]`);
+    if (!pair(v.exit)) out.push(`${at} needs an exit [x, y]`);
+    if (v.mating !== undefined && !pair(v.mating)) out.push(`${at} mating is [x, y]`);
+    if (v.cableDir !== undefined && !pair(v.cableDir)) out.push(`${at} cableDir is [dx, dy]`);
+    if (v.legs !== undefined && !(Array.isArray(v.legs) && v.legs.every(pair))) out.push(`${at} legs are [[x, y], …]`);
+    const paths = [...(Array.isArray(v.fills) ? v.fills.map((f) => f?.d) : [undefined]), v.edges, ...(v.marks === undefined ? [] : [v.marks])];
+    if (!paths.every((d) => typeof d === 'string' && ABSOLUTE_PATH.test(d))) out.push(`${at} paths use absolute M L H V Z only`);
+  }
+  return out;
+}
+
+function faceOk(f: BrandFace | undefined): boolean {
+  return typeof f?.base64 === 'string' && typeof f.family === 'string' && typeof f.widths === 'object' && f.widths !== null && typeof f.embeddable === 'boolean' && ['font/ttf', 'font/otf', 'font/woff2'].includes(f.mime);
 }

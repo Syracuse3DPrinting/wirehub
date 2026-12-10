@@ -22,8 +22,8 @@ import { useMemo, useState, type JSX } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { IconFilter, IconStack2 } from '@tabler/icons-react';
-import { Button, Checkbox, Chip, DataTable, FilterChip, FilterMenu, Input, KeyValues, Page, PageBody, Popover, SidePanel, Toolbar, type DataColumn, type FilterGroup } from '@wirehub/editor-react';
-import { DESIGN_KIND_LABELS, DESIGN_KINDS, DESIGN_STATUSES, designKind, type DesignKind, type PartRoute } from '@wirehub/model';
+import { Button, Checkbox, Chip, DataTable, LifecycleChip, FilterChip, FilterMenu, Input, KeyValues, Page, PageBody, Popover, SidePanel, Toolbar, type DataColumn, type FilterGroup } from '@wirehub/editor-react';
+import { DESIGN_KIND_LABELS, DESIGN_KINDS, LIFECYCLE_LABELS, LIFECYCLE_STATES, designKind, isLifecycleState, lifecycleFromStatus, lifecycleOf, type DesignKind, type LifecycleState, type PartRoute } from '@wirehub/model';
 
 import type { CableListEntry } from '../cable-list.ts';
 import { offlineCopyFrom } from '../catalog.browser.ts';
@@ -35,7 +35,6 @@ import { cableListKey, loadCableList } from '../queries.ts';
 import { cablesRoute, type CableListSort, type CablesSearch } from '../router.tsx';
 import { EMPTY_PRIMARY, EmptyState } from '../shell/EmptyState.tsx';
 import { NewHubStrip } from '../shell/NewHubStrip.tsx';
-import { StatusChip } from '../shell/StatusChip.tsx';
 import { RouteChip } from '../shell/RouteChip.tsx';
 import { BulkTagBar, TagChips } from '../shell/DesignTags.tsx';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
@@ -79,14 +78,14 @@ function WireCell({ entry, className = '' }: { entry: CableListEntry; className?
 function NotesCell({ entry }: { entry: CableListEntry }): JSX.Element {
   return (
     <span className="flex min-w-0 items-center gap-1 overflow-hidden">
-      <StatusChip status={entry.status} />
+      <LifecycleChip lifecycle={lifecycleOf(entry)} quiet />
       {entry.kind === 'subassembly' ? (
         <span title="Sub-assembly: finished into a cable, never sold on its own" data-kind="subassembly" className="shrink-0 rounded-sm border border-line2 px-1 font-mono text-2xs leading-[14px] tracking-wide text-dim uppercase">
           sub
         </span>
       ) : null}
       <RouteChip route={entry.route} maker={entry.maker} />
-      <RevChip rev={entry.rev} unreleased={entry.unreleased} />
+      <RevChip rev={entry.rev} label={entry.revLabel} released={entry.revReleased} unreleased={entry.unreleased} />
       {(entry.features ?? []).map((f) => (
         <Chip key={f.text} title={f.title} className="shrink-0 whitespace-nowrap">
           {f.text}
@@ -101,9 +100,9 @@ function destinationText(entry: CableListEntry): string {
 }
 
 function MobileRow({ entry, dirty }: { entry: CableListEntry; dirty: boolean }): JSX.Element {
-  // retired designs read as muted everywhere they're shown, not just their
-  // badge — they only appear at all once the Status filter asks for them
-  const retired = entry.status === 'retired';
+  // obsolete designs read as muted everywhere they're shown, not just their
+  // badge — they only appear at all once the Lifecycle filter asks for them
+  const retired = lifecycleOf(entry) === 'obsolete';
   return (
     <div className={`flex h-full min-w-0 flex-col justify-center gap-1 border-b border-line px-3 py-2 ${retired ? 'opacity-60' : ''}`}>
       <span className="flex min-w-0 items-start gap-1.5">
@@ -160,7 +159,7 @@ function MobileRow({ entry, dirty }: { entry: CableListEntry; dirty: boolean }):
 function PlaceInMenu({ entry, targets }: { entry: CableListEntry; targets: readonly CableListEntry[] }): JSX.Element {
   const navigate = useNavigate();
   const [needle, setNeedle] = useState('');
-  const shown = targets.filter((t) => t.id !== entry.id && t.status !== 'retired' && entryMatches(t, needle)).slice(0, 40);
+  const shown = targets.filter((t) => t.id !== entry.id && lifecycleOf(t) !== 'obsolete' && entryMatches(t, needle)).slice(0, 40);
   return (
     <Popover
       align="start"
@@ -300,7 +299,7 @@ function columnsFor(dirtyIds: readonly string[], options: ColumnOptions): DataCo
       id: 'notes',
       header: 'Notes',
       width: 170,
-      sortValue: (r) => [r.status === 'active' ? '' : r.status, ...(r.features ?? []).map((f) => f.text)].join(' '),
+      sortValue: (r) => [lifecycleOf(r) === 'released' ? '' : LIFECYCLE_LABELS[lifecycleOf(r)], ...(r.features ?? []).map((f) => f.text)].join(' '),
       cell: (r) => <NotesCell entry={r} />,
     },
     { id: 'tags', header: 'Tags', width: 130, sortValue: (r) => (r.tags ?? []).join(' '), cell: (r) => <TagChips tags={r.tags} /> },
@@ -382,7 +381,8 @@ export function CablesRoute(): JSX.Element {
   const wire = search.wire ?? [];
   const board = search.board ?? [];
   const source = search.source ?? [];
-  const status = search.status ?? [];
+  // lifecycle states; an old link's status words (`retired`) read as theirs
+  const status: LifecycleState[] = [...new Set<LifecycleState>(((search.status ?? []) as string[]).map((v) => (isLifecycleState(v) ? v : lifecycleFromStatus(v))))];
   const tag = search.tag ?? [];
   const project = search.project ?? [];
   const route = search.route ?? [];
@@ -401,8 +401,8 @@ export function CablesRoute(): JSX.Element {
       if (project.length > 0 && !project.some((p: string) => projectDesigns.get(p)?.has(entry.id) === true)) return false;
       if (route.length > 0 && !route.includes(routeKey(entry.route))) return false;
       if (kind.length > 0 && !kind.includes(designKind(entry))) return false;
-      // retired designs stay out of the list unless the Status filter asks for them
-      if (status.length > 0 ? !status.includes(entry.status) : entry.status === 'retired') return false;
+      // obsolete designs stay out of the list unless the Lifecycle filter asks for them
+      if (status.length > 0 ? !status.includes(lifecycleOf(entry)) : lifecycleOf(entry) === 'obsolete') return false;
       if (needle === '') return true;
       // label, id, wire, board, tags — and every PN the cable answers to (drawing, lengths, parts)
       return entryMatches(entry, q);
@@ -411,7 +411,7 @@ export function CablesRoute(): JSX.Element {
   }, [entries, projectDesigns, q, dest.join('\u0000'), wire.join('\u0000'), board.join('\u0000'), source.join('\u0000'), status.join('\u0000'), tag.join('\u0000'), project.join('\u0000'), route.join('\u0000'), kind.join('\u0000')]);
 
   // retired designs are hidden by default — split the count instead of folding them into the denominator.
-  const retiredCount = useMemo(() => entries.filter((e) => e.status === 'retired').length, [entries]);
+  const retiredCount = useMemo(() => entries.filter((e) => lifecycleOf(e) === 'obsolete').length, [entries]);
   const nonRetiredTotal = entries.length - retiredCount;
   const countTotal = status.length > 0 ? entries.length : nonRetiredTotal;
   const countLabel = filtered.length === countTotal ? `${countTotal} designs` : `${filtered.length} of ${countTotal} designs`;
@@ -449,7 +449,7 @@ export function CablesRoute(): JSX.Element {
     { label: 'Destination end', options: destOptions, selected: dest, onChange: (next) => setSearch({ dest: next }) },
     { label: 'Wire', options: wireOptions, selected: wire, onChange: (next) => setSearch({ wire: next }) },
     { label: 'Board', options: boardOptions, selected: board, onChange: (next) => setSearch({ board: next }) },
-    { label: 'Status', options: [...DESIGN_STATUSES], selected: status, onChange: (next) => setSearch({ status: next }) },
+    { label: 'Lifecycle', options: [...LIFECYCLE_STATES], selected: status, onChange: (next) => setSearch({ status: next }), optionLabel: (s) => LIFECYCLE_LABELS[s as LifecycleState] ?? s },
     { label: 'Tags', options: tagOptions, selected: tag, onChange: (next) => setSearch({ tag: next }) },
     { label: 'Project', options: projectOptions, selected: project, onChange: (next) => setSearch({ project: next }), optionLabel: (id) => projectTitles.get(id) ?? id },
     { label: 'Route', options: [...ROUTE_OPTIONS], selected: route, onChange: (next) => setSearch({ route: next }), optionLabel: (r) => ROUTE_OPTION_LABELS[r as (typeof ROUTE_OPTIONS)[number]] ?? r },
@@ -493,11 +493,11 @@ export function CablesRoute(): JSX.Element {
             {showRetiredHint ? (
               <button
                 type="button"
-                onClick={() => setSearch({ status: [...new Set([...status, 'retired'])] })}
-                title="Show retired designs too — turns on the Status filter's Retired option"
+                onClick={() => setSearch({ status: [...new Set([...status, 'obsolete' as const])] })}
+                title="Show obsolete designs too — turns on the Lifecycle filter's Obsolete option"
                 className="border-0 bg-transparent p-0 font-mono text-2xs text-faint underline decoration-dotted hover:text-ink"
               >
-                {retiredCount} retired
+                {retiredCount} obsolete
               </button>
             ) : null}
           </span>
@@ -546,9 +546,9 @@ export function CablesRoute(): JSX.Element {
               onClose={() => setSelected(undefined)}
               chips={
                 <>
-                  <StatusChip status={chosen.status} />
+                  <LifecycleChip lifecycle={lifecycleOf(chosen)} />
                   <RouteChip route={chosen.route} maker={chosen.maker} />
-                  <RevChip rev={chosen.rev} unreleased={chosen.unreleased} />
+                  <RevChip rev={chosen.rev} label={chosen.revLabel} released={chosen.revReleased} unreleased={chosen.unreleased} />
                 </>
               }
               footer={
@@ -592,7 +592,7 @@ export function CablesRoute(): JSX.Element {
           columnsKey="designs"
           virtualize
           rowHeight={narrow ? MOBILE_ROW_HEIGHT : DESKTOP_ROW_HEIGHT}
-          rowClassName={(e) => (e.status === 'retired' ? 'is-muted' : undefined)}
+          rowClassName={(e) => (lifecycleOf(e) === 'obsolete' ? 'is-muted' : undefined)}
           rowTitle={(e) => e.label}
           card={(entry) => (
             <Link to="/cables/$id" params={{ id: entry.id }} className="block text-ink no-underline">

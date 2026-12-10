@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 6,
   "id": "vga-monitor-cable",
   "label": "HD15 → HD15, VGA monitor cable, 1.8 m",
   "productRef": "CBL-05001",
@@ -8,12 +8,32 @@
       {
         "id": "j1",
         "def": "hd15-male-vga",
-        "role": "source end"
+        "role": "source end",
+        "bonds": [
+          {
+            "pins": [
+              "5",
+              "10"
+            ],
+            "label": "GND",
+            "note": "Sync return is bonded to ground in the hood."
+          }
+        ]
       },
       {
         "id": "j2",
         "def": "hd15-male-vga",
-        "role": "display end"
+        "role": "display end",
+        "bonds": [
+          {
+            "pins": [
+              "5",
+              "10"
+            ],
+            "label": "GND",
+            "note": "Sync return is bonded to ground in the hood."
+          }
+        ]
       }
     ],
     "segments": [
@@ -279,17 +299,6 @@
     },
     {
       "a": {
-        "instance": "j1",
-        "terminal": "10"
-      },
-      "b": {
-        "instance": "j1",
-        "terminal": "5"
-      },
-      "note": "sync return bridged to ground in the hood"
-    },
-    {
-      "a": {
         "instance": "w1",
         "terminal": "pigtail:gnd",
         "end": "b"
@@ -299,17 +308,6 @@
         "terminal": "5"
       },
       "note": "foil and drain to ground"
-    },
-    {
-      "a": {
-        "instance": "j2",
-        "terminal": "10"
-      },
-      "b": {
-        "instance": "j2",
-        "terminal": "5"
-      },
-      "note": "sync return bridged to ground in the hood"
     }
   ],
   "src": "synthetic example: a VESA DDC VGA cable — RGB on 75 Ω mini-coax with each braid on its own return pin, H/V sync and DDC on plain cores, foil and drain to pin 5 at both ends, pin 10 bridged to 5, pin 9 (+5 V) not carried"

@@ -34,7 +34,8 @@ export interface StudioUser {
 export function actorName(user: Pick<StudioUser, 'name' | 'apiTokenId' | 'apiTokenName' | 'apiTokenScopes'> | undefined): string | undefined {
   if (user === undefined) return undefined;
   if (user.apiTokenId === undefined) return user.name;
-  const grant = user.apiTokenScopes?.includes('drafts:write') === true && !user.apiTokenScopes.includes('catalog:write') ? ' (agent draft grant)' : '';
+  const narrow = user.apiTokenScopes !== undefined && !user.apiTokenScopes.includes('catalog:write');
+  const grant = narrow && user.apiTokenScopes?.includes('drafts:write') === true ? ' (agent draft grant)' : narrow && user.apiTokenScopes?.includes('tools:run') === true ? ' (agent tool grant)' : '';
   return `${user.name} via token ${user.apiTokenName ?? user.apiTokenId.slice(0, 8)}${grant}`;
 }
 

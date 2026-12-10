@@ -13,7 +13,7 @@ no purchasing, invoicing or accounting.
   dimension: **count** (`ea`), **length** (entered in `mm`, `cm`, `m`, `in` or `ft`, kept in mm) or
   **mass** (`g`, `kg`, `oz`, `lb`, kept in g) or **volume** (`ml`, `l`, kept in ml: resin). Wire
   defaults to length, everything else to count.
-  A lot may carry a lot or reel code, a supplier and the supplier's reference, a unit cost and a
+  A lot may carry a lot or reel code, a supplier and the supplier's reference, a unit cost with its currency (entered beside the cost; the hub currency by default) and a
   note. These details can be corrected after receipt (**Details…** on a lot); the quantity cannot,
   except through a movement.
 - The **ledger** lists every movement: receive, move, split, adjust (with a reason), consume,
@@ -48,11 +48,16 @@ open builds, already used by them, and short. Lots counted another way (a reel w
 measured) are shown, never added in. A short item carries a make/buy hint from its record's
 route; without a route, a design is assumed made and a part bought, and the hint says so.
 
+A build is made to a saved revision: the Build strip's **Rev** picks it (the latest save by
+default, or the working copy), the shortages are worked out from that revision, and **Reserve**
+pins the reservation to it (`rev`), so its finished units are tested against it.
+
 Reserving holds counted and weighed stock oldest-first. Length is held cut by cut, each cut from
 one lot (best fit), so a reservation never promises a cut that would span two reels. What cannot
 be held stays short on the reservation. Consuming takes stock out per finished unit (counted parts
 whole) or per named lot; a cut-off goes back onto its reel with **Return**; **Release** frees what
-is still held. A reservation with nothing left held closes. After the last unit is finished,
+is still held. A reservation with nothing left held closes once every unit is recorded; until then
+it stays open, so **Finish units** can still record them. **Release** of everything closes it at once. After the last unit is finished,
 **Return leftover…** remains available on the completed batch in the design's Build panel and
 **Inventory → Made**; it returns material to the original named lot.
 
@@ -63,6 +68,12 @@ batch keeps serials, code, time and note, and with *put in stock* the good units
 counted lot of the design, coded with the batch. Once every unit is done, whatever is still held is
 let go and the reservation closes; until then it stays open even if its holds ran out.
 
+**Receive batch…** (the Build panel) records finished units made elsewhere, such as by a contract
+maker whose parts the hub never holds: a batch of the design built to a saved revision (the latest
+by default; a design never saved is refused), with a batch code and optional serials. It takes no
+parts from stock; with *put in stock* the units are received as a counted lot of the design. The
+batch and each of its units carry the revision, so their test results are checked against it.
+
 ## Offers, cost and wire waste (optional)
 
 A library record may carry **dated supplier offers** (its *Offers* section, or *Supplier offer…*
@@ -70,11 +81,15 @@ in its Add menu): supplier, their number, price and currency per a unit, the pac
 day. Every part but the supplier is optional, and an offer is never changed: a newer price is a
 newer offer, and the newest one per supplier (on or before today) is the current one.
 
-When anything is priced, the build view adds a **Cost** column and one footer line. What comes from
-stock is priced at its lots' own unit costs, oldest received first; what must be bought, at the
-cheapest current offer (in whole packs when it names one), else the record's catalog `cost`. A line
-with no price, or whose prices mix currencies, is *unpriced* and left out of the total; totals are
-kept per currency (no exchange rates are applied). An open need is priced on its floor (`≥`).
+When anything is priced, the build view adds a **Stock cost** column and a footer with two figures.
+**Stock cost**: what comes from stock is priced at its lots' own unit costs, oldest received first;
+what must be bought, at the planning price. **Planning cost**: the BOM's own roll-up at the build
+quantity, the figure the BOM and the product lineup show. The planning price is one resolution order
+(`docs/interop.md`, "Costing"): the newest dated offer on or before today, in whole packs when it
+names one, else the record's catalog `cost` at its break and at least its minimum order. A line with
+no price, or whose prices mix currencies, is *unpriced* and left out of the total; totals are kept per
+currency. A module's cost conversion (`fx-rates`: the design's saved reference rates) adds one
+converted figure on hover. An open need is priced on its floor (`≥`).
 
 For each wire whose cuts are known, the build also projects where the length goes (hover the
 *Needed* cell): the cuts, the per-cut allowance and scrap, the cuts placed on free reels (best fit,
@@ -127,13 +142,29 @@ transactions are pure over the store, so the store runs the failed one again (tw
 that keeps losing answers **409** "try again". Nothing is ever half-written, and a deadlock is never
 a 500.
 
+A serial is unique per item: a batch naming a serial an earlier batch of the same item carries is
+refused (409). On Postgres a key on `inv_unit_serial` holds this even for two batches committed at
+the same moment, and the same table finds a unit by serial without reading every batch.
+
+## Designs renamed or deleted
+
+The inventory names a design by id. When a design is **renamed**, its lots, ledger lines,
+reservations (and the lines of builds placing it as a sub-assembly), batches, serials, unit test
+results and supplier offers follow the new id: on the database backend in the catalog commit's own
+transaction, on files once the catalog has committed (a crash in between leaves them on the old id,
+and the rename's answer says so when the follow-up fails). A rename onto an id the
+inventory still has records under is refused (409). A design the inventory has any record of
+(stock, a reservation, a batch, stock history or a test result) cannot be **deleted** (409): set
+its status to Retired instead.
+
 ## Where it is kept
 
 The inventory has its own storage seam (`apps/studio/server/inventory/store.ts`): the file backend
 keeps it under the data directory (`.inventory/state.json`, the append-only `ledger.jsonl` and `offers.json`,
 never part of the catalog or its git export); the database backend keeps it in its own tables
-(migrations `0028_inventory.sql`, `0032_inventory_batches.sql`, `0033_inventory_volume.sql`, `0034_unit_tests.sql` and `0035_inventory_offers.sql`, row-level security per
-organisation; the app may only insert into the ledger, the batches and the unit test results). Unit test results are
+(migrations `0028_inventory.sql`, `0032_inventory_batches.sql`, `0033_inventory_volume.sql`, `0034_unit_tests.sql`, `0035_inventory_offers.sql`, `0036_inventory_serials_rename.sql` and `0037_inventory_rename_offers.sql`, row-level security per
+organisation; the app may only insert into the ledger, the batches, their serials and the unit test results, which change only
+when a design is renamed, through `studio.inv_rename_design`). Unit test results are
 `.inventory/unit-tests.jsonl` on files. It is not catalog data:
 no change set, history entry or catalog export carries it. Back it up with the data directory or
 the database.
@@ -144,7 +175,8 @@ the database.
 `PATCH|DELETE /api/inventory/locations/:id`, `POST /api/inventory/receive`,
 `GET|PATCH /api/inventory/lots/:id`, `POST /api/inventory/lots/:id/move|adjust`,
 `GET /api/inventory/items/:kind/:id`, `GET /api/inventory/movements`,
-`GET /api/inventory/builds/:design?qty=&perCutMm=&pct=&explode=1&rev=`,
+`GET /api/inventory/builds/:design?qty=&perCutMm=&pct=&explode=1&rev=` (answers the saved `revisions` too),
+`POST /api/inventory/builds/:design/receive`,
 `GET|POST /api/inventory/reservations`, `GET /api/inventory/reservations/:id`,
 `POST /api/inventory/reservations/:id/consume|return|release|complete`,
 `GET|POST /api/inventory/batches` (`?item=kind:id`, `?reservation=`),
@@ -155,7 +187,9 @@ the database.
 A build answers `sourcing` beside its lines: per line `cost` (`parts` from stock, an offer or the
 catalog, `amount` and `currency` when whole, `atLeast`, `reason`) and, for cut stock, `waste`
 (`cut`, `allowance`, `scrap`, `fromStock`, `drop`, `buy`, `packs`, `pack`, `leftover`); `totals` per
-currency and the `unpriced` count. An offer is `{ item, supplier, offeredOn?, price?, currency?,
+currency and the `unpriced` count; `planning` (`unit`, `build`, `currency`, `buildQty`, `unpriced`,
+`foreign`), the BOM's planning cost at this quantity; `converted` when a module converts the totals.
+An offer is `{ item, supplier, offeredOn?, price?, currency?,
 unit, pack?, supplierRef?, note? }` (`offeredOn` defaults to today).
 
 A build also answers `massEstimate: { g, bound, missing }`, one unit's derived mass (`docs/mass.md`);
@@ -165,7 +199,15 @@ record's `mass`. `measured` is never changed, and neither figure goes into an ex
 
 `complete` takes `{ units, failed?, serials?, batchCode?, measured?: { durationS?, unitMassG? },
 into?, note? }` with the reservation's `If-Match`; `POST /batches` takes the same plus `item`,
-`variant?` and `consume: [{ lot, qty, unit }]`. `PATCH /lots/:id` takes any of `lotCode`,
+`variant?`, `rev?` (a design's saved revision) and `consume: [{ lot, qty, unit }]`.
+`POST /reservations` takes `{ design, qty?, rev?, label?, prefer?, partial?, explode?, perCutMm?, pct? }`
+(`rev`: the saved revision built to; without it a working copy equal to the latest save is pinned to that save).
+`POST /builds/:design/receive` takes the batch fields plus `rev?` (default: the latest saved; 409
+when there is none) and consumes nothing. Any inventory write and `POST /api/units/:unit/tests` take
+`?dryRun=1`: the rules run and are rolled back, the answer is `{ dryRun: true, status, body }` and
+nothing is written (offers refuse a dry run with 400). Inventory and unit requests do not ride in
+`POST /api/batch` (400): they are their own transactions and could not be rolled back with the
+batch's one commit. `PATCH /lots/:id` takes any of `lotCode`,
 `supplier`, `supplierRef`, `unitCost` (with `unit`, the unit the price is per), `currency`, `note`
 (`null` clears) and needs `If-Match` (428 without it).
 

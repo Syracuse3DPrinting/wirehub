@@ -339,7 +339,7 @@ function buildModel(wire: WireDefinition, cs: CrossSection, options: WireModelOp
   const show = options.show ?? 'both';
   const radial = Math.max(0, options.explode?.radialMm ?? 0);
   const axial = Math.max(0, options.explode?.axialMm ?? 0);
-  // a figure-8's legs are moulded side by side: they never lay up
+  // a figure-8's legs are molded side by side: they never lay up
   const twist = options.twist === true && cs.outline === undefined;
   const layInferred = options.layLengthMm === undefined || options.layLengthMm <= 0;
   const lay = layInferred ? 16 * cs.odMm : (options.layLengthMm as number);

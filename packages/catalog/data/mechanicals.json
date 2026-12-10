@@ -15,10 +15,10 @@
   },
   {
     "id": "overmold-y",
-    "label": "Moulded Y splitter body",
+    "label": "Molded Y splitter body",
     "partNumber": "MEC-00001",
     "kind": "shell",
-    "src": "generic overmoulded Y breakout body; synthetic example"
+    "src": "generic overmolded Y breakout body; synthetic example"
   },
   {
     "id": "heatshrink-6mm",

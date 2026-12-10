@@ -44,7 +44,7 @@ randomness, no external resource (no `<image>` link, no `<foreignObject>`, no we
 | Deliberate cut end | a small cut glyph (an NC fate or a floating end a design note explains), with a footnote number |
 | Discrete component | an IEC-style symbol (resistor, capacitor, polarised capacitor, generic box) sitting on its path, labelled `r1 · 150 Ω` |
 | PCBA internal link | a thin dashed line inside the block, with an annotation |
-| Breakout | a mould outline over the trunk's end, legs running out to their plugs (section 6) |
+| Breakout | a mold outline over the trunk's end, legs running out to their plugs (section 6) |
 | Cross-section | the trunk stock's cutaway as an inset under the trunk column |
 | Design notes | numbered footnotes; a note that names a terminal prints its number at that terminal |
 
@@ -105,12 +105,12 @@ when a render with art throws.
 
 ## 6. Breakouts
 
-A breakout on the trunk draws as a **mould** outline reaching back over the trunk band's end
+A breakout on the trunk draws as a **mold** outline reaching back over the trunk band's end
 (`breakoutInset`) and past its pigtail slots (`breakoutPad`). Each trunk element shows its
-fate at the mould: `through` runs straight across and out on its leg; `terminated` ends on a
-solder dot inside the mould; `nc` is cut back with its reason as a footnote. A connector the
-mould houses (a jack inset in it) draws inside the outline as itself, its opening facing the
-way the legs run (`DiagramMouldJack`). Starter example: `dc-y-splitter`.
+fate at the mold: `through` runs straight across and out on its leg; `terminated` ends on a
+solder dot inside the mold; `nc` is cut back with its reason as a footnote. A connector the
+mold houses (a jack inset in it) draws inside the outline as itself, its opening facing the
+way the legs run (`DiagramMoldJack`). Starter example: `dc-y-splitter`.
 
 ## 7. Tests
 

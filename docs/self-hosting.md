@@ -376,6 +376,7 @@ The variables most people set in `.env` (every one is explained in `.env.example
 | `COMPOSE_PROFILES` | — | optional parts: `backup`, `pdf` (comma separated) |
 | `WIREHUB_IMAGE` | the release `compose.yaml` came from | another tag, or a locally built image |
 | `WIREHUB_TRUST_PROXY` | — | `1` behind a reverse proxy you trust |
+| `WIREHUB_TRUST_PROXY_HOPS` | `1` | how many proxies in front append to `X-Forwarded-For`; the client is that many entries from the right |
 | `TZ` | `UTC` | log timestamps, backup and job schedules |
 
 #### What lives where
@@ -394,7 +395,7 @@ cap or another container.
 | `WIREHUB_ALLOW_FILES_IN_PROD` | part of the same guard |
 | `WIREHUB_BACKEND` | which store holds the settings themselves |
 | `WIREHUB_ORG` | which organisation's settings to read |
-| `WIREHUB_TRUST_PROXY` | decides who a client is (rate limits, origins) for every request, sign-in included; a security boundary of the network around the app |
+| `WIREHUB_TRUST_PROXY`, `WIREHUB_TRUST_PROXY_HOPS` | decide who a client is (rate limits, origins) for every request, sign-in included; a security boundary of the network around the app |
 | `AUTH_ENABLED` | whether anyone may edit without signing in; turning it off from inside the app would be an escalation |
 | `AUTH_DATA_DIR` | a path in a volume |
 | `BETTER_AUTH_SECRET` | signs every session; generated into the `secrets` volume |
@@ -421,7 +422,7 @@ cap or another container.
 | `WIREHUB_GIT_MIRROR_PATH`, `WIREHUB_GIT_MIRROR_DIR` | a repository mounted into the worker, its working clone's path |
 | `WIREHUB_BACKUP_MARKER`, `WIREHUB_BACKUP_DIR` | paths of the backup volumes |
 | `BACKUP_REPOSITORY`, `BACKUP_REPOSITORY_PASSWORD`, `BACKUP_AWS_ACCESS_KEY_ID`, `BACKUP_AWS_SECRET_ACCESS_KEY`, `BACKUP_SCHEDULE` | read by `backup-init` on first start; afterwards Backrest's own UI is where they change |
-| `BACKUP_DUMP_AT`, `BACKUP_KEEP_DUMPS`, `BACKUP_CHECK_DAY`, `BACKUP_MIRROR_INTERVAL` | read by the `backup-dump` and `backup-mirror` containers, which have no database of settings |
+| `BACKUP_DUMP_AT`, `BACKUP_KEEP_DUMPS`, `BACKUP_CHECK_DAY`, `BACKUP_MIRROR_INTERVAL`, `BACKUP_MIRROR_MAX_DELETE` | read by the `backup-dump` and `backup-mirror` containers, which have no database of settings |
 | `BACKREST_BIND`, `BACKREST_PORT` | Backrest's published port |
 | `WIREHUB_GIT_AUTOCOMMIT`, `WIREHUB_GIT_DIR`, `WIREHUB_GIT_REMOTE`, `WIREHUB_GIT_BRANCH` (and their old `STUDIO_*` names) | the file backend's git export, which pulls before the server starts |
 | `WIREHUB_SECRETS_DIR` | where the startup writes the secrets |
@@ -442,13 +443,14 @@ but is no longer in the default `compose.yaml`.
 | | `WIREHUB_TOKEN_READS_PER_MINUTE`, `WIREHUB_TOKEN_WRITES_PER_MINUTE`, `WIREHUB_TOKEN_WRITES_PER_DAY` | API token budgets, tuned to how the hub's scripts work (new; were fixed) |
 | Integrations (owner) | `WIREHUB_STORE_HIDE_UNREVIEWED`, `WIREHUB_STORE_ALLOW_USER_SOURCES` | the hub's trust policy for the catalog store, read at each request |
 | | `WIREHUB_PDF_ENGINE_TIMEOUT_MS` | a tuning of the engine, read at each print |
+| | `WIREHUB_WEBHOOK_ALLOW_PRIVATE` | event webhooks may go to private, loopback and tailnet receivers (off: public addresses only; the stack's own services stay refused; `docs/webhooks.md`), read at each save and delivery |
 | | `WIREHUB_GIT_MIRROR_URL`, `WIREHUB_GIT_MIRROR_BRANCH`, `WIREHUB_GIT_MIRROR_CRON`, `WIREHUB_GIT_MIRROR_USER`, `WIREHUB_GIT_MIRROR_TOKEN`\*, `WIREHUB_GIT_MIRROR_SSH_KEY`\*, `WIREHUB_GIT_MIRROR_KNOWN_HOSTS` | a remote and its credentials need no mount; the worker re-schedules when they change |
 | Jobs & limits (editor) | `WIREHUB_CONVERT_WINDOW` | when the night's model builds run; the worker re-schedules |
 | | `WIREHUB_IMPORT_MAX_MB` | the largest import file, read at each upload |
 | | `WIREHUB_BACKUP_MAX_AGE_HOURS` | when a backup counts as stale for the health check and the backup watch (new; was fixed at 30) |
 | | `WIREHUB_WEBHOOK_BACKOFF` | seconds to wait before each retry of a failed event webhook, comma-separated, at most five (default `30,120,600,3600,21600`; `docs/webhooks.md`); an environment variable only, there is no Settings field for it |
 
-| Module settings (owner) | each installed module's declared settings, for example the optional suppliers module's `WIREHUB_SUPPLIERS_PROVIDERS`, `WIREHUB_SUPPLIERS_MOUSER_KEY`\*, `WIREHUB_SUPPLIERS_DIGIKEY_CLIENT_ID`\*, `WIREHUB_SUPPLIERS_DIGIKEY_CLIENT_SECRET`\*, `WIREHUB_SUPPLIERS_DIGIKEY_ACCOUNT_ID`\*, `WIREHUB_SUPPLIERS_LCSC_KEY`\*, `WIREHUB_SUPPLIERS_LCSC_SECRET`\* | a module's API keys and switches are the owner's account details, entered per organisation and changed without a redeploy; the module reads them at its next lookup, in the app and the worker (`docs/modules.md`, "Module settings") |
+| Module settings (owner) | each installed module's declared settings, for example the built-in suppliers module's `WIREHUB_SUPPLIERS_PROVIDERS`, `WIREHUB_SUPPLIERS_MOUSER_KEY`\*, `WIREHUB_SUPPLIERS_DIGIKEY_CLIENT_ID`\*, `WIREHUB_SUPPLIERS_DIGIKEY_CLIENT_SECRET`\*, `WIREHUB_SUPPLIERS_DIGIKEY_ACCOUNT_ID`\*, `WIREHUB_SUPPLIERS_LCSC_KEY`\*, `WIREHUB_SUPPLIERS_LCSC_SECRET`\* | a module's API keys and switches are the owner's account details, entered per organisation and changed without a redeploy; the module reads them at its next lookup, in the app and the worker (`docs/modules.md`, "Module settings") |
 
 \* a secret: write-only and encrypted in Settings. In the environment each
 can also be given as a file (`NAME_FILE`).
@@ -477,7 +479,15 @@ account endpoints 100 per 10 seconds), in production. A throttled request gets
 HTTP 429 with a `Retry-After` header (seconds) and "Too many attempts, try again
 in N s"; a script should wait that long, not retry in a loop. Without
 `WIREHUB_TRUST_PROXY` behind a proxy, every client shares one address and so
-one budget. Bad API tokens have their own budget: 10 refusals a minute, then
+one budget. With it, the client is the right-most `X-Forwarded-For` entry your
+proxy appended (`WIREHUB_TRUST_PROXY_HOPS`, default 1: one proxy; set 2 when a
+CDN or a second proxy appends too). Entries further left were sent by the client
+itself and never count, so nobody can pose as another address to get it
+throttled. `X-Forwarded-Proto` and `X-Forwarded-Host` (the address a sign-in's
+origin check and the cross-site write check compare against) are read by the
+same rule: the entry `WIREHUB_TRUST_PROXY_HOPS` from the right. A proxy that
+overwrites them (Traefik and Caddy do by default) leaves one entry,
+which is the one read; one that appends must be counted in the hops. Bad API tokens have their own budget: 10 refusals a minute, then
 15 minutes of refusals.
 
 **Scripts and agents** use the same API with a personal API token (the key
@@ -579,7 +589,11 @@ and set:
 
 **Without object storage:** `WIREHUB_BLOBS=fs:/data/blobs` keeps uploaded
 bytes in the `blobs` volume instead (delete the `bundled-s3` blocks too). A
-fallback for machines that cannot run Garage, not the recommended setup.
+fallback for machines that cannot run Garage, not the recommended setup. The
+backup profile covers it the same way as a bucket: `backup-mirror` reads the
+`blobs` volume (mounted read-only) instead of S3, so the uploads are in every
+snapshot and blob clean-up works as with S3 (the backups volume holds a second
+copy of the files, as it does of a bucket).
 
 ### Why Garage
 
@@ -611,13 +625,22 @@ geometry and current stored SVG bytes; importing art may sanitize those bytes, s
 verify the active link's key rather than an earlier source-pack key. Neither a
 startup nor a metadata-only anchor edit silently upgrades a legacy painting key.
 
+The default reader's painting is at revision `board-texture-3`: it also leaves off
+flat, colourless sheets lying on the board's top or bottom face inside its outline
+(a soldermask or silkscreen exported as plain faces and split into islands, which
+the reader cannot name and which otherwise hid that face's art behind plain
+white). Keys made with the previous revision still rebuild exactly as they were
+(`exporter-2`); the next re-key of such a link — a Gerber or artwork import for the
+board, or a pack install's re-key sweep — moves it to the current revision even
+when the art is unchanged, and the model-cache job then builds it.
+
 ## History and the git mirror
 
 **History.** Every save is a change set in the database: who made it, when,
 its message, and every record it changed with its state before and after.
 The studio shows it — **History** in the rail lists the hub's changes
-(filter by person, date and kind), and the History button of a cable (beside
-its revision chip) or a library record lists that record's changes, opens
+(filter by person, date and kind), and a cable's revision chip (its Changes
+section) or a library record's History tab lists that record's changes, opens
 each to a field-by-field diff, and **restores** an earlier state. A restore is
 a new change set by the person who asked, checked like any edit (the record's
 edit lock, its validation, and the version they were looking at): history is
@@ -802,7 +825,7 @@ UI on port 9898, `127.0.0.1` unless `BACKREST_BIND` says otherwise).
 | --- | --- |
 | `backup-init` | one-shot: stages the scripts below from the image, keeps the repository password (`restic_password`), and on first start configures Backrest: one repository and one plan |
 | `backup-dump` | `pg_dump -Fc` of the database into the `backups` volume as the read-only role `studio_ro`, at start and daily at `BACKUP_DUMP_AT` (keeps `BACKUP_KEEP_DUMPS`), each with a row-count file; once a week (`BACKUP_CHECK_DAY`) it restores the newest dump into a scratch database and compares the counts |
-| `backup-mirror` | an rclone mirror of the bucket with the **read-only** key, every `BACKUP_MIRROR_INTERVAL` seconds |
+| `backup-mirror` | an rclone mirror of the blob store into the `backups` volume, every `BACKUP_MIRROR_INTERVAL` seconds: the bucket with the **read-only** key, or with `WIREHUB_BLOBS=fs:/data/blobs` the `blobs` volume (read-only). Uploads first: a run that would delete more than `BACKUP_MIRROR_MAX_DELETE` of them (default: a quarter of those mirrored, at least 100) stops. Then the rebuildable `derived/` prefix (built 3D models, thumbnails, document renders, tool-pack outputs), with no limit, so a converter upgrade that expires every built model does not stop the mirror; `BACKUP_MIRROR_DERIVED=skip` leaves that prefix out (a smaller backup; see "Restore"). Each run's outcome goes to `blob-mirror.status`, each success to `blob-mirror.history`: the worker's backup watch alerts on a failed or stopped mirror (and fails its job), and counts an upload as backed up — so blob clean-up may later delete it — only once a successful run copied it before a snapshot |
 | `backrest` | snapshots `/sources` — the dump and mirror, and the `catalog`, `auth` and `packs` volumes — on `BACKUP_SCHEDULE` (daily at 03:00), keeping 7 daily, 4 weekly and 12 monthly, with a weekly prune and check |
 
 **Where the snapshots go.** `BACKUP_REPOSITORY` (read on first start; change
@@ -844,11 +867,20 @@ Backrest asks the first visitor of its UI to create a login. Notifications
 
    `pg-restore.sh` replaces the database with the newest dump (or the one you
    name) and checks every table's row count against the count taken with it;
-   `blob-restore.sh` copies the bucket mirror back with the app's key.
+   `blob-restore.sh` copies the bucket mirror back with the app's key. With
+   `WIREHUB_BLOBS=fs:/data/blobs` run it in the worker instead, which mounts
+   the `blobs` volume read-write:
+   `docker compose run --rm --no-deps --entrypoint sh worker /run/wirehub/backup/blob-restore.sh`.
 4. Sign in with the accounts of the restored hub.
 
-After a restore the worker rebuilds the imported 3D models on its next start
-(they are never in a backup: they are rebuilt from their sources).
+With the default `BACKUP_MIRROR_DERIVED=copy` the built 3D models, renders and
+tool-pack outputs come back with the uploads. A mirror made with `skip` has
+none of them, while the restored database still lists them: before starting
+the app, clear the cache rows so the worker rebuilds the models (and the app
+the thumbnails and document renders) —
+`docker compose exec postgres psql -U wirehub -d wirehub -c 'DELETE FROM studio.derived_blob'`
+(your own Postgres: the same statement as the database owner). Outputs of past
+tool-pack runs stay listed but cannot be downloaded; run the op again.
 
 **Blob clean-up and backups.** The worker deletes an uploaded file nothing uses
 any more only after a backup that holds it has completed: it reads that from

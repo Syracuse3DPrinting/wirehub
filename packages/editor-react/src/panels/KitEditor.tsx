@@ -7,7 +7,9 @@
  * parts, never the kit.
  */
 
-import { KIT_PART_KINDS, KIT_SKU, kitPartExists, type Db, type KitPartKind } from '@wirehub/model';
+import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
+import { KIT_PART_KINDS, KIT_SKU, itemTypes, kitPartExists, type Db, type KitPartKind } from '@wirehub/model';
+import { pickerLifecycle, ShowObsoleteToggle, useShowObsolete } from '../picker-lifecycle.tsx';
 import { wireDisplayName } from '@wirehub/docs';
 import { useMemo, type JSX } from 'react';
 
@@ -35,10 +37,27 @@ export const KIT_PART_LABEL: Record<KitPartKind, string> = {
   mechanical: 'Shell / hardware',
   component: 'Component',
   wire: 'Wire',
+  item: 'Item',
 };
 
-/** Every record of one kind, as picker options. */
-export function kitPartOptions(db: Db, kind: KitPartKind): PickOption[] {
+/** A kit part option, marked when its record is Obsolete (hidden unless shown). */
+export type KitPartOption = PickOption & { obsolete?: true };
+
+/** Every record of one kind, as picker options; a Superseded or Obsolete one says so in its hint. */
+export function kitPartOptions(db: Db, kind: KitPartKind): KitPartOption[] {
+  const marked = (record: Parameters<typeof pickerLifecycle>[1], option: PickOption): KitPartOption => {
+    const { lifecycle, note } = pickerLifecycle(db, record);
+    if (note === undefined || lifecycle === 'draft' || lifecycle === 'released') return option;
+    return { ...option, hint: [option.hint, note].filter((t) => t !== undefined && t !== '').join(' · '), ...(lifecycle === 'obsolete' ? { obsolete: true as const } : {}) };
+  };
+  if (kind === 'item') {
+    const types = itemTypes(db);
+    return (db.items ?? []).map((item) => marked(item, {
+      value: item.id,
+      label: item.label,
+      hint: [types.find((t) => t.id === item.type)?.label ?? item.type, item.partNumber].filter((bit) => bit !== undefined && bit !== '').join(' · '),
+    }));
+  }
   const records: readonly { id: string; label: string; partNumber?: string }[] =
     kind === 'connector'
       ? db.connectors
@@ -49,7 +68,7 @@ export function kitPartOptions(db: Db, kind: KitPartKind): PickOption[] {
           : kind === 'component'
             ? db.components
             : db.wires;
-  return records.map((record) => ({
+  return records.map((record) => marked(record as Parameters<typeof pickerLifecycle>[1], {
     value: record.id,
     // never the manufacturer here — it stays inside the wire's own detail view
     label: kind === 'wire' ? wireDisplayName(db, record.id) : record.label,
@@ -64,9 +83,10 @@ export function KitEditor(props: KitEditorProps): JSX.Element {
   const setLabel = (label: string): void => onChange({ ...draft, label });
 
   const options = useMemo(
-    () => Object.fromEntries(KIT_PART_KINDS.map((kind) => [kind, kitPartOptions(db, kind)])) as Record<KitPartKind, PickOption[]>,
+    () => Object.fromEntries(KIT_PART_KINDS.map((kind) => [kind, kitPartOptions(db, kind)])) as Record<KitPartKind, KitPartOption[]>,
     [db],
   );
+  const [showObsolete] = useShowObsolete();
   const skuProblem = draft.sku.trim() === '' || KIT_SKU.test(draft.sku.trim()) ? undefined : 'A SKU reads like KIT-00101-00.';
   return (
     <>
@@ -88,7 +108,7 @@ export function KitEditor(props: KitEditorProps): JSX.Element {
         <SrcField value={draft.src} onChange={(value) => set('src', value)} />
       </FormSection>
 
-      <FormSection title="Parts" right={<span className="cs-count">{draft.lines.filter((line) => line.def !== '').length}</span>}>
+      <FormSection title="Parts" right={<><ShowObsoleteToggle /> <span className="cs-count">{draft.lines.filter((line) => line.def !== '').length}</span></>}>
         <table className="cs-rows cs-kit-rows">
           <thead>
             <tr>
@@ -109,23 +129,18 @@ export function KitEditor(props: KitEditorProps): JSX.Element {
               return (
                 <tr key={index} className={classes(missing && 'is-bad')}>
                   <td>
-                    <select
+                    <Select
                       aria-label={`line ${index + 1} kind`}
                       value={line.kind}
-                      onChange={(event) => lines({ type: 'update', index, patch: { kind: event.target.value as KitPartKind, def: '' } })}
-                    >
-                      {KIT_PART_KINDS.map((kind) => (
-                        <option key={kind} value={kind}>
-                          {KIT_PART_LABEL[kind]}
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={(value) => lines({ type: 'update', index, patch: { kind: value as KitPartKind, def: '' } })}
+                      options={KIT_PART_KINDS.map((kind) => ({ value: kind, label: KIT_PART_LABEL[kind] }))}
+                    />
                   </td>
                   <td className="cs-pick-cell">
                     <span className="cs-kit-part">
                       <Pick
                         ariaLabel={`line ${index + 1} part`}
-                        options={options[line.kind]}
+                        options={showObsolete ? options[line.kind] : options[line.kind].filter((o) => o.obsolete !== true || o.value === line.def)}
                         value={line.def}
                         placeholder="Pick a part"
                         onChange={(value) => lines({ type: 'update', index, patch: { def: value } })}
@@ -153,15 +168,16 @@ export function KitEditor(props: KitEditorProps): JSX.Element {
                     />
                   </td>
                   <td>
-                    <select
+                    <Select
                       aria-label={`line ${index + 1} stock`}
-                      value={line.stock}
-                      onChange={(event) => lines({ type: 'update', index, patch: { stock: event.target.value as KitLineRow['stock'] } })}
-                    >
-                      <option value="">Any</option>
-                      <option value="coax">Coax</option>
-                      <option value="bonded">Bonded multi-core</option>
-                    </select>
+                      value={toNone(line.stock)}
+                      onValueChange={(value) => lines({ type: 'update', index, patch: { stock: fromNone(value) as KitLineRow['stock'] } })}
+                      options={[
+                        { value: NONE, label: 'Any' },
+                        { value: 'coax', label: 'Coax' },
+                        { value: 'bonded', label: 'Bonded multi-core' },
+                      ]}
+                    />
                   </td>
                   <td className="cs-center">
                     <input

@@ -41,10 +41,11 @@ the image are already available; domain catalog data is installed only when sele
 setup. Optional runtime modules appear in the Store only after a publisher ships a signed
 bundle in a configured index. Having a module package in the source repository does not
 publish it or install it. Official Pages publication includes the bundled domain catalog
-packs and an explicit allowlist of optional runtime modules: **suppliers**, **FX reference
-rates**, and **standard work**. Runtime bundles are built only when the publisher signing
-key is configured, and signed using the same public publisher root recorded in the index.
-Publishing does not register these modules as built-ins or install them on any deployment.
+packs and an explicit allowlist of runtime modules: **suppliers**, **FX reference
+rates**, and **standard work**, for images older than the ones that build them in (an image
+that builds a module in refuses an uploaded copy of it, so a hub never runs two). Runtime
+bundles are built only when the publisher signing key is configured, and signed using the
+same public publisher root recorded in the index.
 If a module is absent, check store availability and review filters, or obtain its signed
 bundle from the publisher. The code badge describes the index's advertised version;
 the downloaded install preview remains authoritative and asks for owner consent to run code.
@@ -127,6 +128,7 @@ fieldbus-1.4.0/
   CHANGELOG.md
   bodies.json  interfaces.json  connectors.json  wires.json  components.json
   mechanicals.json  kits.json  pcbas.json        (each optional)
+  item-types.json  items.json                    (custom item types and their records; optional)
   vocab/signals.json …                           (vocabulary additions)
   designs/*.json                                 (example designs, optional)
   validation-rules.json                          (declarative design rules, optional; docs/validation-rules.md)
@@ -135,6 +137,7 @@ fieldbus-1.4.0/
   depictions/<id>/…                              (artwork, optional: <id> a connector, body or wire id)
   art/connectors/<id>.json, art/body-layouts.json   (connector drawings and body layouts, optional; specs/drawing-language.md §7)
   drawing-art.json                               (traced faces, plugs and cutaways by definition id, optional; docs/modules.md "The hub's own identity")
+  drawing-art/profiles/<sha256>.json             (a hub's own assembly-view profile, named by `profileRefs` in drawing-art.json; specs/assembly-art.md "Storage")
   docs/**/*.pdf, assets/**/*.pdf                 (vendor datasheets, optional; linked from records by sha256)
   fonts/<name>.ttf|otf|woff2 + fonts/<name>.json (a licensed typeface and the licence it comes under, optional)
   wirehub-pack.sig      the publisher's signature over the manifest (§4, phase 5)

@@ -28,7 +28,7 @@ export function wasteTitle(w: Waste): string {
   return rows.join('\n');
 }
 
-// a saved fx-rates snapshot turns the per-currency totals into one figure, shown on hover only
+// a module's cost conversion (fx-rates: the design's saved snapshot) turns the per-currency totals into one figure, shown on hover only
 const convertedText = (s: SourcingSummary): string => {
   const c = s.converted;
   if (c === undefined || (Object.keys(s.totals).length === 1 && s.totals[c.currency] !== undefined)) return '';
@@ -40,13 +40,20 @@ export function SourcingFoot({ sourcing, buildQty }: { sourcing: SourcingSummary
   const total = totalsText(sourcing.totals);
   const wastes = sourcing.lines.flatMap((l) => (l.waste === undefined ? [] : [l.waste]));
   const lost = wastes.reduce((s, w) => s + w.allowance + w.scrap + w.drop, 0);
-  if (total === '' && lost === 0) return null;
+  const plan = sourcing.planning;
+  if (total === '' && lost === 0 && plan === undefined) return null;
   return (
     <div className="flex flex-wrap gap-x-4 pt-1 text-dim" data-testid="build-sourcing">
       {total === '' ? null : (
-        <span title={`${buildQty} unit${buildQty === 1 ? '' : 's'}: stock at its lot costs, the rest at the newest dated offer or catalog price${convertedText(sourcing)}`}>
-          Cost {sourcing.atLeast ? '≥ ' : ''}<span className="text-ink">{total}</span>
+        <span title={`${buildQty} unit${buildQty === 1 ? '' : 's'}: stock at its lot costs, the rest at the planning price${convertedText(sourcing)}`} data-testid="build-stock-cost">
+          Stock cost {sourcing.atLeast ? '≥ ' : ''}<span className="text-ink">{total}</span>
           {sourcing.unpriced > 0 ? <span className="text-faint"> · {sourcing.unpriced} unpriced</span> : null}
+        </span>
+      )}
+      {plan === undefined ? null : (
+        <span title={`The BOM's cost at ${plan.buildQty} unit${plan.buildQty === 1 ? '' : 's'}: newest dated offer (whole packs), else the part's price and minimum order; ${money(plan.unit, plan.currency)} each${plan.foreign > 0 ? `; ${plan.foreign} line(s) in another currency left out` : ''}`} data-testid="build-planning-cost">
+          Planning cost {plan.unpriced > 0 ? '≥ ' : ''}<span className="text-ink">{money(plan.build, plan.currency)}</span>
+          {plan.unpriced > 0 ? <span className="text-faint"> · {plan.unpriced} unpriced</span> : null}
         </span>
       )}
       {lost === 0 ? null : (

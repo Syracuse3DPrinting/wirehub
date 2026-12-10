@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handleWorkbenchRequest, type WorkbenchDeps } from '../server/api.ts';
 import { clearOfflineCache } from '../src/offline-cache.browser.ts';
-import { DEFAULT_DOCS_BASE, helpForPath, helpUrl } from '../src/help.ts';
+import { DEFAULT_DOCS_BASE, IN_APP_DOCS_BASE, helpForPath, helpUrl } from '../src/help.ts';
 import { baseJobHandlers } from '../server/jobs/handlers.ts';
 import { createJobService, inlineJobRunner, memoryJobStore } from '../server/jobs/service.ts';
 import { DATABASE_HISTORY } from '../server/history/pg.ts';
@@ -49,7 +49,7 @@ afterEach(() => {
 
 describe('the help map', () => {
   it('points every route at the docs site, most specific first', () => {
-    expect(helpForPath('/products/x').url).toBe(`${DEFAULT_DOCS_BASE}reference/products/#in-the-app`);
+    expect(helpForPath('/products/x').url).toBe(`${DEFAULT_DOCS_BASE}structure-and-products/#product-families-and-variants`);
     expect(helpForPath('/library/store').url).toBe(helpUrl('store'));
     expect(helpForPath('/settings/people').topic).toBe('people');
     expect(helpForPath('/nowhere').topic).toBeUndefined();
@@ -78,7 +78,7 @@ describe('the New hub strip', () => {
     serve();
     mount('/products');
     const help = await screen.findByTestId('help-link');
-    expect(help.getAttribute('href')).toBe(helpUrl('products'));
+    expect(help.getAttribute('href')).toBe(helpUrl('products', IN_APP_DOCS_BASE));
   });
 });
 
@@ -88,8 +88,8 @@ describe('empty states', () => {
     {
       mount(path);
       const empty = await screen.findByTestId('empty-state');
-      expect(empty.querySelectorAll('button, a:not([href^="http"])').length, path).toBe(actions);
-      expect(empty.querySelector('a[href^="http"]')?.getAttribute('href'), path).toBe(helpUrl(topic));
+      expect(empty.querySelectorAll('button, a:not([href^="/help/"])').length, path).toBe(actions);
+      expect(empty.querySelector('a[href^="/help/"]')?.getAttribute('href'), path).toBe(helpUrl(topic, IN_APP_DOCS_BASE));
       cleanup();
     }
   });
@@ -110,7 +110,7 @@ describe('a hub that hosts its own docs', () => {
         return tip as HTMLElement;
       });
       await waitFor(() => expect(help.getAttribute('href')).toBe('https://docs.example.org/wh/reference/validation-rules/'));
-      await waitFor(() => expect(screen.getByTestId('help-link').getAttribute('href')).toBe('https://docs.example.org/wh/reference/self-hosting/#settings'));
+      await waitFor(() => expect(screen.getByTestId('help-link').getAttribute('href')).toBe('https://docs.example.org/wh/administration/#settings-tour'));
     } finally {
       if (before === undefined) delete process.env['WIREHUB_DOCS_URL'];
       else process.env['WIREHUB_DOCS_URL'] = before;

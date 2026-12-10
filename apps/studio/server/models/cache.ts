@@ -34,10 +34,24 @@ import type { Awaitable } from '../storage/change-set.ts';
  */
 export const CONVERTER_VERSION = 'glb-q16-zup-4';
 
-/** Texture output is versioned separately so geometry and existing pack keys stay usable. */
-export type BoardTextureProfile = 'legacy' | 'exporter' | 'occurrence' | 'appearance';
+/**
+ * Texture output is versioned separately so geometry and existing pack keys stay usable.
+ * `exporter-2` is the default reader's painting as it was before `board-texture-3`:
+ * kept so every key already made with it still rebuilds to the same bytes.
+ */
+export type BoardTextureProfile = 'legacy' | 'exporter' | 'exporter-2' | 'occurrence' | 'appearance';
 
+export const BOARD_TEXTURE_PROFILES: readonly BoardTextureProfile[] = ['legacy', 'exporter', 'exporter-2', 'occurrence', 'appearance'];
+
+/** The painting revision `occurrence`, `appearance` and `exporter-2` keys carry. */
 export const BOARD_TEXTURE_VERSION = 'board-texture-2';
+
+/**
+ * The default reader's current painting (`exporter`): also leaves off the flat,
+ * colourless surface sheets the reader could not name (a soldermask or
+ * silkscreen split into islands) that would hide the art (`board-texture.ts`).
+ */
+export const EXPORTER_TEXTURE_VERSION = 'board-texture-3';
 
 /** The same two source views that build.ts passes to the painter. */
 export function hasBoardArtFiles(files: readonly SourceFile[]): boolean {
@@ -64,11 +78,13 @@ export interface SourceFile {
  *   with `library` (a kicad-packages3D commit), the footprints' library models are
  *   not among `files` but fetched at that pinned commit when the model is built
  *   (`library-source.ts`) — what a `.kicad_pcb` uploaded in the Library makes;
+ *   with `unfitted` (the record's `PcbaDefinition.unfitted`, sorted), those
+ *   reference designators' footprints are left off — one board file, two builds;
  * - `embedded`: the model file of that name KiCad embedded in the `.kicad_pcb`;
  * - `placed`: one library file moved by a footprint-style offset / rotation.
  */
 export type ModelBuild =
-  | { kind: 'assembly'; library?: string }
+  | { kind: 'assembly'; library?: string; unfitted?: string[] }
   | { kind: 'embedded'; name: string }
   | { kind: 'placed'; offset: [number, number, number]; rotate: [number, number, number] };
 
@@ -86,9 +102,10 @@ export const ASSEMBLY_VERSION = 'kicad-assembly-1';
  * painting revision; legacy reproduces the original key and detector.
  */
 export function sourceKey(files: readonly SourceFile[], maxTriangles: number, build?: ModelBuild, boardTextureProfile: BoardTextureProfile = 'exporter'): string {
-  if (!['legacy', 'exporter', 'occurrence', 'appearance'].includes(boardTextureProfile)) throw new Error('Unsupported model conversion profile.');
-  const recipe = build === undefined ? '' : `\n${build.kind === 'assembly' ? `${ASSEMBLY_VERSION}${build.library === undefined ? '' : `\nkicad-packages3D@${build.library}`}` : JSON.stringify(build)}`;
-  const texture = boardTextureProfile !== 'legacy' && hasBoardArtFiles(files) ? `\n${BOARD_TEXTURE_VERSION}` : '';
+  if (!BOARD_TEXTURE_PROFILES.includes(boardTextureProfile)) throw new Error('Unsupported model conversion profile.');
+  const unfitted = build?.kind === 'assembly' && build.unfitted !== undefined && build.unfitted.length > 0 ? `\nunfitted:${build.unfitted.join(',')}` : '';
+  const recipe = build === undefined ? '' : `\n${build.kind === 'assembly' ? `${ASSEMBLY_VERSION}${build.library === undefined ? '' : `\nkicad-packages3D@${build.library}`}${unfitted}` : JSON.stringify(build)}`;
+  const texture = boardTextureProfile !== 'legacy' && hasBoardArtFiles(files) ? `\n${boardTextureProfile === 'exporter' ? EXPORTER_TEXTURE_VERSION : BOARD_TEXTURE_VERSION}` : '';
   const occurrence = boardTextureProfile === 'occurrence' ? `\n${OCCURRENCE_VERSION}` : '';
   const appearance = boardTextureProfile === 'appearance' ? `\n${APPEARANCE_VERSION}` : '';
   return sha256Hex(`${CONVERTER_VERSION}\n${maxTriangles}\n${files.map((f) => `${f.path}\n${f.sha256}`).join('\n')}${recipe}${texture}${occurrence}${appearance}`);
@@ -127,6 +144,11 @@ export interface ModelCache {
   remove(key: string): Awaitable<void>;
   /** when `key` was built (file: its mtime; pg: `derived_blob.built_at`); absent when unknown — the sweep's grace period needs it */
   builtAt?(key: string): Awaitable<Date | undefined>;
+  /**
+   * The sha256 of the bytes `get(key)` serves, or undefined when `key` is not built. Builds are
+   * reproducible, so it is stable for a key (pg: `derived_blob.sha256`; file: hashed once per build).
+   */
+  sha256?(key: string): Awaitable<string | undefined>;
 }
 
 const KEY = /^[0-9a-f]{64}$/;
@@ -136,6 +158,7 @@ export function modelCacheDir(): string {
 }
 
 export function fileModelCache(dir = modelCacheDir()): ModelCache {
+  const hashed = new Map<string, { stamp: string; sha256: string }>();
   const path = (key: string): string => {
     if (!KEY.test(key)) throw new Error(`not a model cache key: ${key}`);
     return join(dir, `${key}.glb`);
@@ -152,6 +175,17 @@ export function fileModelCache(dir = modelCacheDir()): ModelCache {
       rmSync(path(key), { force: true });
     },
     builtAt: (key) => (KEY.test(key) && existsSync(path(key)) ? statSync(path(key)).mtime : undefined),
+    sha256(key) {
+      if (!KEY.test(key) || !existsSync(path(key))) return undefined;
+      // hashed once per build: a rebuild (a new mtime or size) is hashed again
+      const stat = statSync(path(key));
+      const stamp = `${stat.mtimeMs} ${stat.size}`;
+      const known = hashed.get(key);
+      if (known !== undefined && known.stamp === stamp) return known.sha256;
+      const sha = sha256Hex(readFileSync(path(key)));
+      hashed.set(key, { stamp, sha256: sha });
+      return sha;
+    },
   };
 }
 
@@ -162,6 +196,10 @@ export function memoryModelCache(): ModelCache & { files: Map<string, Buffer>; b
     files,
     built,
     builtAt: (key) => built.get(key),
+    sha256: (key) => {
+      const bytes = files.get(key);
+      return bytes === undefined ? undefined : sha256Hex(bytes);
+    },
     has: (key) => files.has(key),
     get: (key) => files.get(key),
     put: (key, glb) => void (files.set(key, Buffer.from(glb)), built.set(key, new Date())),

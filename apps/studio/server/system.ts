@@ -30,10 +30,16 @@ export interface SystemControl {
   restart(by: string): void;
   /** the drain itself, awaited (tests) */
   drain(by: string): Promise<void>;
+  /**
+   * SIGTERM (`docker compose stop`, a redeploy): the same drain, then exit 0 — the steps are asked
+   * for with reason `stop`, so they can leave out what only a restart does. Ends the process within
+   * `deadlineMs` whatever a step does (compose's `stop_grace_period` is 30 s).
+   */
+  stop(by: string, deadlineMs?: number): Promise<void>;
 }
 
 export interface SystemControlOptions {
-  steps: () => readonly DrainStep[];
+  steps: (reason: 'restart' | 'stop') => readonly DrainStep[];
   /** how the process ends (tests pass their own) */
   exit?: (code: number) => void;
   log?: (line: string) => void;
@@ -52,11 +58,11 @@ export function createSystemControl(options: SystemControlOptions): SystemContro
   const stepTimeout = options.stepTimeoutMs ?? 20_000;
   let restarting = false;
   let draining: Promise<void> | undefined;
-  const drain = (by: string): Promise<void> => {
+  const drain = (by: string, reason: 'restart' | 'stop' = 'restart'): Promise<void> => {
     draining ??= (async () => {
       restarting = true;
-      log(`[restart] requested by ${by}: draining (stop accepting, finish in-flight work, release locks, close pools)`);
-      for (const step of options.steps()) {
+      log(`[${reason}] requested by ${by}: draining (stop accepting, finish in-flight work, release locks, close pools)`);
+      for (const step of options.steps(reason)) {
         const started = Date.now();
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -67,12 +73,17 @@ export function createSystemControl(options: SystemControlOptions): SystemContro
               timer.unref?.();
             }),
           ]);
-          log(`[restart] ${step.name}: done (${Date.now() - started} ms)`);
+          log(`[${reason}] ${step.name}: done (${Date.now() - started} ms)`);
         } catch (error) {
-          log(`[restart] ${step.name}: ${error instanceof Error ? error.message : String(error)}`);
+          log(`[${reason}] ${step.name}: ${error instanceof Error ? error.message : String(error)}`);
         } finally {
           if (timer !== undefined) clearTimeout(timer);
         }
+      }
+      if (reason === 'stop') {
+        log(`[stop] ${by}: drained, exiting`);
+        exit(0);
+        return;
       }
       log(`[restart] requested by ${by}: exiting with code ${RESTART_EXIT_CODE} (restart requested, not a crash)`);
       exit(RESTART_EXIT_CODE);
@@ -90,7 +101,15 @@ export function createSystemControl(options: SystemControlOptions): SystemContro
       const timer = setTimeout(() => void drain(by), options.delayMs ?? 250);
       timer.unref?.();
     },
-    drain,
+    drain: (by) => drain(by),
+    stop(by, deadlineMs = 25_000) {
+      const timer = setTimeout(() => {
+        log(`[stop] ${by}: still draining after ${Math.round(deadlineMs / 1000)} s; exiting now`);
+        exit(0);
+      }, deadlineMs);
+      timer.unref?.();
+      return drain(by, 'stop');
+    },
   };
 }
 

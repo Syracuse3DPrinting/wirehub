@@ -23,6 +23,7 @@ import type { CableDesign, DesignStatus, Issue } from './model.ts';
 import { DESIGN_STATUSES } from './model.ts';
 import type { KnownPartNumber, PartNumberScheme, PnSuggestion } from './part-numbers.ts';
 import type { RecordMeta } from './provenance.ts';
+import { isLifecycleState, ownStatus, type LifecycleState } from './items.ts';
 
 /* ------------------------------------------------------------------ *
  * Routes
@@ -99,15 +100,20 @@ export interface ProductVariant {
   /** unique within the family */
   id: string;
   label?: string;
-  /** the design that documents this build */
+  /** the design that documents this build (`''` when the variant is an assembly instead) */
   design: string;
+  /** a generic assembly (`items`, type `assembly`) that is this build, in place of a design: a boxed product */
+  assembly?: string;
   /** the variant's own number (the scheme's variant of the family's number) */
   partNumber?: string;
   /** the length this build is cut to (the design's trunk otherwise) */
   lengthMm?: number;
   /** option axis id → value id */
   options?: Record<string, string>;
+  /** the old shape of `lifecycle` (read through `lifecycleOf`); absent = the family's */
   status?: DesignStatus;
+  /** where the variant stands (`items.ts`); absent = its `status`, else the family's */
+  lifecycle?: LifecycleState;
   note?: string;
 }
 
@@ -152,6 +158,8 @@ export interface ProductCheckContext {
   scheme?: PartNumberScheme;
   /** design id → its released revision (approved when approvals are on); a design missing from the map has none */
   released?: ReadonlyMap<string, number | undefined>;
+  /** the assemblies a variant may name (by id); absent = not checked */
+  assemblies?: ReadonlySet<string>;
 }
 
 /**
@@ -174,6 +182,7 @@ export function productIssues(products: readonly ProductFamily[], ctx: ProductCh
     if (typeof p.label !== 'string' || p.label.trim() === '') issue('product-no-label', `product '${p.id}' has no name`, at);
     if (!p.src) issue('missing-src', `product '${p.id}' has no src`, at, 'warning');
     if (p.status !== undefined && !DESIGN_STATUSES.includes(p.status)) issue('product-status', `product '${p.id}' has status '${String(p.status)}'`, at);
+    if (p.lifecycle !== undefined && !isLifecycleState(p.lifecycle)) issue('product-status', `product '${p.id}' has lifecycle '${String(p.lifecycle)}'`, at);
     if (!Array.isArray(p.variants)) {
       issue('product-variants', `product '${p.id}' has no variants list`, at);
       continue;
@@ -189,8 +198,13 @@ export function productIssues(products: readonly ProductFamily[], ctx: ProductCh
       if (typeof v.id !== 'string' || !KEBAB.test(v.id)) issue('product-bad-id', `variant '${String(v.id)}' is not a kebab-case id`, vat);
       if (variantIds.has(v.id)) issue('product-variant-duplicate', `${p.id} has two variants '${v.id}'`, vat);
       variantIds.add(v.id);
+      if (typeof v.assembly === 'string' && v.assembly !== '') {
+        if (typeof v.design === 'string' && v.design !== '') issue('product-variant-design', `variant '${v.id}' names both a design and an assembly`, vat);
+        else if (ctx.assemblies !== undefined && !ctx.assemblies.has(v.assembly)) issue('product-variant-design', `variant '${v.id}' names assembly '${v.assembly}', which does not exist`, vat);
+        continue;
+      }
       if (typeof v.design !== 'string' || v.design === '') {
-        issue('product-variant-design', `variant '${v.id}' names no design`, vat);
+        issue('product-variant-design', `variant '${v.id}' names no design or assembly`, vat);
         continue;
       }
       const design = designs?.get(v.design);
@@ -214,7 +228,7 @@ export function productIssues(products: readonly ProductFamily[], ctx: ProductCh
         }
         for (const f of ctx.scheme?.check(v.partNumber, 'design') ?? []) issue('product-pn-format', `${p.id}/${v.id}: ${f.message}`, vat, 'warning');
       }
-      const status = v.status ?? p.status ?? 'active';
+      const status = ownStatus(v) ?? ownStatus(p) ?? 'active';
       if (status === 'active' && ctx.released !== undefined && design !== undefined && ctx.released.get(v.design) === undefined) {
         issue('product-variant-unreleased', `variant '${v.id}' is sold, and its design '${v.design}' has no released revision`, vat, 'warning');
       }
@@ -341,23 +355,31 @@ export interface LineupRow {
   partNumber?: string;
   design: string;
   designLabel?: string;
+  /** a variant built as a generic assembly in place of a design */
+  assembly?: string;
   status: DesignStatus;
   route?: PartRoute;
   maker?: string;
   lengthMm?: number;
   options: Record<string, string>;
-  /** the design's released revision (approved, when approvals are on) */
+  /** the design's (or the assembly's) released revision (`isReleased`) and its label */
   releasedRev?: number;
-  /** the design's cost roll-up for one cable, and its currency */
+  releasedLabel?: string;
+  /** the design's cost roll-up for one cable, and its currency: of the released revision's content */
   cost?: number;
   currency?: string;
+  /** `working`: the design has no released revision, so the cost is the working copy's */
+  costBasis?: 'working';
   aliases: string[];
 }
 
 export interface LineupInputs {
   designs?: readonly Pick<CableDesign, 'id' | 'label' | 'status' | 'productRef' | 'route' | 'maker' | 'instances'>[];
   released?: ReadonlyMap<string, number | undefined>;
-  costs?: ReadonlyMap<string, { total: number; currency?: string } | undefined>;
+  releasedLabels?: ReadonlyMap<string, string | undefined>;
+  costs?: ReadonlyMap<string, { total: number; currency?: string; basis?: 'working' } | undefined>;
+  /** assembly id → its released revision and label (a variant built as an assembly reads these) */
+  assemblyReleased?: ReadonlyMap<string, { rev?: number; label?: string }>;
 }
 
 /** Every variant of every family as a row, in product then variant order. Retired ones are left out unless asked for. */
@@ -368,13 +390,15 @@ export function lineupRows(products: readonly ProductFamily[], inputs: LineupInp
     const labels = new Map((p.options ?? []).map((a) => [a.id, new Map(a.values.map((v) => [v.id, v.label]))]));
     for (const v of p.variants) {
       const design = designs.get(v.design);
-      const status = v.status ?? p.status ?? design?.status ?? 'active';
+      const status = ownStatus(v) ?? ownStatus(p) ?? (design === undefined ? undefined : ownStatus(design)) ?? 'active';
       if (status === 'retired' && options.retired !== true) continue;
       const trunk = design?.instances.segments[0]?.lengthMm;
       const length = v.lengthMm ?? trunk;
       const opts: Record<string, string> = {};
       for (const [axis, value] of Object.entries(v.options ?? {})) opts[axis] = labels.get(axis)?.get(value) ?? value;
-      const released = inputs.released?.get(v.design);
+      const asAssembly = v.assembly !== undefined && v.assembly !== '' ? inputs.assemblyReleased?.get(v.assembly) : undefined;
+      const released = asAssembly !== undefined ? asAssembly.rev : inputs.released?.get(v.design);
+      const releasedLabel = asAssembly !== undefined ? asAssembly.label : inputs.releasedLabels?.get(v.design);
       const cost = inputs.costs?.get(v.design);
       rows.push({
         product: p.id,
@@ -385,13 +409,14 @@ export function lineupRows(products: readonly ProductFamily[], inputs: LineupInp
         ...(v.partNumber === undefined ? (design?.productRef === undefined ? {} : { partNumber: design.productRef }) : { partNumber: v.partNumber }),
         design: v.design,
         ...(design === undefined ? {} : { designLabel: design.label }),
+        ...(v.assembly === undefined || v.assembly === '' ? {} : { assembly: v.assembly }),
         status,
         ...(design?.route === undefined ? {} : { route: design.route }),
         ...(design?.maker === undefined ? {} : { maker: design.maker }),
         ...(length === undefined ? {} : { lengthMm: length }),
         options: opts,
-        ...(released === undefined ? {} : { releasedRev: released }),
-        ...(cost === undefined ? {} : { cost: cost.total, ...(cost.currency === undefined ? {} : { currency: cost.currency }) }),
+        ...(released === undefined ? {} : { releasedRev: released, ...(releasedLabel === undefined ? {} : { releasedLabel }) }),
+        ...(cost === undefined ? {} : { cost: cost.total, ...(cost.currency === undefined ? {} : { currency: cost.currency }), ...(cost.basis === undefined ? {} : { costBasis: cost.basis }) }),
         aliases: p.aliases ?? [],
       });
     }
@@ -404,14 +429,17 @@ const csvCell = (value: unknown): string => {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 
-/** The lineup as CSV (RFC 4180): one row per variant, one column per option axis. */
+/**
+ * The lineup as CSV (RFC 4180): one row per variant, one column per option axis. The last two
+ * columns say what builds the variant: `item_type` `design` or `assembly`, and `item` its id.
+ */
 export function lineupCsv(rows: readonly LineupRow[]): string {
   const axes = [...new Set(rows.flatMap((r) => Object.keys(r.options)))].sort();
-  const header = ['product', 'product_label', 'product_part_number', 'variant', 'variant_label', 'part_number', 'design', 'design_label', 'status', 'route', 'maker', 'length_mm', ...axes.map((a) => `option_${a}`), 'released_rev', 'cost', 'currency', 'aliases'];
+  const header = ['product', 'product_label', 'product_part_number', 'variant', 'variant_label', 'part_number', 'design', 'design_label', 'status', 'route', 'maker', 'length_mm', ...axes.map((a) => `option_${a}`), 'released_rev', 'cost', 'currency', 'aliases', 'released_label', 'item_type', 'item'];
   const lines = [header.join(',')];
   for (const r of rows) {
     lines.push(
-      [r.product, r.productLabel, r.productPartNumber, r.variant, r.variantLabel, r.partNumber, r.design, r.designLabel, r.status, r.route, r.maker, r.lengthMm, ...axes.map((a) => r.options[a]), r.releasedRev, r.cost, r.currency, r.aliases.join('; ')]
+      [r.product, r.productLabel, r.productPartNumber, r.variant, r.variantLabel, r.partNumber, r.design, r.designLabel, r.status, r.route, r.maker, r.lengthMm, ...axes.map((a) => r.options[a]), r.releasedRev, r.cost, r.currency, r.aliases.join('; '), r.releasedLabel, r.assembly === undefined ? 'design' : 'assembly', r.assembly ?? r.design]
         .map(csvCell)
         .join(','),
     );

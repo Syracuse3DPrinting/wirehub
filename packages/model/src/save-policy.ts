@@ -30,6 +30,9 @@ export const INTEGRITY_CODES: ReadonlySet<string> = new Set([
   'invalid-extensions',
   'invalid-electrical',
   'invalid-status',
+  'invalid-bonds',
+  'invalid-removed-pins',
+  'invalid-nc-pins',
   // library records: ids and element paths are how everything else names them
   'duplicate-id',
   'duplicate-terminal-id',

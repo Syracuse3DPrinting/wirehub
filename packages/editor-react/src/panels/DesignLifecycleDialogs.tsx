@@ -10,7 +10,8 @@
  * every field explains itself.
  */
 
-import type { CableDesign, Db } from '@wirehub/model';
+import { Select } from '../ui/Select.tsx';
+import { lifecycleOf, type CableDesign, type Db } from '@wirehub/model';
 import type { DepictionSource } from '@wirehub/render-svg';
 import { useEffect, useMemo, useState, type FormEvent, type JSX } from 'react';
 
@@ -199,13 +200,7 @@ function VariantDialog(props: {
         <>
           <label className="cs-field">
             <span>Wire stock</span>
-            <select value={stockId} aria-label="Wire stock" onChange={(event) => setStockId(event.target.value)}>
-              {stocks.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.label}
-                </option>
-              ))}
-            </select>
+            <Select aria-label="Wire stock" value={stockId} onValueChange={setStockId} options={stocks.map((w) => ({ value: w.id, label: w.label }))} />
             <small>Only stocks the trunk can move to are listed.</small>
           </label>
           {preview === undefined ? null : (
@@ -295,8 +290,8 @@ function DeleteDialog(props: {
           Keep it
         </button>
         {retire ? (
-          <button type="button" className="cs-primary" onClick={props.onRetire} disabled={props.busy || props.design.status === 'retired'}>
-            {props.busy ? 'Retiring…' : props.design.status === 'retired' ? 'Already retired' : 'Retire'}
+          <button type="button" className="cs-primary" onClick={props.onRetire} disabled={props.busy || lifecycleOf(props.design) === 'obsolete'}>
+            {props.busy ? 'Retiring…' : lifecycleOf(props.design) === 'obsolete' ? 'Already obsolete' : 'Retire'}
           </button>
         ) : (
           <button type="button" className="cs-destructive" onClick={props.onConfirm} disabled={props.busy || revs === undefined}>

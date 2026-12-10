@@ -11,6 +11,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { JSX, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { choose, optionNames } from './choose.ts';
 import { EditorContext } from '../src/context.ts';
 import {
   blankMechanicalDraft,
@@ -56,8 +57,7 @@ describe('the Part tab cavities', () => {
   it('lists the cavities of a crimp housing with their wire and contact', () => {
     const state = selected(loadDesignFromDisk('dc-led-lead'), 'j2');
     render(harness(state, <PartPanel state={state} />).ui);
-    const select = screen.getByLabelText('contact for cavity 1') as HTMLSelectElement;
-    expect(select.value).toBe('xh-contact-socket');
+    expect(screen.getByRole('combobox', { name: 'contact for cavity 1' }).textContent).toContain(db.mechanicals!.find((m) => m.id === 'xh-contact-socket')!.label);
     expect(screen.getAllByText('0.205 mm²')).toHaveLength(2);
   });
 
@@ -67,12 +67,12 @@ describe('the Part tab cavities', () => {
     expect(screen.queryByLabelText('cavities')).toBeNull();
   });
 
-  it('a pick and "fill all by wire gauge" dispatch one undoable design edit each', () => {
+  it('a pick and "fill all by wire gauge" dispatch one undoable design edit each', async () => {
     const bare = withCavities(loadDesignFromDisk('dc-led-lead'), 'j2', []);
     const state = selected(bare, 'j2');
     const { dispatch, ui } = harness(state, <PartPanel state={state} />);
     render(ui);
-    fireEvent.change(screen.getByLabelText('contact for cavity 2'), { target: { value: 'xh-contact-socket' } });
+    await choose('contact for cavity 2', new RegExp(`^${db.mechanicals!.find((m) => m.id === 'xh-contact-socket')!.label}`));
     const pick = dispatch.mock.calls[0]?.[0] as Extract<EditorAction, { type: 'apply-design' }>;
     expect(pick.type).toBe('apply-design');
     expect(pick.design.instances.connectors[1]?.cavities).toEqual([{ pin: '2', contact: 'xh-contact-socket' }]);
@@ -99,7 +99,7 @@ describe('the Library edits contacts and housings', () => {
     expect(connectorOf(connectorDraftOf(housing)).housing).toEqual(housing.housing);
   });
 
-  it('the mechanical editor shows the termination form for a contact and checks its numbers', () => {
+  it('the mechanical editor shows the termination form for a contact and checks its numbers', async () => {
     let draft: MechanicalDraft = { ...blankMechanicalDraft(), kind: 'contact' };
     const onChange = vi.fn((next: MechanicalDraft) => {
       draft = next;
@@ -107,7 +107,7 @@ describe('the Library edits contacts and housings', () => {
     render(<MechanicalEditor draft={draft} onChange={onChange} idLocked={false} tools={[{ id: 'xh-crimp-tool', label: 'XH tool' }]} />);
     fireEvent.change(screen.getByLabelText('Wire from (mm²)'), { target: { value: '0.5' } });
     expect(draft.termination?.wireMinMm2).toBe('0.5');
-    expect(screen.getByRole('option', { name: 'XH tool' })).toBeDefined();
+    expect(await optionNames('Crimp tool')).toEqual(['none recorded', 'XH tool']);
     const bad: MechanicalDraft = { ...draft, termination: { ...draft.termination!, wireMinMm2: '1', wireMaxMm2: '0.5' } };
     expect(draftFieldIssues({ kind: 'mechanicals', value: bad }).map((i) => i.where)).toEqual(['wire range']);
     expect(mechanicalOf({ ...bad, label: 'c', id: 'c', src: 's' }).termination).toEqual({ wireMinMm2: 1, wireMaxMm2: 0.5 });
@@ -195,15 +195,16 @@ describe('per-tool crimp heights (cs-5k1.28)', () => {
     expect(mechanicalOf({ ...draft, label: 'c', id: 'c', src: 's' }).termination?.tools).toEqual([{ tool: 'xh-applicator-b', crimpHeights: [{ wireMm2: 0.205, heightMm: 1.2 }] }]);
   });
 
-  it('the Part tab offers a contact\'s tools per cavity and dispatches the pick', () => {
+  it('the Part tab offers a contact\'s tools per cavity and dispatches the pick', async () => {
     const base = loadDesignFromDisk('dc-led-lead');
     const state = { ...initialEditorState(base, twoTools), selection: { kind: 'instance' as const, id: 'j2' } };
     const { dispatch, ui } = harness(state, <PartPanel state={state} />);
     render(ui);
-    const select = screen.getByLabelText('tool for cavity 1') as HTMLSelectElement;
-    expect(select.disabled).toBe(false);
-    expect(Array.from(select.options).map((o) => o.value)).toEqual([contact.termination!.tool, 'xh-applicator-b']);
-    fireEvent.change(select, { target: { value: 'xh-applicator-b' } });
+    const select = screen.getByRole('combobox', { name: 'tool for cavity 1' });
+    expect(select.hasAttribute('disabled')).toBe(false);
+    const toolLabel = (id: string): string => twoTools.mechanicals!.find((m) => m.id === id)?.label ?? id;
+    expect(await optionNames('tool for cavity 1')).toEqual([contact.termination!.tool, 'xh-applicator-b'].map((id) => toolLabel(id!)));
+    await choose(select, toolLabel('xh-applicator-b'));
     const pick = dispatch.mock.calls[0]?.[0] as Extract<EditorAction, { type: 'apply-design' }>;
     expect(pick.design.instances.connectors[1]?.cavities?.[0]).toMatchObject({ pin: '1', tool: 'xh-applicator-b' });
   });

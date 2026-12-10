@@ -55,6 +55,7 @@ import {
   type SourceKind,
 } from '@wirehub/catalog/src/depictions/index.ts';
 import {
+  connectionJoints,
   designInstances,
   errors,
   findComponent,
@@ -65,6 +66,7 @@ import {
   type Issue,
 } from '@wirehub/model';
 import { writeFileAtomic } from './atomic-write.ts';
+import { requestHost } from './env.ts';
 import { stripPhotoMetadata } from './image-metadata.ts';
 import { boardArtFiles, relinkWithArt } from './models/board-art.ts';
 import { fileModelLinkStore, type ModelLinkStore } from './models/links.ts';
@@ -127,7 +129,7 @@ export function usedTerminals(
   for (const design of designs) {
     const ids = new Set(designInstances(design).filter((i) => i.def === defId).map((i) => i.id));
     if (ids.size === 0) continue;
-    for (const joint of design.joints) {
+    for (const joint of connectionJoints(design)) {
       for (const end of [joint.a, joint.b]) {
         if (!ids.has(end.instance)) continue;
         const id = canonical.get(end.terminal) ?? end.terminal;
@@ -633,6 +635,21 @@ const MEDIA_TYPES: Readonly<Record<string, string>> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
 };
+
+/**
+ * Headers for an artwork file served back: never sniffed, and an SVG (uploaded, so drawn by
+ * anyone with write access) under a policy that lets it load and run nothing — inline styles
+ * only — should it be opened on its own rather than as an image.
+ */
+export function depictionFileHeaders(contentType: string): Record<string, string> {
+  return {
+    'content-type': contentType,
+    // the workbench rewrites these files; a cached answer shows stale art
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    ...(contentType.startsWith('image/svg+xml') ? { 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" } : {}),
+  };
+}
 
 function mediaTypeOf(file: string): string | undefined {
   const dot = file.lastIndexOf('.');
@@ -1420,7 +1437,7 @@ export function depictionMiddleware(
         method: req.method ?? 'GET',
         origin: first('origin'),
         secFetchSite: first('sec-fetch-site'),
-        host: first('x-forwarded-host') ?? first('host'),
+        host: requestHost(first('x-forwarded-host'), first('host')),
       });
       if (crossSite !== undefined) {
         sendJson(crossSite.status, crossSite.body);
@@ -1455,9 +1472,7 @@ export function depictionMiddleware(
         );
         if ('bytes' in response) {
           res.statusCode = response.status;
-          res.setHeader('content-type', response.contentType);
-          // the workbench rewrites these files; a cached answer shows stale art
-          res.setHeader('cache-control', 'no-store');
+          for (const [name, value] of Object.entries(depictionFileHeaders(response.contentType))) res.setHeader(name, value);
           res.end(Buffer.from(response.bytes));
           return;
         }

@@ -6,7 +6,7 @@
  *
  * - **split** a segment at a point into a breakout — everything passes through;
  * - mark each conductor **pass-through / terminated / NC** (terminating a
- *   pass-through splices it back onto its leg in the mould; NC asks why);
+ *   pass-through splices it back onto its leg in the mold; NC asks why);
  * - **attach a leg** of a stock; **remove** a breakout that is only a split.
  */
 
@@ -32,6 +32,7 @@ import { useState, type JSX } from 'react';
 
 import { useEditorApi } from '../context.ts';
 import type { EditorState } from '../store.ts';
+import { fromNone, NONE, Select } from '../ui/Select.tsx';
 
 const FATES: readonly { value: BreakoutFate; label: string }[] = [
   { value: 'through', label: 'passes through' },
@@ -148,7 +149,7 @@ function rowsOf(design: CableDesign, db: Db, breakout: BreakoutInstance): FateRo
   return out;
 }
 
-/** The breakout itself: every conductor's fate, its legs, its mould. */
+/** The breakout itself: every conductor's fate, its legs, its mold. */
 export function BreakoutPanel({ state, id }: { state: EditorState; id: string }): JSX.Element {
   const { design, db } = state;
   const { apply, error } = useApply();
@@ -181,14 +182,14 @@ export function BreakoutPanel({ state, id }: { state: EditorState; id: string })
       }
       return next;
     });
-  const mould = breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === breakout.mould);
+  const mold = breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === breakout.mould);
   return (
     <section className="cs-breakout-panel" aria-label={`breakout ${id}`}>
       <dl className="cs-facts">
         <dt>breakout</dt>
         <dd className="cs-mono">{id}</dd>
-        <dt>mould</dt>
-        <dd className="cs-mono">{mould === undefined ? '—' : `${mould.id} · ${mould.def}`}</dd>
+        <dt>mold</dt>
+        <dd className="cs-mono">{mold === undefined ? '—' : `${mold.id} · ${mold.def}`}</dd>
         <dt>trunk</dt>
         <dd className="cs-mono">
           {breakout.trunk.segment} @{breakout.trunk.end}
@@ -209,18 +210,13 @@ export function BreakoutPanel({ state, id }: { state: EditorState; id: string })
               {short(row.path)}
               {row.fate === 'through' ? <span className="cs-breakout-to"> → {row.leg}</span> : null}
             </span>
-            <select
+            <Select
               className="cs-select"
               value={row.fate}
-              aria-label={`${row.segment} ${row.path} at the mould`}
-              onChange={(event) => setFate(row, event.target.value as BreakoutFate, event.target.value === 'nc' ? 'not used' : undefined)}
-            >
-              {FATES.map((f) => (
-                <option key={f.value} value={f.value} disabled={f.value === 'through' && row.segment !== breakout.trunk.segment}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
+              aria-label={`${row.segment} ${row.path} at the mold`}
+              onValueChange={(value) => setFate(row, value as BreakoutFate, value === 'nc' ? 'not used' : undefined)}
+              options={FATES.map((f) => ({ value: f.value, label: f.label, disabled: f.value === 'through' && row.segment !== breakout.trunk.segment }))}
+            />
             {row.fate === 'nc' ? (
               <input
                 className="cs-input cs-breakout-why"
@@ -236,14 +232,16 @@ export function BreakoutPanel({ state, id }: { state: EditorState; id: string })
           </li>
         ))}
       </ul>
-      <select className="cs-select" value={legDef} onChange={(event) => setLegDef(event.target.value)} aria-label="leg stock">
-        <option value="">new leg of {trunk === undefined ? 'the trunk’s stock' : wireDisplayName(db, trunk.def)}</option>
-        {db.wires.map((w) => (
-          <option key={w.id} value={w.id}>
-            new leg of {wireDisplayName(db, w.id)}
-          </option>
-        ))}
-      </select>
+      <Select
+        className="cs-select"
+        value={legDef === '' ? NONE : legDef}
+        onValueChange={(value) => setLegDef(fromNone(value))}
+        aria-label="leg stock"
+        options={[
+          { value: NONE, label: `new leg of ${trunk === undefined ? 'the trunk’s stock' : wireDisplayName(db, trunk.def)}` },
+          ...db.wires.map((w) => ({ value: w.id, label: `new leg of ${wireDisplayName(db, w.id)}` })),
+        ]}
+      />
       <div className="cs-breakout-leg">
         <input className="cs-input" type="number" min={1} placeholder="length mm" value={legMm} onChange={(event) => setLegMm(event.target.value)} aria-label="leg length mm" />
         <button

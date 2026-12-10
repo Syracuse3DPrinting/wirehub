@@ -10,7 +10,7 @@
  * the schematic panel shows the sheet as paper in either theme.
  */
 
-import type { ArtShape, DiagramBlock, DiagramConnectorArt, DiagramMouldJack } from '@wirehub/layout';
+import type { ArtShape, DiagramBlock, DiagramConnectorArt, DiagramMoldJack } from '@wirehub/layout';
 
 import { fmt, leaf, node, text, tooltip } from './svg.ts';
 
@@ -59,7 +59,7 @@ function pin(item: DiagramConnectorArt['pins'][number]): string {
 /**
  * One connector's drawing, placed at its own art frame — shared by a block
  * (`renderConnectorArt`) and a connector a breakout houses, drawn inside its
- * mould instead (`renderMouldJack`).
+ * mold instead (`renderMoldJack`).
  */
 function renderConnectorArtAt(instanceId: string, art: DiagramConnectorArt, bandPaint: (terminal: string) => string | undefined): string {
   const what = `${art.short} ${art.view === 'profile' ? 'side view' : 'mating face'}`;
@@ -95,11 +95,11 @@ export function renderConnectorArt(block: DiagramBlock, bandPaint: (terminal: st
 
 /**
  * A connector a breakout houses: drawn as itself inside
- * the mould's own outline, its opening facing the same way the mould's legs
+ * the mold's own outline, its opening facing the same way the mold's legs
  * run — never as a block on a lead. `''` when the definition or family has no
- * drawing (the mould still lists it in words).
+ * drawing (the mold still lists it in words).
  */
-export function renderMouldJack(jack: DiagramMouldJack, bandPaint: (terminal: string) => string | undefined): string {
+export function renderMoldJack(jack: DiagramMoldJack, bandPaint: (terminal: string) => string | undefined): string {
   if (jack.connectorArt === undefined) return '';
   return renderConnectorArtAt(jack.instanceId, jack.connectorArt, bandPaint);
 }

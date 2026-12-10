@@ -20,7 +20,7 @@
  * package needs no React).
  */
 
-import type { BenchStepRule, BenchStepsProvider, BoardPartsEntry, CableDesign, Db, ExternalRevision, Issue, PartNumberScheme } from '@wirehub/model';
+import type { BenchStepRule, BenchStepsProvider, BoardPartsEntry, CableDesign, Db, ExternalRevision, ImportList, Issue, PartNumberScheme } from '@wirehub/model';
 
 /* ------------------------------------------------------------------ *
  * Extension points
@@ -92,7 +92,7 @@ export interface ImportedDepiction {
 
 export interface ImportResult {
   /** definitions proposed for the catalog — never written until a person accepts them */
-  definitions?: Partial<Pick<Db, 'connectors' | 'wires' | 'components' | 'pcbas' | 'mechanicals' | 'kits'>>;
+  definitions?: Partial<Pick<Db, ImportList>>;
   /**
    * Whole replacement records for definitions the catalog already has (an
    * importer's "update existing" mode): each is saved as an edit of the record
@@ -100,7 +100,7 @@ export interface ImportResult {
    * the file leaves unchanged is skipped. An id the catalog does not have is
    * ignored (it belongs in `definitions`).
    */
-  updates?: Partial<Pick<Db, 'connectors' | 'wires' | 'components' | 'pcbas' | 'mechanicals' | 'kits'>>;
+  updates?: Partial<Pick<Db, ImportList>>;
   /** designs proposed for the catalog */
   designs?: CableDesign[];
   /**
@@ -548,6 +548,26 @@ export interface BenchContribution {
   provider?: BenchStepsProvider;
 }
 
+/** One figure in one currency, converted from a roll-up's per-currency totals (`CostingContribution`). */
+export interface ConvertedCost {
+  amount: number;
+  currency: string;
+  /** the day the rates were observed, `YYYY-MM-DD` */
+  date: string;
+  /** where the rates came from, in a few words or a URL */
+  source: string;
+}
+
+/**
+ * Cost conversion a module offers the base's roll-ups (API 1.8): the build view's per-currency
+ * totals turned into one figure. The base holds no exchange rates and never reads a module's
+ * data; it asks each module that sets this, in manifest order, and shows the first answer. Pure
+ * and offline: no network, no clock. `undefined` = it cannot convert these totals.
+ */
+export interface CostingContribution {
+  convert(input: { totals: Readonly<Record<string, number>>; design: CableDesign; db: Db }): ConvertedCost | undefined;
+}
+
 /* ------------------------------------------------------------------ *
  * The module
  * ------------------------------------------------------------------ */
@@ -588,6 +608,8 @@ export interface WireHubModule {
   migrations?: ModuleMigrationsContribution;
   /** settings (mostly credentials) an owner enters in Settings → Module settings (API 1.5) */
   settings?: readonly ModuleSettingContribution[];
+  /** turns a roll-up's per-currency totals into one figure (API 1.8) */
+  costing?: CostingContribution;
 }
 
 /** Identity helper so a module file type-checks its own literal. */

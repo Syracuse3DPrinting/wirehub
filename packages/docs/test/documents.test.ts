@@ -29,7 +29,8 @@ describe.each(listDesignIds())('%s', (id) => {
   });
 
   it('the BOM sheet prints one line per BOM line (the trunk once per variation)', () => {
-    const bom = deriveBom(design, db);
+    // the sheet groups identical parts (`groupParts`), as the drawing's BOM does
+    const bom = deriveBom(design, db, { groupParts: true });
     const sheet = deriveBomSheet(design, db);
     expect(sheet.lines.length).toBeGreaterThanOrEqual(bom.lines.length);
     expect(sheet.lines.every((line) => line.state === 'mapped' || line.reason !== undefined)).toBe(true);

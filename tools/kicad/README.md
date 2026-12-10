@@ -1,9 +1,9 @@
 # Tool pack `kicad`
 
 KiCad 10.0.6 (`kicad/kicad:10.0.6`, pinned by digest) with a small Python entry
-script. Image: `wirehub-tool-kicad:10.0.6-7`.
+script. Image: `wirehub-tool-kicad:10.0.6-8`.
 
-    docker build -t wirehub-tool-kicad:10.0.6-7 tools/kicad
+    docker build -t wirehub-tool-kicad:10.0.6-8 tools/kicad
 
 | op | outputs (role) |
 |---|---|
@@ -25,7 +25,7 @@ Try it by hand (any folder holding `board.kicad_pcb` and a `request.json`):
 
     docker run --rm --network none --read-only --tmpfs /tmp \
       -v "$PWD/in:/work/in:ro" -v "$PWD/out:/work/out" \
-      wirehub-tool-kicad:10.0.6-7 board-render /work/in/request.json
+      wirehub-tool-kicad:10.0.6-8 board-render /work/in/request.json
 
 `board-render` PNGs are post-cropped to the opaque area (Pillow, small even
 border) so covers are not mostly transparent margin (10.0.6-3). Pack version 10.0.6-4 adds the
@@ -38,6 +38,12 @@ Pack version 10.0.6-7 makes every output byte-reproducible (`repro.py`, shared w
 pack): Gerber, drill, job-file, SVG and netlist creation dates and the GLB `generated_at` carry one
 fixed stamp (`params.sourceDateEpoch`, else `SOURCE_DATE_EPOCH`, else 2000-01-01), and `board.step`
 is renumbered canonically (Open CASCADE writes its colour section in hash order), one record per line.
+
+Pack version 10.0.6-8 takes `params.unfitted` on `board-3d` and `board-render`: the reference
+designators a build leaves off (the board record's `unfitted`). The op works on a temporary copy of
+the board with those footprints' 3D models removed (pads and copper stay), so `board.step`,
+`board.glb` and the render PNGs show the build as fitted; the SVG artwork is unchanged. A listed
+reference that is not on the board is a warning.
 
 Pack version 10.0.6-5 adds the `netlist` op (inputs: the `.kicad_pcb` and any `.kicad_sch` files
 of the project, sub-sheets under the names the root sheet gives them).

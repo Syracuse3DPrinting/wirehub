@@ -11,24 +11,25 @@
  * without prop-drilling through this component.
  */
 
+import { StructurePanel } from '../structure/StructurePanel.tsx';
 import { withDesignFirmware } from '../FirmwareLinks.tsx';
 import { SubassemblyRepin, withNewerRevisions } from '../adopt/AdoptRevision.tsx';
-import { useCallback, useEffect, useMemo, useState, type JSX } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CableEditor, type PartStoreSource, type CatalogChange, type DocumentRelease, type DocumentReport, type EditorView } from '@wirehub/editor-react';
-import { versionDb } from '@wirehub/model';
+import { versionDb, type CableDesign } from '@wirehub/model';
 import { toast } from 'sonner';
 
 import { cableRoute, type CableSearch, type CableView } from '../router.tsx';
 import { useStudio } from '../studio-context.tsx';
-import { designsKey, type DesignsQueryData } from '../queries.ts';
+import { designKey, designsKey, type DesignsQueryData } from '../queries.ts';
 import { NotFoundView } from '../shell/NotFoundView.tsx';
 import { documentFactsFor, offlineCopyFrom } from '../catalog.browser.ts';
 import { PLAIN_BUTTON } from '../versions/shared.tsx';
 import { useEditorChrome } from '../shell/editor-chrome.tsx';
 import { depictionDefsOf } from '../depictions.browser.ts';
-import { approvalsOf, getVersion, loadVersionArt, revisionRow } from '../versions.browser.ts';
+import { approvalsOf, getVersion, listVersions, loadVersionArt, revisionRow } from '../versions.browser.ts';
 import { versionDepictionSource } from '../depictions.browser.ts';
 import { useVersionListing } from '../versions/shared.tsx';
 import { VersionView } from '../versions/VersionView.tsx';
@@ -43,13 +44,17 @@ import { editorExtensions } from '../modules/slots.tsx';
 import { useIsNarrow } from '../hooks/useIsNarrow.ts';
 import { PhoneDesignSummary } from './PhoneDesignSummary.tsx';
 import { BuildPanel } from '../inventory/BuildPanel.tsx';
+import { allOffersKey, fetchAllOffers } from '../sourcing.browser.ts';
+import { pricingFromOffers } from '../../server/sourcing/pricing.ts';
 import { DesignCoverAction } from '../DesignCover.tsx';
 import { DevicePane } from '../devices/DevicePane.tsx';
+import { DesignGoneBanner } from './DesignGoneBanner.tsx';
 
 function editorViewOf(routeView: CableView): EditorView {
   if (routeView === 'documents') return 'documents';
   if (routeView === 'schematic') return 'schematic';
   if (routeView === 'device') return 'device';
+  if (routeView === 'structure') return 'structure';
   return 'canvas';
 }
 
@@ -125,6 +130,11 @@ export function CableRoute(): JSX.Element {
   const assemblies = useMemo(() => workbenchAssemblies(), []);
   // the device view: boards, enclosure, hardware and cables in one scene (devices/DevicePane.tsx)
   const enclosureHint = search.enclosure;
+  // the Structure view: the design's indented BOM and version compare (structure/StructurePanel.tsx)
+  const versionList = useQuery({ queryKey: ['studio', 'structure-versions', id], queryFn: async () => { const out = await listVersions(id); return out.ok ? out.value : undefined; }, enabled: search.view === 'structure' });
+  const structurePane = useCallback((design: CableDesign) => (
+    <div className="min-h-0 flex-1 overflow-auto p-4"><StructurePanel type={design.kind ?? 'cable'} id={design.id} versions={(versionList.data?.revisions ?? []).map((v) => ({ rev: v.rev, ...(v.label === undefined ? {} : { label: v.label }) }))} /></div>
+  ), [versionList.data]);
   const devicePane = useCallback((c: Parameters<typeof DevicePane>[0]) => <DevicePane {...c} {...(enclosureHint === undefined ? {} : { enclosureHint })} />, [enclosureHint]);
   // Documents' saves, copies and exports report as toasts, not as text beside the toolbar
   const onDocumentReport = useCallback((report: DocumentReport): void => {
@@ -164,6 +174,21 @@ export function CableRoute(): JSX.Element {
     void navigate({ to: cableRoute.id, params: { id }, search: (prev: CableSearch) => ({ view: prev.view }), replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placeId, editorReady]);
+
+  // An unsaved draft of this design stays in the tab after leaving it, so its edit lock stays
+  // too (EditLockScope `keepsDraft`; the studio gives it back when the draft goes). Say so once.
+  const dirtyNow = useRef(studio.dirtyIds);
+  dirtyNow.current = studio.dirtyIds;
+  const keepsDraft = useCallback((record: string): boolean => dirtyNow.current.some((d) => designRecord(d) === record), []);
+  const labelNow = useRef(studio.design?.label);
+  if (studio.cableId === id) labelNow.current = studio.design?.label;
+  useEffect(() => () => {
+    if (!dirtyNow.current.includes(id)) return;
+    toast.info(`Unsaved changes to ${labelNow.current ?? id} are kept in this tab`, {
+      id: `kept-draft-${id}`,
+      description: 'You keep its edit lock until you save or close the tab; others see it as being edited and can take it over.',
+    });
+  }, [id]);
 
   useEffect(() => {
     studio.openCable(id);
@@ -231,7 +256,7 @@ export function CableRoute(): JSX.Element {
   const onViewChange = useCallback(
     (next: EditorView): void => {
       const nextRouteView: CableView =
-        next === 'documents' ? 'documents' : next === 'schematic' ? 'schematic' : next === 'device' ? 'device' : 'build';
+        next === 'documents' ? 'documents' : next === 'schematic' ? 'schematic' : next === 'device' ? 'device' : next === 'structure' ? 'structure' : 'build';
       void navigate({
         to: cableRoute.id,
         params: { id },
@@ -253,6 +278,9 @@ export function CableRoute(): JSX.Element {
   const db = studio.db;
   // the build sheet's and BOM's title-block short names, by the cable list's rule
   const documentFacts = useMemo(() => documentFactsFor(), []);
+  // planning prices for the Documents tab's BOM: the hub's offers (none when it keeps none)
+  const offers = useQuery({ queryKey: allOffersKey, queryFn: async () => { const out = await fetchAllOffers(); return out.ok ? out.value.offers : []; }, staleTime: 60_000, enabled: search.view === 'documents' });
+  const pricing = useMemo(() => pricingFromOffers(offers.data ?? [], new Date().toISOString().slice(0, 10)), [offers.data]);
   // the bench's strip steps: a segment's 3D view in the Inspector strips by them
   const stripPractice = useMemo(() => workbenchWireLibrary().practice, []);
   const release = useMemo<DocumentRelease | undefined>(
@@ -343,9 +371,21 @@ export function CableRoute(): JSX.Element {
 
   // edit locks: the cable, its drawing and its documents are one record
   return (
-    <EditLockScope record={designRecord(id)}>
+    <EditLockScope record={designRecord(id)} keepsDraft={keepsDraft}>
     <div className="flex h-full min-h-0 flex-col">
     <h1 className="cs-ui-sr">{studio.design.label}</h1>
+    {studio.gone ? (
+      <DesignGoneBanner
+        design={studio.design}
+        canSave={!phone && studio.me?.role !== 'viewer'}
+        onSaveAsNew={studio.restoreGone}
+        onDiscard={() => {
+          studio.dropDraft(id);
+          queryClient.removeQueries({ queryKey: designKey(id) });
+          void navigate({ to: '/cables' });
+        }}
+      />
+    ) : null}
     {/* one strip above the canvas: Build (expands), Used in, and the cover at the end */}
     <BuildPanel key={id} design={id} readOnly={phone || studio.me?.role === 'viewer'}
       lead={<UsedInPanel id={id} inline />}
@@ -358,6 +398,7 @@ export function CableRoute(): JSX.Element {
       key={id}
       ref={chrome.setHandle}
       chrome="host"
+      owner={studio.me?.role === undefined || studio.me.role === 'owner'}
       onChromeStateChange={chrome.setState}
       onEditRejected={onEditRejected}
       design={studio.design}
@@ -373,6 +414,8 @@ export function CableRoute(): JSX.Element {
       // the drawing form's part-number Suggest and the BOM's proposals —
       // live from the workbench
       {...(studio.partNumbers === undefined ? {} : { partNumbers: studio.partNumbers })}
+      // the BOM's cost at planning prices: the hub's dated offers first (as the server's documents)
+      pricing={pricing}
       // the build sheet's and BOM's title block: the cable list's short names
       documentFacts={documentFacts}
       {...(stripPractice === undefined ? {} : { stripPractice })}
@@ -396,6 +439,7 @@ export function CableRoute(): JSX.Element {
       onViewChange={onViewChange}
       onStatusChange={studio.setEditorStatus}
       devicePane={devicePane}
+      structurePane={structurePane}
       {...(phone ? { readOnly: true } : {})}
     />
     )}

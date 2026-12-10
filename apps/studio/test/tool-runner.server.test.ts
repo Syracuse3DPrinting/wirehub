@@ -1,7 +1,7 @@
 /** The tool runner's trust boundary, with a fake Docker engine: network opt-in, and output verification. */
 
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -63,6 +63,29 @@ describe('tool runner', () => {
       const e = fakeEngine('kicad', 'fab', files, manifest);
       await expect(run(e.engine, { pack: 'kicad', op: 'fab' }), name).rejects.toMatchObject({ code });
     }
+  });
+
+  it('never follows a symlink the pack left in its output folder (log, manifest, output or its folder)', async () => {
+    const secret = join(mkdtempSync(join(tmpdir(), 'wh-runner-secret-')), 'secret.env');
+    writeFileSync(secret, 'TOKEN=worker-secret');
+    const withLinks = (links: Record<string, string>, manifest: (i: { path: string; sha256: string }[]) => Partial<ToolManifest>) => {
+      const e = fakeEngine('kicad', 'fab', { 'r.txt': 'hello' }, manifest);
+      const start = e.engine.start;
+      e.engine.start = async (id) => {
+        await start(id);
+        const outDir = e.created.at(-1)!.mounts.find((m) => m.target === '/work/out')!.source;
+        for (const [path, target] of Object.entries(links)) { rmSync(join(outDir, path), { force: true }); symlinkSync(target, join(outDir, path)); }
+      };
+      return e.engine;
+    };
+    const honest = (i: { path: string; sha256: string }[]) => ({ inputs: i, outputs: [out('r.txt', 'hello')] });
+    const logged = await run(withLinks({ 'log.txt': secret }, honest), { pack: 'kicad', op: 'fab' });
+    expect(logged.log).not.toContain('worker-secret');
+    await expect(run(withLinks({ 'manifest.json': secret }, honest), { pack: 'kicad', op: 'fab' })).rejects.toMatchObject({ code: 'manifest' });
+    const leak = (path: string) => (i: { path: string; sha256: string }[]) => ({ inputs: i, outputs: [out(path, 'TOKEN=worker-secret')] });
+    await expect(run(withLinks({ 'leak.env': secret }, leak('leak.env')), { pack: 'kicad', op: 'fab' })).rejects.toMatchObject({ code: 'manifest' });
+    await expect(run(withLinks({ d: dirname(secret) }, leak('d/secret.env')), { pack: 'kicad', op: 'fab' })).rejects.toMatchObject({ code: 'manifest' });
+    rmSync(dirname(secret), { recursive: true, force: true });
   });
 
   it('pulls a missing pack image from WIREHUB_TOOL_REGISTRY once, and keeps a pinned run to its image id', async () => {

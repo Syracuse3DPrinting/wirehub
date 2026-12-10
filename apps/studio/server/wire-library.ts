@@ -37,7 +37,8 @@ import {
 import type { ApiResponse } from './api.ts';
 import { readAllDesigns, type DesignStore } from './designs.ts';
 import { checkIfMatch, contentETag } from './etag.ts';
-import { isDefinitionId, libraryIssues } from './definitions.ts';
+import { isDefinitionId, libraryIssues, type DefinitionDeps } from './definitions.ts';
+import { unknownMarkingFont } from './settings.ts';
 import { writeFileAtomic } from './atomic-write.ts';
 import { localValueFor, readCatalogJson } from './catalog-files.ts';
 import { patchJsonText } from './json-text.ts';
@@ -122,7 +123,7 @@ export function memoryWireLibraryStore(initial: WireLibrary, wires: WireDefiniti
  * Handlers
  * ------------------------------------------------------------------ */
 
-export interface WireLibraryDeps {
+export interface WireLibraryDeps extends Pick<DefinitionDeps, 'assets' | 'blob' | 'installedPacks'> {
   wireLibrary?: WireLibraryStore;
   designs: DesignStore;
   loadDb: () => Awaitable<Db>;
@@ -235,6 +236,18 @@ async function putStock(deps: WireLibraryDeps, store: WireLibraryStore, id: stri
     return fail(404, `There is no wire stock called '${id}'.`, 'Create it instead.');
   }
 
+  // the marking font, when set or changed, is one the hub holds (a stock whose font has since gone still saves)
+  const before = db.wires.find((wire) => wire.id === id);
+  if (compiled.wire.jacketMarking?.font !== before?.jacketMarking?.font) {
+    const bad = await unknownMarkingFont(compiled.wire, deps);
+    if (bad !== undefined) return fail(400, bad.error, bad.hint);
+  }
+
+  // the recipe says nothing of the lifecycle: an edit keeps the stored one; a stock the editor
+  // creates may ask to start Draft (`lifecycle: 'draft'`); anything else keeps reading Released
+  const kept = before === undefined ? (create && body['lifecycle'] === 'draft' ? { lifecycle: 'draft' as const } : {})
+    : Object.fromEntries((['lifecycle', 'status', 'supersededBy'] as const).filter((k) => (before as unknown as Record<string, unknown>)[k] !== undefined).map((k) => [k, (before as unknown as Record<string, unknown>)[k]]));
+  compiled.wire = { ...compiled.wire, ...kept } as typeof compiled.wire;
   const wires = exists ? db.wires.map((wire) => (wire.id === id ? compiled.wire : wire)) : [...db.wires, compiled.wire];
   const designs = await everyDesign(deps);
   // only an ambiguous library refuses (`save-policy.ts`); what designs now find is theirs to show

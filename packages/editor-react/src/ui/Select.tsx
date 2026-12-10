@@ -29,6 +29,11 @@ export interface SelectProps {
   'aria-label'?: string;
 }
 
+/** The value for an "empty" choice (Radix forbids ''): `value={x || NONE}` and `onValueChange={(v) => set(fromNone(v))}` */
+export const NONE = '__none__';
+export const toNone = (value: string): string => (value === '' ? NONE : value);
+export const fromNone = (value: string): string => (value === NONE ? '' : value);
+
 /** The one dropdown: Radix Select (keyboard, type-ahead, ARIA) in WireHub's list look. Never a native `<select>`. */
 export function Select({ value, onValueChange, options, placeholder = 'Select...', size = 'sm', disabled, id, name, className, ...rest }: SelectProps): JSX.Element {
   const f = useFieldProps({ id });

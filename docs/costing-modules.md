@@ -1,10 +1,22 @@
-# Optional FX and operation-time costing
+# FX, supplier and operation-time costing
 
-The `fx-rates` and `standard-work` modules are installed separately as signed
-runtime modules. They are absent from the default module list. Their saved
-settings live in the cable design's extensions, so revisions retain the rates
-and timings selected for them. A bundle built from this checkout records its module API version
-(`MODULE_API_VERSION`, now 1.7) and runs on a hub at that version or a newer minor.
+The `suppliers`, `fx-rates` and `standard-work` modules are built into the
+default image (`apps/studio/modules.config.ts`). They do nothing until
+configured: suppliers makes no request until an owner enables a provider and
+enters its credentials, FX rates fetches only when a person asks, and standard
+work only reads the operation table a person records. An owner can switch each
+one off (and on) in **Extensions › Installed › Built-in modules**; the choice
+is kept in `data/settings/code-modules.json` beside the runtime modules', so a
+hub that ran one of them as an uploaded module keeps its on/off choice. Its
+uploaded copy is not loaded any more (Extensions lists it as refused, built in);
+remove that pack at leisure. Their saved settings live in the cable design's
+extensions, so revisions retain the rates and timings selected for them.
+
+Costs everywhere follow one price model (`docs/interop.md`, "Costing"): the
+newest dated supplier offer, then the record's `cost`. The base holds no
+exchange rates and does not read these modules' data: `fx-rates` converts the
+build view's per-currency totals through the module API's cost conversion
+(`costing`, API 1.8, `docs/modules.md`).
 
 ## FX reference rates
 
@@ -58,6 +70,6 @@ designs and saved revisions expose no edit callback. A stale callback cannot
 replace a newer draft or another cable. Document exports read saved module settings;
 panel downloads can report the selected draft settings before they are saved.
 
-See the module READMEs for signed build/upload instructions and provider details:
+See the module READMEs for settings and provider details:
 [FX rates](../modules/fx-rates/README.md) and
 [standard work](../modules/standard-work/README.md).

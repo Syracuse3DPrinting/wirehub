@@ -12,16 +12,51 @@ const decoder = new TextDecoder();
 
 export class XlsxError extends Error {}
 
+/*
+ * What a workbook may unpack to, in one place. An upload is untrusted: these
+ * stop a small file from expanding into gigabytes (a zip bomb) or a sheet that
+ * says it reaches row 1,048,576 from being padded out in memory. A parts list
+ * of tens of thousands of rows is a few MB of sheet XML.
+ */
+/** zip entries in a workbook (a plain one has ~10; images and many sheets add some) */
+export const MAX_XLSX_ENTRIES = 2000;
+/** one entry unpacked (the sheet XML or the shared strings) */
+export const MAX_XLSX_ENTRY_BYTES = 64 * 1024 * 1024;
+/** every entry unpacked, together */
+export const MAX_XLSX_TOTAL_BYTES = 128 * 1024 * 1024;
+/** rows read from the first sheet */
+export const MAX_XLSX_ROWS = 100_000;
+/** columns read from the first sheet */
+export const MAX_XLSX_COLUMNS = 500;
+/** rows x columns once padded to the widest row */
+export const MAX_XLSX_CELLS = 5_000_000;
+
+const MB = 1024 * 1024;
+
 const u16 = (b: Uint8Array, at: number): number => (b[at] as number) | ((b[at + 1] as number) << 8);
 const u32 = (b: Uint8Array, at: number): number => (u16(b, at) | (u16(b, at + 2) << 16)) >>> 0;
 
 /** Whether the bytes begin like a zip (an XLSX is one). */
 export const looksLikeZip = (bytes: Uint8Array): boolean => bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 
-async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+/** Inflate one entry, stopping (the stream is cancelled) once it passes `expected` bytes, the size its header gives. */
+async function inflateRaw(name: string, data: Uint8Array, expected: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') throw new XlsxError('this environment cannot unzip a compressed workbook; save the sheet as CSV instead');
-  const stream = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const out = new Uint8Array(expected);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.byteLength > expected) throw new XlsxError(`the workbook's ${name} unpacks to more than its zip header says; the file is damaged or built to exhaust memory`);
+      out.set(value, length);
+      length += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return out.subarray(0, length);
 }
 
 /** Every entry of a zip, by name. */
@@ -35,22 +70,28 @@ export async function unzip(bytes: Uint8Array): Promise<Map<string, Uint8Array>>
   }
   if (end < 0) throw new XlsxError('this is not an XLSX workbook (no zip directory); save the sheet as XLSX or CSV');
   const count = u16(bytes, end + 10);
+  if (count > MAX_XLSX_ENTRIES) throw new XlsxError(`the workbook's zip has ${count} entries; at most ${MAX_XLSX_ENTRIES} are read`);
   let at = u32(bytes, end + 16);
   const out = new Map<string, Uint8Array>();
+  let total = 0;
   for (let i = 0; i < count; i += 1) {
     if (u32(bytes, at) !== 0x02014b50) throw new XlsxError('the workbook\'s zip directory is damaged');
     const method = u16(bytes, at + 10);
-    const size = u32(bytes, at + 20);
+    const compressed = u32(bytes, at + 20);
+    const size = u32(bytes, at + 24);
     const nameLength = u16(bytes, at + 28);
     const extra = u16(bytes, at + 30);
     const comment = u16(bytes, at + 32);
     const local = u32(bytes, at + 42);
     const name = decoder.decode(bytes.subarray(at + 46, at + 46 + nameLength));
     at += 46 + nameLength + extra + comment;
+    if (size > MAX_XLSX_ENTRY_BYTES) throw new XlsxError(`the workbook's ${name} unpacks to ${Math.ceil(size / MB)} MB; one part may be at most ${MAX_XLSX_ENTRY_BYTES / MB} MB`);
+    total += size;
+    if (total > MAX_XLSX_TOTAL_BYTES) throw new XlsxError(`the workbook unpacks to more than ${MAX_XLSX_TOTAL_BYTES / MB} MB; save the sheet as CSV`);
     const start = local + 30 + u16(bytes, local + 26) + u16(bytes, local + 28);
-    const raw = bytes.subarray(start, start + size);
-    if (method === 0) out.set(name, raw);
-    else if (method === 8) out.set(name, await inflateRaw(raw));
+    const raw = bytes.subarray(start, start + compressed);
+    if (method === 0) out.set(name, raw.subarray(0, size));
+    else if (method === 8) out.set(name, await inflateRaw(name, raw, size));
     else throw new XlsxError(`the workbook uses zip method ${method}, which is not supported`);
   }
   return out;
@@ -114,6 +155,7 @@ export async function readXlsx(bytes: Uint8Array): Promise<string[][]> {
       const ref = attr(head, 'r');
       const col = ref === undefined ? nextCol : columnOf(ref);
       nextCol = col + 1;
+      if (col >= MAX_XLSX_COLUMNS) throw new XlsxError(`the first sheet has a cell in column ${col + 1}; at most ${MAX_XLSX_COLUMNS} columns are read`);
       const type = attr(head, 't');
       const inner = cell[2] ?? '';
       const v = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(inner)?.[1];
@@ -125,9 +167,13 @@ export async function readXlsx(bytes: Uint8Array): Promise<string[][]> {
       while (cells.length < col) cells.push('');
       cells[col] = value;
     }
+    // an empty row adds nothing (a sheet formatted down to row 1,048,576 is not padded out to it)
+    if (cells.length === 0) continue;
+    if (rowIndex >= MAX_XLSX_ROWS) throw new XlsxError(`the first sheet has a value in row ${rowIndex + 1}; at most ${MAX_XLSX_ROWS.toLocaleString('en')} rows are read`);
     while (rows.length < rowIndex) rows.push([]);
     rows[rowIndex] = cells;
   }
-  const width = Math.max(0, ...rows.map((r) => r.length));
+  const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
+  if (rows.length * width > MAX_XLSX_CELLS) throw new XlsxError(`the first sheet spans ${rows.length.toLocaleString('en')} rows by ${width} columns; at most ${MAX_XLSX_CELLS.toLocaleString('en')} cells are read`);
   return rows.map((r) => Array.from({ length: width }, (_, i) => r[i] ?? ''));
 }

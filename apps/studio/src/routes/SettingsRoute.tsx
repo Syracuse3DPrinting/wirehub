@@ -18,18 +18,21 @@ import './settings-sections.css';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type JSX } from 'react';
 import { toast } from 'sonner';
-import { Button, Checkbox, FileDrop, HelpTip, Input, Page, Select, Textarea } from '@wirehub/editor-react';
+import { Button, Checkbox, FileDrop, HelpTip, Input, Page, Select, Switch, Textarea } from '@wirehub/editor-react';
 import { BUILTIN_LABEL_TEMPLATES, labelPresetOptions, LBX_PRINTERS, PAPERS, PAPER_IDS, TITLE_BLOCKS, TITLE_BLOCK_STANDARDS, type PaperId, type TitleBlockStandard } from '@wirehub/docs';
 
 import { brandingKey, brandingQuery, fetchFonts, fontsKey, saveBranding, uploadFont, type BrandingView, type FontChoice } from '../settings.browser.ts';
 import { EngineeringSettings } from './EngineeringSettings.tsx';
+import { BoardRegroupSettings } from './BoardRegroupSettings.tsx';
 import { PartNumberSettings } from './PartNumberSettings.tsx';
 import { RulesSettings } from './RulesSettings.tsx';
 import { ProcessesSettings } from './ProcessesSettings.tsx';
+import { ItemTypesSettings } from './ItemTypesSettings.tsx';
 import { ModuleSettings } from './ModuleSettings.tsx';
 import { RuntimeSettings } from './RuntimeSettings.tsx';
 import { WebhookSettings } from './WebhookSettings.tsx';
 import { useStudio } from '../studio-context.tsx';
+import { ChangedElsewhere, useServerDraft } from '../server-draft.tsx';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
 import { PeoplePanel } from './PeoplePanel.tsx';
 
@@ -39,6 +42,7 @@ const FIELDS = [
   { key: 'organisation', label: 'Organisation name', hint: 'Printed on the wire spec and the bench sheets.' },
   { key: 'standard', label: 'Standard name', hint: 'What the wire spec calls itself; empty keeps “WireHub Standard”.' },
   { key: 'rights', label: 'Rights / confidentiality line', hint: 'The drawing sheet’s title block and the wire spec’s footer.' },
+  { key: 'website', label: 'Website', hint: 'Printed under the rights line in the Studio block.' },
   { key: 'designer', label: 'Default designer', hint: 'Printed when a drawing names none.' },
   { key: 'labelQrUrl', label: 'Label QR address', hint: 'What a label’s QR code opens: an http(s) address with {pn}, {rev}, {design} and {label}. Empty: the part number and revision as text.' },
   { key: 'filePrefix', label: 'Wire spec file prefix', hint: 'What exported wire spec files start with; empty keeps “WSS_”. Letters, digits, dot, dash, underscore; up to 16.' },
@@ -47,6 +51,7 @@ const FIELDS = [
 type Draft = Record<(typeof FIELDS)[number]['key'], string> & {
   paper: PaperId | '';
   titleBlock: TitleBlockStandard | '';
+  studioBlock: boolean;
   labelPreset: string;
   labelTemplate: string;
   labelPrinter: string;
@@ -68,6 +73,7 @@ const DEFAULT_TOLERANCES = [
 const draftOf = (view: BrandingView | undefined): Draft => ({
   paper: view?.paper ?? '',
   titleBlock: view?.titleBlock ?? '',
+  studioBlock: view?.studioBlock === true,
   labelPreset: view?.labelPreset ?? '',
   labelTemplate: view?.labelTemplate ?? '',
   labelPrinter: view?.labelPrinter ?? '',
@@ -78,8 +84,23 @@ const draftOf = (view: BrandingView | undefined): Draft => ({
   organisation: view?.organisation ?? '',
   standard: view?.standard ?? '',
   rights: view?.rights ?? '',
+  website: view?.website ?? '',
   designer: view?.designer ?? '',
   filePrefix: view?.filePrefix ?? '',
+});
+
+const artOf = (view: BrandingView): string => (view.ownArt === undefined ? '' : JSON.stringify(view.ownArt, null, 2));
+
+/** what the Documents form edits: the fields, the chosen faces (font ids, '' = the standard sans), the hub's own drawing art as JSON text ('' = none) */
+interface Form {
+  fields: Draft;
+  face: { regular: string; bold: string };
+  art: string;
+}
+const formOf = (view: BrandingView | undefined): Form => ({
+  fields: draftOf(view),
+  face: { regular: view?.font?.regular.id ?? '', bold: view?.font?.bold?.id ?? '' },
+  art: view === undefined ? '' : artOf(view),
 });
 
 /** a font file as base64 (the upload's `data`) */
@@ -115,29 +136,27 @@ export function SettingsRoute(): JSX.Element {
   const peopleAvailable = me?.source === 'session' && me.instance?.accounts === true && me.role === 'owner';
   const visibleSections = SETTINGS_SECTIONS.filter((section) => inSettingsNav(section) && (section.id !== 'people' || peopleAvailable));
   const query = useQuery(brandingQuery);
-  const [draft, setDraft] = useState<Draft>(draftOf(undefined));
+  // the form, the chosen faces and the drawing art as one draft of the branding record: a refetch
+  // folds in what changed on the server and leaves half-typed fields alone (server-draft.tsx)
+  const branding = useServerDraft(query.data, formOf, formOf(undefined));
+  const { draft: form, setDraft: setForm, base } = branding;
+  const draft = form.fields;
+  const setDraft = (next: Draft): void => setForm((f) => ({ ...f, fields: next }));
   /** undefined: keep the stored logo; null: remove it; a data URI: replace it */
   const [logo, setLogo] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const fonts = useQuery({ queryKey: fontsKey, queryFn: async () => { const out = await fetchFonts(); if (!out.ok) throw new Error(out.message); return out.value; }, retry: false });
-  /** the chosen faces, as font ids ('' = the standard sans) */
-  const [face, setFace] = useState<{ regular: string; bold: string }>({ regular: '', bold: '' });
-  /** this hub's own drawing art as JSON text ('' = none) */
-  const [art, setArt] = useState('');
+  const { face, art } = form;
+  const setFace = (next: Form['face'] | ((f: Form['face']) => Form['face'])): void =>
+    setForm((f) => ({ ...f, face: typeof next === 'function' ? next(f.face) : next }));
+  const setArt = (next: string): void => setForm((f) => ({ ...f, art: next }));
   const [upload, setUpload] = useState<{ file: File | undefined; licence: boolean; busy: boolean }>({ file: undefined, licence: false, busy: false });
-  useEffect(() => {
-    if (query.data !== undefined) {
-      setDraft(draftOf(query.data));
-      setFace({ regular: query.data.font?.regular.id ?? '', bold: query.data.font?.bold?.id ?? '' });
-      setArt(query.data.ownArt === undefined ? '' : JSON.stringify(query.data.ownArt, null, 2));
-    }
-  }, [query.data]);
 
   const shown = logo === undefined ? query.data?.logoDataUri : (logo ?? undefined);
   const save = async (): Promise<void> => {
-    if (query.data === undefined) return;
+    if (base === undefined) return;
     let artInput: Record<string, unknown> | null | undefined;
-    const storedArt = query.data.ownArt === undefined ? '' : JSON.stringify(query.data.ownArt, null, 2);
+    const storedArt = artOf(base);
     if (art !== storedArt) {
       try {
         artInput = art.trim() === '' ? null : (JSON.parse(art) as Record<string, unknown>);
@@ -146,7 +165,7 @@ export function SettingsRoute(): JSX.Element {
         return;
       }
     }
-    const fontChanged = face.regular !== (query.data.font?.regular.id ?? '') || face.bold !== (query.data.font?.bold?.id ?? '');
+    const fontChanged = face.regular !== (base.font?.regular.id ?? '') || face.bold !== (base.font?.bold?.id ?? '');
     setBusy(true);
     const out = await saveBranding(
       {
@@ -155,13 +174,14 @@ export function SettingsRoute(): JSX.Element {
         ...(!fontChanged ? {} : { font: face.regular === '' ? null : { regular: face.regular, ...(face.bold === '' ? {} : { bold: face.bold }) } }),
         ...(artInput === undefined ? {} : { art: artInput }),
       },
-      query.data.etag,
+      base.etag,
     );
     setBusy(false);
     if (!out.ok) {
       toast.error(out.message, { description: out.hint });
       return;
     }
+    branding.saved();
     client.setQueryData(brandingKey, out.value);
     setLogo(undefined);
     toast.success('Saved. New documents carry it.');
@@ -218,7 +238,7 @@ export function SettingsRoute(): JSX.Element {
             <InfoTip text={sectionHelp(currentSection)} href={helpForSettingsSection(selected, docsBase)} />
           </h2>
         </header>
-        {phone ? <p className="m-0 mb-2 text-xs text-faint" data-testid="phone-readonly">Settings are read-only on a phone.</p> : null}
+        {phone ? <p className="m-0 mb-2 text-xs text-faint" data-testid="phone-readonly">Settings are read-only on a phone. Open WireHub on a larger screen to change them.</p> : null}
         <fieldset disabled={phone} className="m-0 min-w-0 border-0 p-0">
         <section hidden={selected !== 'documents'} aria-label="Document settings" data-settings-section="documents">
       {query.isError ? <div role="alert">{query.error instanceof Error ? query.error.message : 'The settings could not be read.'}</div> : null}
@@ -232,6 +252,7 @@ export function SettingsRoute(): JSX.Element {
             void save();
           }}
         >
+          <ChangedElsewhere draft={branding} what="The document settings" />
           {FIELDS.map((f) => (
             <div key={f.key} className="settings-row">
               <span className="settings-row-label"><span>{f.label}</span><HelpTip label={`About ${f.label}`}>{f.hint}</HelpTip></span>
@@ -239,7 +260,7 @@ export function SettingsRoute(): JSX.Element {
                 aria-label={f.label}
                 value={draft[f.key]}
                 disabled={readOnly}
-                maxLength={f.key === 'rights' ? 160 : f.key === 'filePrefix' ? 16 : f.key === 'labelQrUrl' ? 200 : 80}
+                maxLength={f.key === 'rights' ? 160 : f.key === 'filePrefix' ? 16 : f.key === 'labelQrUrl' ? 200 : f.key === 'website' ? 120 : 80}
                 onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
               />
             </div>
@@ -253,6 +274,10 @@ export function SettingsRoute(): JSX.Element {
                 onValueChange={(value) => setDraft({ ...draft, paper: value === 'default' ? '' : (value as PaperId) })}
                 options={[{ value: 'default', label: 'A4 (default)' }, ...PAPER_IDS.filter((id) => id !== 'A4').map((id) => ({ value: id, label: PAPERS[id].label }))]}
               />
+            </div>
+            <div className="settings-row">
+              <span className="settings-row-label"><span>Studio block</span><HelpTip label="About Studio block">On: every sheet carries the Studio block, a classic three-row block across the bottom (title, part number, revision and material over the logo, rights line, units, tolerances, designer, date, size, scale, weight, finish and sheet). Off: the standard block below. Saved with the rest of the page.</HelpTip></span>
+              <Switch className="justify-self-start" aria-label="Studio block" checked={draft.studioBlock} disabled={readOnly} onCheckedChange={(on) => setDraft({ ...draft, studioBlock: on })} label={draft.studioBlock ? 'Studio block' : 'Standard block'} />
             </div>
             <div className="settings-row">
               <span className="settings-row-label"><span>Title block</span><HelpTip label="About Title block">The title-block layout of every sheet: ISO 7200 (a block at the bottom right) or ANSI (a full-width block). By default the paper decides: ISO for the A sizes, ANSI for Letter and the larger American sizes.</HelpTip></span>
@@ -431,13 +456,13 @@ export function SettingsRoute(): JSX.Element {
             <summary>
               <span>Drawing art</span>
               <span className="text-2xs font-normal text-faint">
-                In force now: {['faces', 'plugs', 'cutaways'].map((k) => `${Object.keys((query.data?.art as Record<string, Record<string, unknown>> | undefined)?.[k] ?? {}).length} ${k}`).join(', ')}
+                In force now: {['faces', 'plugs', 'profiles', 'cutaways'].map((k) => `${Object.keys((query.data?.art as Record<string, Record<string, unknown>> | undefined)?.[k] ?? {}).length} ${k}`).join(', ')}
               </span>
             </summary>
             <div className="pb-2">
             {/* the (?) sits in the body: a button inside <summary> is a nested control */}
             <span className="self-start"><HelpTip label="About drawing art">
-                Traced connector faces and plugs and wire cutaways, keyed by definition id, in the shape a module&rsquo;s art has (this hub&rsquo;s and its packs&rsquo; are in force). Empty keeps the generated art; a cutaway&rsquo;s SVG is cleaned of scripts and external references when it is saved.
+                Traced connector faces and plugs, top and side views at true scale for the assembly sheet (profiles), and wire cutaways, keyed by definition id, in the shape a module&rsquo;s art has (this hub&rsquo;s and its packs&rsquo; are in force). Empty keeps the generated art; a cutaway&rsquo;s SVG is cleaned of scripts and external references when it is saved.
               </HelpTip></span>
             <Textarea
               mono
@@ -460,9 +485,10 @@ export function SettingsRoute(): JSX.Element {
         </form>
       )}
         </section>
-        <section hidden={selected !== 'engineering'} aria-label="Engineering settings" data-settings-section="engineering"><EngineeringSettings /></section>
+        <section hidden={selected !== 'engineering'} aria-label="Engineering settings" data-settings-section="engineering"><EngineeringSettings />{me !== undefined && (me.role === undefined || me.role === 'owner') && selected === 'engineering' ? <BoardRegroupSettings /> : null}</section>
         <section hidden={selected !== 'numbering'} aria-label="Part numbering settings" data-settings-section="numbering"><PartNumberSettings /></section>
         <section hidden={selected !== 'rules'} aria-label="Validation rule settings" data-settings-section="rules"><RulesSettings /></section>
+        <section hidden={selected !== 'item-types'} aria-label="Item type settings" data-settings-section="item-types">{selected === 'item-types' ? <ItemTypesSettings /> : null}</section>
         <section hidden={selected !== 'processes'} aria-label="Process settings" data-settings-section="processes">{selected === 'processes' ? <ProcessesSettings /> : null}</section>
         <section hidden={selected !== 'authentication'} aria-label="Authentication settings" data-settings-section="authentication"><RuntimeSettings section="authentication" /></section>
         {peopleAvailable ? <section hidden={selected !== 'people'} aria-label="People" data-settings-section="people">{selected === 'people' ? <PeoplePanel /> : null}</section> : null}

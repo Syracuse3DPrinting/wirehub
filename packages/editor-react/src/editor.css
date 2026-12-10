@@ -483,6 +483,10 @@
   margin-bottom: 8px;
 }
 
+.cs-field span::first-letter {
+  text-transform: uppercase;
+}
+
 .cs-field span {
   display: block;
   font-size: var(--fs-xs);
@@ -809,6 +813,19 @@
 .cs-doc-tabs .cs-doc-target.is-unreleased {
   color: var(--warn);
   border-color: var(--warn);
+}
+
+/* the title block for this view: a small caption beside its compact select; another layout than the hub's reads as a preview */
+.cs-doc-block {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--dim);
+}
+.cs-doc-block.is-override .cs-ui-select-trigger {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 /* the printed sheets' options row: one compact line, wraps on phones */
@@ -1827,6 +1844,75 @@ path.cs-art-t-dark {
   stroke-width: 2.2;
 }
 
+/* A pin bond: the pins are one node, so its bus is the drawing — always up,
+   a tick at every pin, the bond's name beside it. */
+.cs-bus-line--bond,
+.react-flow__node:hover .cs-bus-line--bond,
+.cs-node.is-selected .cs-bus-line--bond {
+  stroke: color-mix(in oklab, var(--cond-gnd) 70%, var(--ink));
+  opacity: 1;
+  stroke-width: 2;
+}
+
+/* a bus's junction dots: a bond's tick meets its trunk */
+.cs-bus-junction {
+  fill: color-mix(in oklab, var(--cond-gnd) 70%, var(--ink));
+}
+
+.cs-bus-label {
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-canvas-8);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  fill: color-mix(in oklab, var(--cond-gnd) 70%, var(--ink));
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 2.5px;
+  pointer-events: none;
+}
+
+/* A bond on the selected net: the bus is the highlight — brighter and
+   thicker, trunk, ticks, junctions and label — and its pins' rows are left
+   unboxed (`bondsOnNet`). A hovered net lights it the same way, in the
+   hover's accent (`net-hover.tsx`). */
+.cs-bridge-bus .is-on-net .cs-bus-line--bond {
+  stroke: var(--warn);
+  stroke-width: 3;
+}
+
+.cs-bridge-bus .is-on-net .cs-bus-junction {
+  fill: var(--warn);
+  r: 2.6px;
+}
+
+.cs-bridge-bus .is-on-net .cs-bus-label {
+  fill: var(--warn);
+}
+
+/* A pin list's bus sits in a gutter its rows leave between the pin numbers
+   and the dots (`pinListBus`), over the rows' own highlights, under nothing
+   the pointer needs. */
+.cs-pins.has-bus .cs-row-right {
+  padding-right: max(9px, var(--cs-bus-gutter-right, 0px));
+}
+
+.cs-pins.has-bus .cs-row-left {
+  padding-left: max(9px, var(--cs-bus-gutter-left, 0px));
+}
+
+.cs-pin-bus {
+  top: 0;
+  z-index: 1;
+}
+
+.cs-pin-bus.is-right {
+  right: 0;
+}
+
+.cs-pin-bus.is-left {
+  left: 0;
+}
+
 .cs-art-num {
   font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--fs-canvas-7-5);
@@ -2578,8 +2664,8 @@ path.cs-art-t-dark {
 }
 
 .cs-field input:focus {
-  outline: none;
-  border-color: var(--cs-accent);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 /* every field says what it is for, in one line */
@@ -5211,7 +5297,7 @@ fieldset.cs-lock-fence {
 }
 
 .cs-schematic-view:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--cs-accent);
+  box-shadow: inset 0 0 0 2px var(--focus);
 }
 
 .cs-schematic-view.is-dragging {
@@ -5653,8 +5739,8 @@ fieldset.cs-lock-fence {
 
 .cs-pick-filter:focus,
 .cs-pick-add .cs-input:focus {
-  outline: none;
-  border-color: var(--accent);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .cs-pick-list {
@@ -6067,7 +6153,7 @@ fieldset.cs-lock-fence {
 }
 
 /* ------------------------------------------------------------------ *
- * Breakout mould
+ * Breakout mold
  * ------------------------------------------------------------------ */
 
 .cs-node-breakout {
@@ -6075,8 +6161,8 @@ fieldset.cs-lock-fence {
   background: color-mix(in oklab, var(--dim) 10%, var(--panel));
 }
 .cs-node-breakout .cs-badge { background: var(--dim); }
-.cs-mould { padding: 5px 0; }
-.cs-mould-row {
+.cs-mold { padding: 5px 0; }
+.cs-mold-row {
   position: relative;
   display: flex;
   align-items: center;
@@ -6085,9 +6171,9 @@ fieldset.cs-lock-fence {
   padding: 0 10px;
   font-size: var(--fs-2xs);
 }
-/* the conductor's own run: across the whole mould when it passes through, to
+/* the conductor's own run: across the whole mold when it passes through, to
    its solder dot when it ends here, a short cut stub when it is NC */
-.cs-mould-run {
+.cs-mold-run {
   position: absolute;
   left: 0;
   top: 50%;
@@ -6096,14 +6182,14 @@ fieldset.cs-lock-fence {
   background: var(--run, var(--ink));
   pointer-events: none;
 }
-.cs-mould-row.is-through .cs-mould-run { right: 0; }
-.cs-mould-row.is-terminated .cs-mould-run { width: 34%; }
-.cs-mould-row.is-nc .cs-mould-run { width: 8px; opacity: 0.6; }
-.cs-mould-shield .cs-mould-run,
-.cs-mould-drain .cs-mould-run { height: 0; background: none; border-top: 2px dashed var(--run); }
-.cs-mould-row.is-through.cs-mould-shield .cs-mould-run { right: 0; }
-.cs-mould-pigtail .cs-mould-run { left: 34%; right: 0; height: 0; background: none; border-top: 2px dashed var(--run); }
-.cs-mould-dot {
+.cs-mold-row.is-through .cs-mold-run { right: 0; }
+.cs-mold-row.is-terminated .cs-mold-run { width: 34%; }
+.cs-mold-row.is-nc .cs-mold-run { width: 8px; opacity: 0.6; }
+.cs-mold-shield .cs-mold-run,
+.cs-mold-drain .cs-mold-run { height: 0; background: none; border-top: 2px dashed var(--run); }
+.cs-mold-row.is-through.cs-mold-shield .cs-mold-run { right: 0; }
+.cs-mold-pigtail .cs-mold-run { left: 34%; right: 0; height: 0; background: none; border-top: 2px dashed var(--run); }
+.cs-mold-dot {
   position: absolute;
   left: 34%;
   top: 50%;
@@ -6113,19 +6199,19 @@ fieldset.cs-lock-fence {
   border-radius: 50%;
   background: var(--ink);
 }
-.cs-mould-label,
-.cs-mould-fate {
+.cs-mold-label,
+.cs-mold-fate {
   position: relative;
   padding: 0 3px;
   border-radius: 3px;
   background: color-mix(in oklab, var(--panel) 82%, transparent);
   white-space: nowrap;
 }
-.cs-mould-row.is-terminated .cs-mould-label { margin-left: 38%; }
-.cs-mould-fate { margin-left: auto; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
-.cs-mould-row.is-nc .cs-mould-label { margin-left: 8px; color: var(--dim); }
-.cs-mould-row.is-nc .cs-mould-fate { color: var(--warn); font-weight: 700; }
-.cs-mould-note {
+.cs-mold-row.is-terminated .cs-mold-label { margin-left: 38%; }
+.cs-mold-fate { margin-left: auto; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+.cs-mold-row.is-nc .cs-mold-label { margin-left: 8px; color: var(--dim); }
+.cs-mold-row.is-nc .cs-mold-fate { color: var(--warn); font-weight: 700; }
+.cs-mold-note {
   padding: 0 10px;
   font-size: var(--fs-2xs);
   line-height: 14px;
@@ -6134,9 +6220,9 @@ fieldset.cs-lock-fence {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.cs-mould-handle { width: 7px; height: 7px; background: var(--run, var(--ink)); }
-.cs-editor .react-flow__handle.cs-handle.cs-mould-handle { width: 7px; height: 7px; background: var(--run, var(--ink)); }
-.cs-editor .react-flow__handle.cs-handle.cs-mould-handle::after { display: none; }
+.cs-mold-handle { width: 7px; height: 7px; background: var(--run, var(--ink)); }
+.cs-editor .react-flow__handle.cs-handle.cs-mold-handle { width: 7px; height: 7px; background: var(--run, var(--ink)); }
+.cs-editor .react-flow__handle.cs-handle.cs-mold-handle::after { display: none; }
 
 /* ------------------------------------------------------------------ *
  * Breakout inspector
@@ -6225,6 +6311,69 @@ fieldset.cs-lock-fence {
 .cs-bridge-add select {
   flex: 1 1 0;
   min-width: 0;
+}
+
+/* pin bonds: one node per bond, its pins as chips */
+.cs-bond {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--cs-line, var(--line));
+}
+
+.cs-bond-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cs-bond-head .cs-input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.cs-bond-pins {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.cs-bond-new {
+  margin-top: 6px;
+}
+
+.cs-bond-pick {
+  min-width: 24px;
+  padding: 1px 4px;
+  border: 1px dashed var(--cs-line, var(--line));
+  border-radius: 3px;
+  background: none;
+  color: var(--cs-dim, var(--dim));
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.cs-bond-pick.is-picked {
+  border-style: solid;
+  border-color: var(--cond-gnd);
+  color: var(--cs-ink, var(--ink));
+}
+
+/* removed pins: a pulled contact reads struck through, in the error colour */
+.cs-removed-pick.is-removed {
+  border-style: solid;
+  border-color: var(--err);
+  color: var(--err-ink);
+  background: var(--err-soft);
+  text-decoration: line-through;
+}
+
+.cs-removed-pick:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* crimp cavities (Part tab) */
@@ -6687,7 +6836,7 @@ fieldset.cs-lock-fence {
   background: var(--hover);
 }
 .cs-editor :is(button, a, input, select, textarea):focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 :where(.cs-editor) :where(button):disabled {
@@ -6705,7 +6854,7 @@ fieldset.cs-lock-fence {
 }
 
 .cs-doc-body:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
@@ -7042,4 +7191,30 @@ fieldset.cs-lock-fence {
 
 .cs-processes-add {
   width: 160px;
+}
+
+/* Makers and Other numbers panels on the record Overview */
+.cs-item-makers { display: grid; gap: var(--space-xs); }
+.cs-item-makers-grid { display: grid; gap: var(--space-2xs); padding: var(--space-2xs) 0 var(--space-xs); }
+.cs-item-makers-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 11rem auto; gap: var(--space-2xs); align-items: center; }
+.cs-item-numbers-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 6rem auto; }
+.cs-item-makers-save { display: inline-flex; gap: var(--space-2xs); }
+@media (max-width: 640px) { .cs-item-makers-row, .cs-item-numbers-row { grid-template-columns: 1fr 1fr; } }
+
+/* a quantity attribute: the number and its unit on one line (GenericItemEditor) */
+.cs-item-qty {
+  display: flex;
+  gap: var(--space-2xs);
+  align-items: center;
+}
+.cs-item-qty > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.cs-item-unit {
+  flex: 0 0 7rem;
+}
+/* units are case-sensitive (mm, not Mm) */
+.cs-field .cs-item-unit span::first-letter {
+  text-transform: none;
 }

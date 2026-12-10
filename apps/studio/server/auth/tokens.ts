@@ -12,7 +12,10 @@
  * `catalog:write` for every write route of the GUI and `POST /api/batch`;
  * `imports` for `PUT /api/docs/*`; `drafts:write` — a draft-work grant —
  * for creating and editing working designs and library items only (never
- * deleting, releasing, publishing or settings; `isDraftWrite`). A token may
+ * deleting, releasing, publishing or settings; `isDraftWrite`); `tools:run` —
+ * a tool-run grant — for starting tool-stage runs and cancelling jobs only
+ * (`isToolRun`). `imports:write`
+ * for `POST /api/imports/cad` only (`imports-grant.ts`). A token may
  * carry a write budget: its real (not dry-run) writes are counted and refused
  * once it is spent. The person's current role still applies.
  */
@@ -25,9 +28,12 @@ import { inOrg, orgOf, type Db, type OrgRef } from '../pg/db.ts';
 import type { Person, Role } from './people.ts';
 
 import { DRAFT_SCOPE } from './draft-grant.ts';
+import { TOOLS_SCOPE } from './tool-grant.ts';
+import { IMPORTS_WRITE_SCOPE, isCadPublishPath } from './imports-grant.ts';
 
 export { DRAFT_SCOPE, isDraftWrite, isFreeWrite } from './draft-grant.ts';
-export const TOKEN_SCOPES = ['read', 'catalog:write', 'imports', DRAFT_SCOPE] as const;
+export { TOOLS_SCOPE, isToolRun } from './tool-grant.ts';
+export const TOKEN_SCOPES = ['read', 'catalog:write', 'imports', DRAFT_SCOPE, TOOLS_SCOPE, IMPORTS_WRITE_SCOPE] as const;
 export const TOKEN_DAYS = [1, 7, 30, 90] as const;
 /** shorter lives, for a draft-work grant handed to an agent for one task */
 export const TOKEN_HOURS = [1, 8] as const;
@@ -229,6 +235,8 @@ export function scopeFor(method: string, path: string): string | undefined {
   if (m === 'POST' && p === '/api/explore/run') return 'read';
   if (m === 'GET' || m === 'HEAD') return 'read';
   if (p.startsWith('/api/docs/')) return 'imports';
+  // a CAD publish (docs/cad-publish.md): its own narrow grant
+  if (m === 'POST' && isCadPublishPath(p)) return IMPORTS_WRITE_SCOPE;
   return 'catalog:write';
 }
 

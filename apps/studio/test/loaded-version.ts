@@ -17,6 +17,10 @@ function versionPath(request: ApiRequest): string | undefined {
   let m: RegExpExecArray | null;
   if ((m = /^(\/api\/designs\/[^/]+)$/.exec(path)) !== null && method === 'PUT') return m[1];
   if ((m = /^(\/api\/designs\/[^/]+)\/rename$/.exec(path)) !== null && method === 'POST') return m[1];
+  // a version saves the working copy the editor loaded; an approval quotes the revision it showed
+  if ((m = /^(\/api\/designs\/[^/]+)\/versions$/.exec(path)) !== null && method === 'POST') return m[1];
+  if ((m = /^(\/api\/designs\/[^/]+\/versions\/\d+)\/(?:approve|unlock|lock|release)$/.exec(path)) !== null && method === 'POST') return m[1];
+  if ((m = /^(\/api\/designs\/[^/]+\/versions\/\d+)$/.exec(path)) !== null && method === 'PUT') return m[1];
   if ((m = /^(\/api\/drawings\/[^/]+)(\/photo)?$/.exec(path)) !== null && method === 'PUT') return m[1];
   if ((m = /^(\/api\/definitions\/[^/]+\/[^/]+)$/.exec(path)) !== null && method === 'PUT') return m[1];
   if ((m = /^(\/api\/vocab\/[^/]+)\/[^/]+$/.exec(path)) !== null && method === 'PATCH') return m[1];

@@ -1,22 +1,23 @@
 /**
- * Breakouts: a point along the cable — a mould or
- * overmould — where a trunk segment end meets the ends of its legs, and what
+ * Breakouts: a point along the cable — a mold or
+ * overmold — where a trunk segment end meets the ends of its legs, and what
  * becomes of every conductor there.
  *
  * Some wires pass right through the breakout and are not cut, while others
  * are terminated in the breakout and head to another connector. A conductor of a participating end is either
  *
  * - **through** — the same physical conductor continues, uncut, on a leg of
- *   the same stock (the BNC mould's red mini-coax line to its plug): the two
+ *   the same stock (the BNC mold's red mini-coax line to its plug): the two
  *   ends are continuous copper, no joint;
- * - **terminated** — it ends in the mould, soldered there (a joint at that
- *   end, to a jack housed in the mould or spliced onto a leg's conductor);
- * - **nc** — cut back in the mould, landed nowhere, with a reason.
+ * - **terminated** — it ends in the mold, soldered there (a joint at that
+ *   end, to a jack housed in the mold or spliced onto a leg's conductor);
+ * - **nc** — cut back in the mold, landed nowhere, with a reason.
  *
  * Presentation-free: everything here is a pure read (or a pure edit) of the
  * design and its definitions.
  */
 
+import { spell } from './spelling.ts';
 import {
   CURRENT_SCHEMA_VERSION,
   findMechanical,
@@ -161,7 +162,7 @@ export function breakoutFates(design: Pick<CableDesign, 'instances'>, db: Db): M
   return out;
 }
 
-/** A pass-through: the same conductor on both sides of a mould. */
+/** A pass-through: the same conductor on both sides of a mold. */
 export interface ThroughPair {
   breakout: string;
   /** the trunk side (the entry's own segment end) */
@@ -229,11 +230,11 @@ function landingsOf(design: CableDesign, db: Db, segment: SegmentInstance, path:
 }
 
 /**
- * The breakout rules: each participating end exists once; the mould and the
+ * The breakout rules: each participating end exists once; the mold and the
  * housed parts are instances; every conductor and screen (in scope) of the
  * trunk end and of each leg end is accounted for exactly once; a through
  * conductor continues on a leg of the same stock that carries it, and is
- * soldered to nothing at the mould; a terminated one lands; an NC one has a
+ * soldered to nothing at the mold; a terminated one lands; an NC one has a
  * reason and lands nowhere. A design with breakouts is schema v4.
  */
 export function breakoutIssues(design: CableDesign, db: Db): Issue[] {
@@ -270,7 +271,7 @@ export function breakoutIssues(design: CableDesign, db: Db): Issue[] {
     const where = breakout.id;
     if (breakout.mould !== undefined) {
       if (!mechanical.has(breakout.mould)) {
-        issues.push(issue('breakout-mould-unknown', `breakout '${breakout.id}' names mould '${breakout.mould}', which is not a mechanical instance of this design`, where));
+        issues.push(issue('breakout-mould-unknown', spell`breakout '${breakout.id}' names mold '${breakout.mould}', which is not a mechanical instance of this design`, where));
       }
     }
     for (const id of breakout.housed ?? []) {
@@ -342,7 +343,7 @@ export function breakoutIssues(design: CableDesign, db: Db): Issue[] {
           account(key(entry.segment, path, end), 'through', at);
           account(key(leg.id, path, legEnd), 'through', at);
           for (const k of [key(entry.segment, path, end), key(leg.id, path, legEnd)]) {
-            if (jointed.has(k)) issues.push(issue('breakout-through-jointed', `${k} passes through the mould uncut, so nothing can be soldered to it there`, at));
+            if (jointed.has(k)) issues.push(issue('breakout-through-jointed', spell`${k} passes through the mold uncut, so nothing can be soldered to it there`, at));
           }
         }
         return;
@@ -365,7 +366,7 @@ export function breakoutIssues(design: CableDesign, db: Db): Issue[] {
             issues.push(
               issue(
                 'breakout-terminated-outside',
-                `${key(entry.segment, path, end)} is terminated in breakout '${breakout.id}' but lands on ${outside.map(refKey).join(', ')}, which is not housed in the mould nor a leg end there`,
+                `${key(entry.segment, path, end)} is terminated in breakout '${breakout.id}' but lands on ${outside.map(refKey).join(', ')}, which is not housed in the mold nor a leg end there`,
                 at,
                 'warning',
               ),
@@ -402,7 +403,7 @@ export interface BreakoutRow {
   end: End;
   path: string;
   fate: BreakoutFate;
-  /** through: where it continues; terminated: what it is soldered to in the mould */
+  /** through: where it continues; terminated: what it is soldered to in the mold */
   to: TerminalRef[];
   reason?: string;
 }
@@ -421,8 +422,8 @@ export interface BreakoutView {
   id: string;
   role?: string;
   note?: string;
-  /** the mould part, when named: its mechanical instance and definition */
-  mould?: { instance: string; def: string; label?: string; partNumber?: string };
+  /** the mold part, when named: its mechanical instance and definition */
+  mold?: { instance: string; def: string; label?: string; partNumber?: string };
   trunk: { segment: string; end: End; def: string };
   legs: BreakoutLegView[];
   housed: string[];
@@ -435,8 +436,8 @@ export function breakoutViews(design: CableDesign, db: Db): BreakoutView[] {
   const fates = breakoutFates(design, db);
   const segments = new Map(design.instances.segments.map((s) => [s.id, s]));
   return breakoutsOf(design).map((breakout) => {
-    const mouldInst = breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === breakout.mould);
-    const mouldDef = mouldInst === undefined ? undefined : findMechanical(db, mouldInst.def);
+    const moldInst = breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === breakout.mould);
+    const moldDef = moldInst === undefined ? undefined : findMechanical(db, moldInst.def);
     const rows: BreakoutRow[] = [];
     const ends = [breakout.trunk, ...breakout.legs];
     for (const e of ends) {
@@ -464,14 +465,14 @@ export function breakoutViews(design: CableDesign, db: Db): BreakoutView[] {
       id: breakout.id,
       ...(breakout.role === undefined ? {} : { role: breakout.role }),
       ...(breakout.note === undefined ? {} : { note: breakout.note }),
-      ...(mouldInst === undefined
+      ...(moldInst === undefined
         ? {}
         : {
-            mould: {
-              instance: mouldInst.id,
-              def: mouldInst.def,
-              ...(mouldDef?.label === undefined ? {} : { label: mouldDef.label }),
-              ...(mouldDef?.partNumber === undefined ? {} : { partNumber: mouldDef.partNumber }),
+            mold: {
+              instance: moldInst.id,
+              def: moldInst.def,
+              ...(moldDef?.label === undefined ? {} : { label: moldDef.label }),
+              ...(moldDef?.partNumber === undefined ? {} : { partNumber: moldDef.partNumber }),
             },
           }),
       trunk: { ...breakout.trunk, def: trunkSeg?.def ?? '' },
@@ -536,8 +537,8 @@ function topEntries(wire: WireDefinition, segment: SegmentInstance): string[] {
 export interface SplitOptions {
   /** where along the segment, mm from end `a` (the trunk keeps this length) */
   atMm?: number;
-  /** the mould's mechanical definition, when there is one */
-  mouldDef?: string;
+  /** the mold's mechanical definition, when there is one */
+  moldDef?: string;
 }
 
 /**
@@ -587,14 +588,14 @@ export function splitSegmentAtBreakout(design: CableDesign, db: Db, segmentId: s
       if (c.leg === segmentId) c.leg = legId;
     }
   }
-  let mould: string | undefined;
-  if (options.mouldDef !== undefined) {
-    mould = freshId(ids, 'm-mould-');
-    (out.instances.mechanical ??= []).push({ id: mould, def: options.mouldDef, qty: 1 });
+  let mold: string | undefined;
+  if (options.moldDef !== undefined) {
+    mold = freshId(ids, 'm-mold-');
+    (out.instances.mechanical ??= []).push({ id: mold, def: options.moldDef, qty: 1 });
   }
   const breakout: BreakoutInstance = {
     id: bkId,
-    ...(mould === undefined ? {} : { mould }),
+    ...(mold === undefined ? {} : { mould: mold }),
     trunk: { segment: segmentId, end: 'b' },
     legs: [{ segment: legId, end: 'a' }],
     conductors: topEntries(wire, segment).map((path) => ({ segment: segmentId, path, fate: 'through', leg: legId })),
@@ -618,7 +619,7 @@ export interface FateOptions {
   leg?: string;
   /** nc: why */
   reason?: string;
-  /** terminated, from through: splice the cut conductor back onto its leg in the mould (default true) */
+  /** terminated, from through: splice the cut conductor back onto its leg in the mold (default true) */
   splice?: boolean;
 }
 
@@ -676,9 +677,9 @@ export function setBreakoutFate(
   const at = breakout.conductors.findIndex((c) => c.segment === owner);
   if (at < 0) breakout.conductors.push(entry);
   else breakout.conductors.splice(at, 0, entry);
-  // a leg that lost its pass-through: its side is now cut in the mould — or,
+  // a leg that lost its pass-through: its side is now cut in the mold — or,
   // terminated, spliced back onto the same conductor there (the default: a
-  // conductor cut and re-joined in the mould is still continuous copper)
+  // conductor cut and re-joined in the mold is still continuous copper)
   const ownerEnd = breakoutEndOf(breakout, owner)!;
   for (const legId of wasThroughTo) {
     if (fate === 'through' && legId === leg) continue;
@@ -716,12 +717,12 @@ export interface LegOptions {
   lengthMm?: number;
   /** only these elements (a pass-through leg that is part of the trunk) */
   scope?: string[];
-  /** which end sits in the mould (default: the one facing away from the trunk's own end) */
+  /** which end sits in the mold (default: the one facing away from the trunk's own end) */
   end?: End;
 }
 
 /**
- * Attach a new leg to a breakout: a segment whose end sits in the mould, its
+ * Attach a new leg to a breakout: a segment whose end sits in the mold, its
  * conductors NC ("not used") until they are passed through or soldered.
  */
 export function attachBreakoutLeg(design: CableDesign, db: Db, breakoutId: string, options: LegOptions = {}): CableDesign {
@@ -763,9 +764,9 @@ export interface PassThroughRun {
 
 /**
  * The legs that are no separate piece of wire: every element they carry is a
- * pass-through from the trunk (the BNC mould's four mini-coax lines, the
+ * pass-through from the trunk (the BNC mold's four mini-coax lines, the
  * continuation of a split). Their stock is the trunk's own cut — the jacket
- * stripped back past the mould — so a BOM counts the trunk cut as the trunk
+ * stripped back past the mold — so a BOM counts the trunk cut as the trunk
  * plus its longest run, not the runs as extra wire.
  */
 export function passThroughRuns(design: CableDesign, db: Db): PassThroughRun[] {

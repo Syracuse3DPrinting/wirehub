@@ -48,9 +48,9 @@ export const METRICS = {
   pigtailSlotPitch: 2,
   /** a pigtail's lead from its bracket out to its landing anchor */
   pigtailLead: 2,
-  /** a breakout mould's width beyond its pigtail slots */
+  /** a breakout mold's width beyond its pigtail slots */
   breakoutPad: 9,
-  /** how far a breakout mould's outline reaches back over the trunk band's end, and above/below it */
+  /** how far a breakout mold's outline reaches back over the trunk band's end, and above/below it */
   breakoutInset: 3,
   /** gap between the bracket and the group label */
   groupLabelGap: 2.5,
@@ -183,9 +183,9 @@ export const METRICS = {
   componentLabelLift: 1.6,
   /** the note ref printed beside a deliberate cut end, kept clear of lanes too */
   fontCutRef: 2.7,
-  /** a breakout mould's part line, wrapped under the mould to its width */
-  fontMouldSub: 2.2,
-  mouldSubLineHeight: 2.6,
+  /** a breakout mold's part line, wrapped under the mold to its width */
+  fontMoldSub: 2.2,
+  moldSubLineHeight: 2.6,
 
   /* --- routing --- */
   /**

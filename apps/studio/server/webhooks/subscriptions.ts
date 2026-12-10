@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto';
 import type { RuntimeSettings } from '../runtime-settings.ts';
 import type { DocStore } from '../storage/doc-store.ts';
 import { ALL_EVENTS, WEBHOOK_EVENT_TYPES } from './events.ts';
+import { targetProblem } from './target-guard.ts';
 
 export const WEBHOOKS_PATH = 'data/settings/webhooks.json';
 export const WEBHOOKS_SRC = 'Hub settings (entered in the app)';
@@ -42,8 +43,12 @@ export async function readSubscriptions(docs: DocStore | undefined): Promise<Web
   return Array.isArray(doc?.subscriptions) ? doc.subscriptions : [];
 }
 
-/** A URL a delivery may go to: http or https, no credentials in it, a host, not too long. */
-export function urlProblem(url: unknown): string | undefined {
+/**
+ * A URL a delivery may go to: http or https, no credentials in it, a host, not
+ * too long, and not one of the server's own or internal addresses
+ * (`target-guard.ts`; private ones only with the owner's opt-in).
+ */
+export function urlProblem(url: unknown, allowPrivate = false): string | undefined {
   if (typeof url !== 'string' || url.trim() === '') return 'the URL is required';
   if (url.length > 2000) return 'the URL is longer than 2000 characters';
   let parsed: URL;
@@ -54,7 +59,7 @@ export function urlProblem(url: unknown): string | undefined {
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'the URL must start with https:// (or http:// on a private network)';
   if (parsed.username !== '' || parsed.password !== '') return 'put credentials in the secret or a header-less token path, not as user:password in the URL';
-  return undefined;
+  return targetProblem(parsed, allowPrivate);
 }
 
 export interface SubscriptionInput {
@@ -66,7 +71,7 @@ export interface SubscriptionInput {
 }
 
 /** The subscriptions a PUT sends, checked; ids already stored are kept, new ones get one (`makeId`). */
-export function readSubscriptionInputs(input: unknown, stored: readonly WebhookSubscription[], makeId: () => string, now: string): { ok: true; subscriptions: WebhookSubscription[] } | { ok: false; error: string } {
+export function readSubscriptionInputs(input: unknown, stored: readonly WebhookSubscription[], makeId: () => string, now: string, options: { allowPrivate?: boolean } = {}): { ok: true; subscriptions: WebhookSubscription[] } | { ok: false; error: string } {
   if (!Array.isArray(input)) return { ok: false, error: 'Send { "subscriptions": [ … ] }.' };
   if (input.length > MAX_SUBSCRIPTIONS) return { ok: false, error: `At most ${MAX_SUBSCRIPTIONS} subscriptions.` };
   const known = new Map(stored.map((s) => [s.id, s]));
@@ -76,7 +81,7 @@ export function readSubscriptionInputs(input: unknown, stored: readonly WebhookS
     const where = `Subscription ${i + 1}`;
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { ok: false, error: `${where} is not an object.` };
     const s = raw as SubscriptionInput;
-    const problem = urlProblem(s.url);
+    const problem = urlProblem(s.url, options.allowPrivate === true);
     if (problem !== undefined) return { ok: false, error: `${where}: ${problem}.` };
     if (!Array.isArray(s.events) || s.events.length === 0) return { ok: false, error: `${where}: choose at least one event.` };
     const events = [...new Set(s.events.map(String))].sort();

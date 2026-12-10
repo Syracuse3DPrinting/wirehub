@@ -18,8 +18,10 @@ const DIR_TITLE = { out: 'output', in: 'input', bidir: 'bidirectional', passive:
  * @param nodeSelected the containing node is selected — one of the two ways
  *   (the other is `:hover`, CSS-only) this row's own `+` becomes visible when
  *   it is free. See `editor.css`'s `.cs-handle-add` rules.
+ * @param netOnBus the row is on the selected net through a pin bond whose bus
+ *   is lit instead (`bondsOnNet`): no per-row net highlight.
  */
-export function PinRow({ row, nodeSelected }: { row: TerminalRow; nodeSelected?: boolean }): JSX.Element {
+export function PinRow({ row, nodeSelected, netOnBus }: { row: TerminalRow; nodeSelected?: boolean; netOnBus?: boolean }): JSX.Element {
   const { dispatch, openPicker } = useEditorApi();
   const onLeft = row.side === 'left';
 
@@ -42,7 +44,7 @@ export function PinRow({ row, nodeSelected }: { row: TerminalRow; nodeSelected?:
         'cs-row',
         onLeft ? 'cs-row-left' : 'cs-row-right',
         row.used && 'is-used',
-        row.onSelectedNet && 'is-on-net',
+        row.onSelectedNet && netOnBus !== true && 'is-on-net',
         row.selected && 'is-selected',
       )}
       title={`${row.key}${row.label === undefined ? '' : ` — ${row.label}`}`}

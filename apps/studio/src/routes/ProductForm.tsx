@@ -1,12 +1,14 @@
 /** Ordinary product authoring uses fields. Advanced JSON remains an optional interchange tool. */
 import { useState, type JSX } from 'react';
-import type { ProductFamily, ProductVariant } from '@wirehub/model';
+import { LIFECYCLE_LABELS, LIFECYCLE_STATES, lifecycleOf, withLifecycle, type LifecycleState, type ProductFamily, type ProductVariant } from '@wirehub/model';
 import { Button, Field, Input, NumberInput, Select, Textarea } from '@wirehub/editor-react';
 import { newRecordId } from '../display.ts';
 
-const statuses = [{ value: 'active', label: 'Active' }, { value: 'development', label: 'In development' }, { value: 'legacy', label: 'Legacy' }, { value: 'retired', label: 'Retired' }];
+const statuses = LIFECYCLE_STATES.map((value) => ({ value, label: LIFECYCLE_LABELS[value] }));
 const split = (text: string): string[] => text.split(',').map((x) => x.trim()).filter(Boolean);
-export function ProductForm({ text, onChange, designs }: { text: string; onChange: (text: string) => void; designs: readonly { id: string; label: string }[] }): JSX.Element {
+/** A variant's build: a design, or an assembly (`assembly:<id>` in the picker). */
+const ASSEMBLY = 'assembly:';
+export function ProductForm({ text, onChange, designs, assemblies = [] }: { text: string; onChange: (text: string) => void; designs: readonly { id: string; label: string }[]; assemblies?: readonly { id: string; label: string }[] }): JSX.Element {
   const [advanced, setAdvanced] = useState(false);
   let record: ProductFamily | undefined;
   try {
@@ -36,7 +38,7 @@ export function ProductForm({ text, onChange, designs }: { text: string; onChang
   return <div className="flex flex-col gap-3" data-testid="product-form">
     {value === undefined ? <p role="alert">The advanced draft is invalid. Correct it below to return to the form.</p> : <>
       <div className="grid grid-cols-2 gap-2">{field('label', 'Product name')}{field('partNumber', 'Product number')}{field('description', 'Description')}{field('src', 'Source')}
-        <Field label="Status"><Select aria-label="Product status" value={value.status ?? 'active'} options={statuses} onValueChange={(v) => save({ ...value, status: v as ProductFamily['status'] })} /></Field>
+        <Field label="Lifecycle"><Select aria-label="Product lifecycle" value={lifecycleOf(value)} options={statuses} onValueChange={(v) => save(withLifecycle(value, v as LifecycleState))} /></Field>
         <Field label="Also known as" hint="Separate names or numbers with commas"><Input aria-label="Product aliases" key={(value.aliases ?? []).join(",")} defaultValue={(value.aliases ?? []).join(', ')} onBlur={(e) => save({ ...value, aliases: split(e.target.value) })} /></Field>
         <Field label="Tags"><Input aria-label="Product tags" key={(value.tags ?? []).join(",")} defaultValue={(value.tags ?? []).join(', ')} onBlur={(e) => save({ ...value, tags: split(e.target.value) })} /></Field>
       </div>
@@ -53,10 +55,12 @@ export function ProductForm({ text, onChange, designs }: { text: string; onChang
       </fieldset>
       {value.variants.map((v, index) => <fieldset key={v.id} className="grid grid-cols-2 gap-2 rounded border border-line p-2"><legend>Variant {index + 1}</legend>
         <Field label="Name"><Input aria-label={`Variant ${index + 1} name`} value={v.label ?? ''} onChange={(e) => variant(index, { ...v, label: e.target.value })} /></Field>
-        <Field label="Design"><Select aria-label={`Variant ${index + 1} design`} value={v.design || undefined} placeholder="Choose a design…" options={designs.map((d) => ({ value: d.id, label: d.label }))} onValueChange={(design) => variant(index, { ...v, design })} /></Field>
+        <Field label="Design"><Select aria-label={`Variant ${index + 1} design`} value={v.assembly !== undefined && v.assembly !== '' ? `${ASSEMBLY}${v.assembly}` : v.design || undefined} placeholder="Choose a design…"
+          options={[...designs.map((d) => ({ value: d.id, label: d.label })), ...assemblies.map((a) => ({ value: `${ASSEMBLY}${a.id}`, label: `${a.label} (assembly)` }))]}
+          onValueChange={(picked) => { const { assembly: _a, ...rest } = v; variant(index, picked.startsWith(ASSEMBLY) ? { ...rest, design: '', assembly: picked.slice(ASSEMBLY.length) } : { ...rest, design: picked }); }} /></Field>
         <Field label="Part number"><Input aria-label={`Variant ${index + 1} number`} value={v.partNumber ?? ''} onChange={(e) => variant(index, { ...v, partNumber: e.target.value })} /></Field>
         <Field label="Length"><NumberInput aria-label={`Variant ${index + 1} length`} value={v.lengthMm ?? null} unit="mm" min={0} onChange={(lengthMm) => { const { lengthMm: _old, ...rest } = v; variant(index, lengthMm === null ? rest : { ...rest, lengthMm }); }} /></Field>
-        <Field label="Status"><Select aria-label={`Variant ${index + 1} status`} value={v.status ?? 'active'} options={statuses} onValueChange={(status) => variant(index, { ...v, status: status as ProductVariant['status'] })} /></Field>
+        <Field label="Lifecycle"><Select aria-label={`Variant ${index + 1} lifecycle`} value={lifecycleOf(v)} options={statuses} onValueChange={(state) => variant(index, withLifecycle(v, state as LifecycleState))} /></Field>
         <Field label="Note"><Input aria-label={`Variant ${index + 1} note`} value={v.note ?? ''} onChange={(e) => variant(index, { ...v, note: e.target.value })} /></Field>
         {(value.options ?? []).map((axis) => <Field key={axis.id} label={axis.label || 'Option'}><Select aria-label={`Variant ${index + 1} ${axis.label || 'option'}`} value={v.options?.[axis.id] ?? '__none__'} options={[{ value: '__none__', label: 'Not specified' }, ...axis.values.map((x) => ({ value: x.id, label: x.label || 'Unnamed value' }))]} onValueChange={(selected) => { const options = { ...v.options }; if (selected === '__none__') delete options[axis.id]; else options[axis.id] = selected; variant(index, { ...v, options }); }} /></Field>)}
         <Button size="xs" onClick={() => save({ ...value, variants: value.variants.filter((_, i) => i !== index) })}>Remove variant</Button>

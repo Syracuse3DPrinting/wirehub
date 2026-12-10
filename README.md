@@ -50,7 +50,7 @@ Plus a BOM, formboard, wire labels, CSV and XLSX exports, and WireViz import and
 
 - **A hierarchical wire model.** A stock is a tree: cables hold pairs, coax and cores,
   which hold conductors, shields and insulation. Bonded screens, drains, pigtails and
-  breakouts (moulds where some conductors pass through and others end) are modelled
+  breakouts (molds where some conductors pass through and others end) are modelled
   as they are built.
 - **A connector library.** A connector is a physical body (DE-9 male, XLR3 female)
   composed with a pinout (RS-232, balanced audio). Reuse one body for many pinouts.

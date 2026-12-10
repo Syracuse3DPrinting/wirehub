@@ -19,7 +19,9 @@ import { isDryRun } from '../batch.ts';
 import type { StudioUser } from '../me.ts';
 import { deliveryOf, readDeliveryRequest, MAX_ATTEMPTS, type DeliveryRecord } from './deliver.ts';
 import { PAYLOAD_SCHEMA, WEBHOOK_EVENTS } from './events.ts';
+import { runtimeEnv } from '../runtime-settings.ts';
 import { SIGNATURE_HEADER } from './signature.ts';
+import { webhookAllowPrivate } from './target-guard.ts';
 import {
   MAX_SUBSCRIPTIONS,
   WEBHOOKS_PATH,
@@ -86,7 +88,7 @@ export async function handleWebhooksRequest(method: string, parts: string[], raw
     if (guard !== undefined) return guard;
     const list = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as { subscriptions?: unknown }).subscriptions : undefined;
     const before = await readSubscriptions(deps.docs);
-    const read = readSubscriptionInputs(list, before, newSubscriptionId, (deps.now ?? (() => new Date().toISOString()))());
+    const read = readSubscriptionInputs(list, before, newSubscriptionId, (deps.now ?? (() => new Date().toISOString()))(), { allowPrivate: webhookAllowPrivate(runtimeEnv(deps)) });
     if (!read.ok) return fail(400, read.error, 'Nothing was saved.');
     if (read.subscriptions.length === 0) await deps.docs.remove(WEBHOOKS_PATH);
     else await deps.docs.write(WEBHOOKS_PATH, { subscriptions: read.subscriptions, src: WEBHOOKS_SRC } satisfies WebhooksDoc);

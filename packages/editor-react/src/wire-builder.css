@@ -104,7 +104,7 @@
 .cs-wb-field input:focus,
 .cs-wb-field select:focus,
 .cs-wb-table select:focus {
-  outline: 2px solid color-mix(in oklab, var(--accent) 55%, transparent);
+  outline: 2px solid var(--focus);
   outline-offset: -1px;
 }
 

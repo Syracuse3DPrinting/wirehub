@@ -51,7 +51,7 @@ function loadOcct(profile: BoardTextureProfile): Promise<Occt> {
     if (dir === undefined || dir === '') throw new Error('The optional occurrence-style importer must be built and mounted first.');
     return (occurrenceOcct ??= occurrenceFactory(dir)() as Promise<Occt>);
   }
-  if (profile !== 'legacy' && profile !== 'exporter') throw new Error('Unsupported STEP conversion profile.');
+  if (profile !== 'legacy' && profile !== 'exporter' && profile !== 'exporter-2') throw new Error('Unsupported STEP conversion profile.');
   const require = createRequire(import.meta.url);
   const factory = require('occt-import-js') as () => Promise<Occt>;
   return (occt ??= factory());

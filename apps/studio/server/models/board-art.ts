@@ -45,10 +45,12 @@ export function relinkWithArt(link: ModelLink, art: readonly SourceFile[]): Mode
   if (link.files === undefined) return undefined;
   const have = link.files.filter((f) => isArtFile(f.path));
   const same = have.length === art.length && art.every((a) => have.some((h) => h.path === a.path && h.sha256 === a.sha256));
-  if (same) return undefined;
+  const profile = buildProfileOf(link)?.boardTextureProfile;
+  // the previous exporter painting could leave a face covered by an unnamed surface sheet:
+  // any re-key moves it to the current one, even with the same art (a legacy key still waits for new art)
+  if (same && profile !== 'exporter-2') return undefined;
   const budget = budgetOf(link) ?? MAX_MODEL_TRIANGLES;
   const files = [...link.files.filter((f) => !isArtFile(f.path)), ...art];
-  const profile = buildProfileOf(link)?.boardTextureProfile;
   return { ...link, files, asset: sourceKey(files, budget, link.build, profile === 'occurrence' || profile === 'appearance' ? profile : 'exporter') };
 }
 

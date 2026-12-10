@@ -20,11 +20,13 @@ import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from '
 
 import { classes } from '../context.ts';
 import { useVocab } from '../vocab.ts';
-import { compileRecipe, recipeFindings, recipeProblems, type VendorDocumentsAdapter, type WireLibraryAdapter } from '../wire-builder.ts';
+import { compileRecipe, recipeFindings, recipeProblems, type MarkingFontChoice, type VendorDocumentsAdapter, type WireLibraryAdapter } from '../wire-builder.ts';
 import { layFactsOf, presetsFor } from '../wire-view.ts';
 import { Cutaway } from './WireStockEditor.tsx';
 import { NewPartDialog, WireBuilder } from './WireBuilder.tsx';
 import { LazyWireModel3d } from './wire-model-lazy.tsx';
+import { TitleBlockSelect, useTitleBlockChoice } from './TitleBlockChoice.tsx';
+import { CutawayArtMenu } from './CutawayArt.tsx';
 import { useUnsavedChangesGuard } from './useUnsavedChangesGuard.ts';
 import type { ModelCoverAdapter, ModelCoverCamera } from '../models.ts';
 import type { ViewerCover } from './CoverTools3d.tsx';
@@ -42,11 +44,16 @@ export function WireSpecPane(props: {
   recipe?: WireRecipe;
   parts?: readonly WirePart[];
   documents?: VendorDocumentsAdapter;
+  /** `false`: a stock not saved yet, whose cutaway art cannot be downloaded */
+  saved?: boolean;
 }): JSX.Element {
   const frame = useRef<HTMLIFrameElement>(null);
   const { vocab } = useVocab();
   const manufacturers = vocab?.['manufacturers']?.entries;
   const documents = props.documents;
+  // the title block for this view only (the hub's setting stays as it is)
+  const block = useTitleBlockChoice();
+  const titleBlock = block.titleBlock;
   const html = useMemo(
     () =>
       renderWireSpecSheet(props.wire, {
@@ -54,8 +61,9 @@ export function WireSpecPane(props: {
         ...(props.parts === undefined ? {} : { parts: props.parts }),
         ...(manufacturers === undefined ? {} : { manufacturers }),
         ...(documents === undefined ? {} : { vendorDocHref: (asset: string) => documents.href(asset) }),
+        ...(titleBlock === undefined ? {} : { titleBlock }),
       }),
-    [props.wire, props.recipe, props.parts, manufacturers, documents],
+    [props.wire, props.recipe, props.parts, manufacturers, documents, titleBlock],
   );
   const stem = wireSpecFileStem(props.wire);
   const print = (): void => {
@@ -86,6 +94,8 @@ export function WireSpecPane(props: {
           {stem}
         </span>
         <span className="cs-wb-spacer" />
+        <TitleBlockSelect value={block.choice} onChange={block.setChoice} />
+        <CutawayArtMenu targets={[{ target: { wire: props.wire.id } }]} disabled={props.saved === false} title={props.saved === false ? 'Save the stock first to download its cutaway art' : 'The cutaway as saved, on its own: SVG with outlined text, transparent PNG or PDF'} />
         <button type="button" className="cs-small" onClick={download} title={`Download ${wireSpecFileName(props.wire, 'html')}`}>
           <IconDownload size={14} stroke={1.75} /> Download
         </button>
@@ -126,6 +136,11 @@ export interface WireStockDetailProps {
   onFindings?: (findings: string[]) => void;
   /** the host's shared cover: the 3D view offers "Use this view as cover" for a saved stock */
   cover?: ModelCoverAdapter;
+  /**
+   * The record page's split: `overview` draws the properties and views only (the saved stock, nothing
+   * to edit), `definition` the builder, spec sheet and save bar (the builder previews itself). Absent: all.
+   */
+  part?: 'overview' | 'definition';
 }
 
 export function WireStockDetail(props: WireStockDetailProps): JSX.Element {
@@ -149,6 +164,17 @@ export function WireStockDetail(props: WireStockDetailProps): JSX.Element {
     let live = true;
     void props.adapter.practice?.().then((outcome) => {
       if (live && outcome.ok) setPractice(outcome.value);
+    });
+    return () => {
+      live = false;
+    };
+  }, [props.adapter]);
+  // the hub's fonts, for the jacket marking's face — once per adapter
+  const [fonts, setFonts] = useState<MarkingFontChoice[] | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    void props.adapter.fonts?.().then((outcome) => {
+      if (live && outcome.ok) setFonts(outcome.value);
     });
     return () => {
       live = false;
@@ -209,18 +235,23 @@ export function WireStockDetail(props: WireStockDetailProps): JSX.Element {
   return (
     <div className="cs-wb-detail">
       {/* the visuals, first and full-width, open on load with no click needed */}
-      <section className="cs-record-section cs-wb-views" aria-label="views">
-        <h3 className="cs-record-h">Views</h3>
-        <div className="cs-wb-views-3d">
-          <LazyWireModel3d wire={compiled.wire} presets={presets} facts={facts} height={420} {...(cover3d === undefined ? {} : { cover: cover3d })} />
-        </div>
-        <div className="cs-wb-views-section">
-          <Cutaway wire={compiled.wire} />
-        </div>
-      </section>
+      {/* the record page's Overview: its facts first, as on every kind; the Definition tab's builder has its own preview */}
+      {props.part === 'overview' ? props.properties : null}
+      {props.part === 'definition' ? null : (
+        <section className="cs-record-section cs-wb-views" aria-label="views">
+          <h3 className="cs-record-h">Views</h3>
+          <div className="cs-wb-views-3d">
+            <LazyWireModel3d wire={compiled.wire} presets={presets} facts={facts} height={420} {...(cover3d === undefined ? {} : { cover: cover3d })} />
+          </div>
+          <div className="cs-wb-views-section">
+            <Cutaway wire={compiled.wire} />
+          </div>
+        </section>
+      )}
 
-      {props.properties}
+      {props.part === undefined ? props.properties : null}
 
+      {props.part === 'overview' ? null : <>
       <nav className="cs-tabs cs-def-tabs cs-wb-tabs" aria-label="wire stock detail">
         {tabs.map((tab) => (
           <button
@@ -250,11 +281,12 @@ export function WireStockDetail(props: WireStockDetailProps): JSX.Element {
           onChange={setDraft}
           onNewPart={props.readOnly === true ? undefined : (kind) => setNewPart(kind)}
           practice={practice}
+          {...(fonts === undefined ? {} : { fonts })}
           {...(props.documents === undefined ? {} : { documents: props.documents })}
         />
       ) : null}
       {props.tab === 'spec' ? (
-        <WireSpecPane wire={compiled.wire} recipe={draft} parts={props.library.parts} {...(props.documents === undefined ? {} : { documents: props.documents })} />
+        <WireSpecPane wire={compiled.wire} recipe={draft} parts={props.library.parts} saved={!props.create} {...(props.documents === undefined ? {} : { documents: props.documents })} />
       ) : null}
       {props.tab === 'record' ? props.record ?? null : null}
 
@@ -296,6 +328,8 @@ export function WireStockDetail(props: WireStockDetailProps): JSX.Element {
           ))}
         </ul>
       ) : null}
+
+      </>}
 
       {newPart === undefined ? null : (
         <NewPartDialog

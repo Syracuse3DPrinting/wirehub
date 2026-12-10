@@ -188,6 +188,11 @@ See `references/record-types.md` for fields. The decisions that matter:
   segments and forbidden elsewhere. Every conductor end either lands or is explained by a design
   note that names the terminal. Use `schemaVersion` 4 for breakouts, else the current one in the
   examples (`packages/catalog/data/designs/`). Start from a working design and edit.
+- **Pin bonds** (SPEC.md "Pin bonds"): pins of one connector that are simply common (ground
+  returns bonded in the hood) go on the connector instance as `bonds: [{ pins, label?, note? }]`
+  — one bond per node, pins in natural order, `label: "GND"` for grounds — not as a chain of
+  same-connector joints; write the design at `schemaVersion` 6. `bondsFromJoints` converts an
+  existing chain with the nets unchanged.
 - **Sub-assemblies** (a design placed in another, SPEC.md "Sub-assemblies"): list them in
   `instances.subassemblies` as `{ id, def: <design id>, rev?: <saved version>, role?, label?, note? }`
   and write the design at `schemaVersion` 5. The placed design's free ends are its ports: every

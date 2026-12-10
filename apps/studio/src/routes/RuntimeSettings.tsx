@@ -7,7 +7,8 @@
  */
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type JSX } from 'react';
+import { useState, type JSX } from 'react';
+import { ChangedElsewhere, useServerDraft } from '../server-draft.tsx';
 import { toast } from 'sonner';
 
 import { adoptServerValues, rotateSettingsKey, engineeringKey, runtimeSettingsKey, runtimeSettingsQuery, saveRuntimeGroup, saveRuntimeSecret, type RuntimeFieldView, type RuntimeGroupView, type RuntimeValue } from '../settings.browser.ts';
@@ -203,17 +204,18 @@ function areaState(fields: readonly RuntimeFieldView[], draft: Record<string, st
   return configured ? 'Configured' : 'Not set up';
 }
 
-function Group({ group, draft, setDraft, secretsAvailable, refetch, heading = true }: { group: RuntimeGroupView; draft: Record<string, string | boolean>; setDraft: (d: Record<string, string | boolean>) => void; secretsAvailable: boolean; refetch: () => void; heading?: boolean }): JSX.Element {
+function Group({ group, etag, draft, setDraft, secretsAvailable, refetch, onSaved, heading = true }: { group: RuntimeGroupView; /** the version the draft is based on */ etag: string | undefined; draft: Record<string, string | boolean>; setDraft: (d: Record<string, string | boolean>) => void; secretsAvailable: boolean; refetch: () => void; onSaved: () => void; heading?: boolean }): JSX.Element {
   const [busy, setBusy] = useState(false);
   const plain = group.fields.filter((f) => f.secret !== true);
   const save = async (): Promise<void> => {
     setBusy(true);
-    const out = await saveRuntimeGroup(group.id, valuesOf(group, draft), group.etag);
+    const out = await saveRuntimeGroup(group.id, valuesOf(group, draft), etag ?? group.etag);
     setBusy(false);
     if (!out.ok) {
       toast.error(out.message, { description: out.hint });
       return;
     }
+    onSaved();
     toast.success(`${group.title} saved. It applies now.`);
     refetch();
   };
@@ -370,10 +372,9 @@ export type RuntimeSection = 'authentication' | 'runtime' | 'alerts';
 export function RuntimeSettings({ section }: { section?: RuntimeSection } = {}): JSX.Element {
   const client = useQueryClient();
   const query = useQuery(runtimeSettingsQuery);
-  const [draft, setDraft] = useState<Draft>({});
-  useEffect(() => {
-    if (query.data !== undefined) setDraft(draftOf(query.data.groups));
-  }, [query.data]);
+  // a refetch folds in what changed on the server; half-typed fields stay (server-draft.tsx)
+  const values = useServerDraft(query.data, (data) => draftOf(data.groups), {} as Draft);
+  const { draft, setDraft } = values;
   const refetch = (): void => {
     void client.invalidateQueries({ queryKey: runtimeSettingsKey });
     void client.invalidateQueries({ queryKey: engineeringKey });
@@ -400,8 +401,9 @@ export function RuntimeSettings({ section }: { section?: RuntimeSection } = {}):
           Secrets cannot be saved here: the server has no settings key.
         </div>
       )}
+      <ChangedElsewhere draft={values} />
       {groups.map((group) => (
-        <Group key={group.id} heading={section !== 'authentication'} group={group} draft={draft[group.id] ?? {}} setDraft={(d) => setDraft({ ...draft, [group.id]: d })} secretsAvailable={data.secrets.available} refetch={refetch} />
+        <Group key={group.id} heading={section !== 'authentication'} group={group} etag={values.base?.groups.find((g) => g.id === group.id)?.etag} draft={draft[group.id] ?? {}} setDraft={(d) => setDraft((all) => ({ ...all, [group.id]: d }))} secretsAvailable={data.secrets.available} refetch={refetch} onSaved={values.saved} />
       ))}
       {!server ? null : (
         <details className="settings-subgroup" data-testid="runtime-server">

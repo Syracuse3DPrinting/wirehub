@@ -127,7 +127,7 @@ What was lost is mostly glue around the private parts:
 | Net hover, trace highlight | present | |
 | Pigtail and re-pin gestures | present | |
 | Breakout editing: split a segment, set fates, attach legs | present | |
-| Moulds and other mechanicals on the canvas | present | |
+| Molds and other mechanicals on the canvas | present | |
 | Inspector tabs: connection, part, nets, issues, notes | present | |
 | Recipe tab and recipe bar | present (generic) | the Recipe tab, its drift badge (boundaries §11) |
 | Advanced JSON pane | present | |

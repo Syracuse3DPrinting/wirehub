@@ -7,7 +7,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { Button, Chip, DataTable, Drawer, Field, Input, KeyValues, SegmentedControl, type DataColumn } from '@wirehub/editor-react';
+import { Button, Chip, DataTable, Drawer, Field, FilterChip, Input, SearchBox, Toolbar, KeyValues, SegmentedControl, type DataColumn } from '@wirehub/editor-react';
 import { useMemo, useState, type JSX } from 'react';
 import { toast } from 'sonner';
 
@@ -16,24 +16,26 @@ import { inventoryKey, unwrap } from '../inventory.browser.ts';
 import { UNIT_TEST_KIND_COVERS, UNIT_TEST_KIND_LABEL, UNIT_TEST_KINDS, unitName, type BuiltUnit, type UnitTestKind, type UnitTestResult, type UnitTestView } from '../units.ts';
 import { fetchUnit, fetchUnitCommissions, fetchUnits, recordUnitTest, unitCommissionsKey, unitKey, unitsKey } from '../units.browser.ts';
 import { localDate, localDateTime } from '../when.ts';
+import { RevName, useRevName } from '../versions/shared.tsx';
 import { Shell } from './dialogs.tsx';
 
-const revText = (rev: number | undefined): string => (rev === undefined ? '—' : `Rev ${rev}`);
+const revText = (design: string, rev: number | undefined): JSX.Element | string => (rev === undefined ? '—' : <RevName design={design} rev={rev} />);
 const BUILT_FROM_WORKING = 'Built from the working copy, not a saved revision';
 
-function appliesTitle(t: UnitTestView): string {
-  const at = t.coverage?.rev === undefined ? 'the working copy' : `Rev ${t.coverage.rev}`;
+function appliesTitle(t: UnitTestView, name: (rev: number) => string): string {
+  const at = t.coverage?.rev === undefined ? 'the working copy' : name(t.coverage.rev);
   if (t.applies === 'stale') return `Tested at ${at}. ${t.change ?? 'What it covers changed.'}`;
-  if (t.applies === 'carried') return `Tested at ${at}; Rev ${t.against} covers the same.`;
+  if (t.applies === 'carried') return `Tested at ${at}; ${t.against === undefined ? 'a later version' : name(t.against)} covers the same.`;
   if (t.applies === 'unknown') return 'Coverage could not be worked out.';
   return `Tested at ${at}. ${UNIT_TEST_KIND_COVERS[t.kind]}`;
 }
 
 /** `Continuity pass`, plus `stale` when what it covered has changed since. */
-export function ResultChip({ test, short }: { test: UnitTestView; short?: boolean }): JSX.Element {
+export function ResultChip({ test, short, design }: { test: UnitTestView; short?: boolean; design?: string }): JSX.Element {
+  const name = useRevName(design);
   const label = short === true ? test.result : `${UNIT_TEST_KIND_LABEL[test.kind]} ${test.result}`;
   return (
-    <span className="inline-flex items-center gap-1" data-testid={`result-${test.kind}`} data-result={test.result} data-applies={test.applies} title={appliesTitle(test)}>
+    <span className="inline-flex items-center gap-1" data-testid={`result-${test.kind}`} data-result={test.result} data-applies={test.applies} title={appliesTitle(test, name)}>
       <Chip tone={test.result === 'pass' ? 'ok' : 'err'}>{label}</Chip>
       {test.applies === 'stale' ? <Chip tone="warn">stale</Chip> : null}
     </span>
@@ -81,7 +83,7 @@ export function UnitDrawer({ id, readOnly, onClose }: { id: string; readOnly: bo
           <KeyValues
             items={[
               ['Design', <Link key="d" to="/cables/$id" params={{ id: unit.design }} search={{ view: 'build' }} className="underline">{unit.label}</Link>],
-              ['Built to', <span key="r" title={unit.rev === undefined ? BUILT_FROM_WORKING : undefined}>{revText(unit.rev)}</span>],
+              ['Built to', <span key="r" title={unit.rev === undefined ? BUILT_FROM_WORKING : undefined}>{revText(unit.design, unit.rev)}</span>],
               ['Batch', <span key="b" title={unit.batchCode || localDateTime(unit.builtAt)}>{unit.batchCode === undefined ? "" : `${unit.batchCode} · `}#{unit.n}</span>],
               ...(unit.serial === undefined ? [] : [['Serial', <span key="s" className="font-mono">{unit.serial}</span>] as const]),
               ['Built', `${localDateTime(unit.builtAt)} · ${unit.builtBy}`],
@@ -93,7 +95,7 @@ export function UnitDrawer({ id, readOnly, onClose }: { id: string; readOnly: bo
               {query.data!.tests.map((t) => (
                 <li key={t.id} className="flex flex-wrap items-center gap-x-2" data-test={t.id}>
                   <span className="w-20 text-faint" title={`${localDateTime(t.at)} · ${t.by}`}>{localDate(t.at)}</span>
-                  <ResultChip test={t} />
+                  <ResultChip test={t} design={unit.design} />
                   {t.applies === 'stale' && t.change !== undefined ? <span className="text-warn">{t.change}</span> : null}
                   {t.note === undefined ? null : <span className="min-w-0 truncate text-dim" title={t.note}>{t.note}</span>}
                 </li>
@@ -121,7 +123,7 @@ export function UnitDrawer({ id, readOnly, onClose }: { id: string; readOnly: bo
 
 function Latest({ unit, kind }: { unit: BuiltUnit; kind: UnitTestKind }): JSX.Element | null {
   const t = unit.latest[kind];
-  return t === undefined ? null : <ResultChip test={t} />;
+  return t === undefined ? null : <ResultChip test={t} design={unit.design} />;
 }
 
 /** The units of one design, under its Build panel's batches. */
@@ -140,7 +142,7 @@ export function DesignUnits({ design, readOnly }: { design: string; readOnly: bo
         {units.slice(0, 50).map((u) => (
           <li key={u.id} className="flex flex-wrap items-center gap-x-2" data-unit={u.id}>
             <button type="button" className="w-32 cursor-pointer truncate border-0 bg-transparent p-0 text-left font-mono text-2xs text-accent hover:underline" title={unitName(u)} onClick={() => setOpen(u.id)}>{unitName(u)}</button>
-            <span className="w-14 text-faint" title={u.rev === undefined ? BUILT_FROM_WORKING : undefined}>{revText(u.rev)}</span>
+            <span className="w-14 text-faint" title={u.rev === undefined ? BUILT_FROM_WORKING : undefined}>{revText(u.design, u.rev)}</span>
             <Latest unit={u} kind="continuity" />
             <Latest unit={u} kind="bench" />
             <span className="flex-1" />
@@ -159,21 +161,29 @@ export function DesignUnits({ design, readOnly }: { design: string; readOnly: bo
 export function UnitsTab({ readOnly }: { readOnly: boolean }): JSX.Element {
   const query = useQuery({ queryKey: unitsKey(), queryFn: () => unwrap(fetchUnits()), retry: false });
   const [open, setOpen] = useState<string>();
+  const [q, setQ] = useState('');
+  const [designs, setDesigns] = useState<string[]>([]);
+  const all = query.data?.units ?? [];
+  const shown = all.filter((u) => (designs.length === 0 || designs.includes(u.label)) && (q.trim() === '' || `${unitName(u)} ${u.label}`.toLowerCase().includes(q.trim().toLowerCase())));
   const columns = useMemo((): DataColumn<BuiltUnit>[] => [
     { id: 'unit', header: 'Unit', width: 150, mono: true, sortValue: (u) => unitName(u), cell: (u) => <span title={unitName(u)}>{unitName(u)}</span> },
     { id: 'design', header: 'Design', width: 220, sortValue: (u) => u.label, cell: (u) => u.label },
-    { id: 'rev', header: 'Built to', width: 80, sortValue: (u) => u.rev ?? -1, cell: (u) => <span className="text-dim" title={u.rev === undefined ? BUILT_FROM_WORKING : undefined}>{revText(u.rev)}</span> },
-    { id: 'continuity', header: 'Continuity', width: 150, sortValue: (u) => u.latest.continuity?.result ?? '', cell: (u) => (u.latest.continuity === undefined ? '' : <ResultChip test={u.latest.continuity} short />) },
-    { id: 'bench', header: 'Bench', width: 150, sortValue: (u) => u.latest.bench?.result ?? '', cell: (u) => (u.latest.bench === undefined ? '' : <ResultChip test={u.latest.bench} short />) },
+    { id: 'rev', header: 'Built to', width: 80, sortValue: (u) => u.rev ?? -1, cell: (u) => <span className="text-dim" title={u.rev === undefined ? BUILT_FROM_WORKING : undefined}>{revText(u.design, u.rev)}</span> },
+    { id: 'continuity', header: 'Continuity', width: 150, sortValue: (u) => u.latest.continuity?.result ?? '', cell: (u) => (u.latest.continuity === undefined ? '' : <ResultChip test={u.latest.continuity} short design={u.design} />) },
+    { id: 'bench', header: 'Bench', width: 150, sortValue: (u) => u.latest.bench?.result ?? '', cell: (u) => (u.latest.bench === undefined ? '' : <ResultChip test={u.latest.bench} short design={u.design} />) },
     { id: 'built', header: 'Built', width: 110, sortValue: (u) => u.builtAt, cell: (u) => <span title={`${u.builtAt} · ${u.builtBy}`}>{localDate(u.builtAt)}</span> },
   ], []);
   return (
     <>
+      <Toolbar label="Unit filters">
+        <SearchBox label="Filter units" value={q} onChange={setQ} />
+        <FilterChip group={{ label: 'Design', options: [...new Set(all.map((u) => u.label))].sort(), selected: designs, onChange: setDesigns }} />
+      </Toolbar>
       <DataTable
         loading={query.data === undefined && !query.isError}
         label="Built units"
         testId="inventory-units"
-        rows={query.data?.units ?? []}
+        rows={shown}
         columns={columns}
         getRowId={(u) => u.id}
         selectedId={open}

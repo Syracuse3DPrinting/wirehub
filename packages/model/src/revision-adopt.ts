@@ -14,13 +14,16 @@
  * Pure: designs and the library in, designs out. No review or approval record.
  */
 
+import { ownStatus } from './items.ts';
 import type { CableDesign, Db, DesignStatus, Joint, MechanicalDefinition, PcbaDefinition, TerminalRef } from './model.ts';
 import { pcbaName } from './model.ts';
 import { pcbaTerminalIds } from './validate.ts';
+import { PINNED_LISTS, type PinnedList } from './item-types.ts';
 
 /** The library kinds whose records carry a part number and a revision of their own. */
-export const ADOPT_KINDS = ['pcbas', 'mechanicals'] as const;
-export type AdoptKind = (typeof ADOPT_KINDS)[number];
+/** The lists whose placements pin a revision (`pinned` item types, `item-types.ts`). */
+export const ADOPT_KINDS: readonly PinnedList[] = PINNED_LISTS;
+export type AdoptKind = PinnedList;
 export const isAdoptKind = (kind: string): kind is AdoptKind => (ADOPT_KINDS as readonly string[]).includes(kind);
 
 /** One revision of a part, as people name it. */
@@ -64,7 +67,7 @@ function siblingOf(kind: AdoptKind, r: Revised): RevisionSibling | undefined {
   const rev = typeof r.revision === 'string' ? r.revision.trim() : '';
   if (pn === '' || rev === '') return undefined;
   const name = kind === 'pcbas' ? pcbaName(r as PcbaDefinition) : `${pn} ${rev}`;
-  return { id: r.id, name, partNumber: pn, revision: rev, ...(r.status === undefined ? {} : { status: r.status }) };
+  return { id: r.id, name, partNumber: pn, revision: rev, ...(ownStatus(r) === undefined ? {} : { status: ownStatus(r)! }) };
 }
 
 /** Every revision of the part `id` is a revision of (same kind and part number), oldest first; empty when it has no number or revision. */
@@ -198,7 +201,7 @@ export function adoptImpact(db: Db, design: CableDesign, kind: AdoptKind, fromId
     kind,
     design: design.id,
     label: design.label,
-    ...(design.status === undefined ? {} : { status: design.status }),
+    ...(ownStatus(design) === undefined ? {} : { status: ownStatus(design)! }),
     from,
     to,
     instances,

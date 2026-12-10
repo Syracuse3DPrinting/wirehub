@@ -16,21 +16,21 @@
  * Pure: records in, records out. The host supplies times and names.
  */
 
+import { SNAPSHOT_LISTS, type SnapshotList } from './item-types.ts';
 import type { Db, Issue } from './model.ts';
+import { processesInForce } from './processes.ts';
 import { stableJson, type DesignVersionFile, type FrozenDefinitions } from './versions.ts';
+import { ITEM_REVISION_FORMAT, type ItemRevisionFile, type RevisionArt } from './item-revisions.ts';
+import { itemTypeByList } from './item-types.ts';
 
-/** The library kinds that keep revisions. */
-export const REVISION_KINDS = ['connectors', 'components', 'wires', 'pcbas', 'mechanicals', 'kits', 'bodies', 'interfaces'] as const;
+/** The library kinds that keep revisions: the item types with library snapshots (`item-types.ts`) and custom items. */
+export type RevisionKind = SnapshotList | 'items';
 
-export type RevisionKind = (typeof REVISION_KINDS)[number];
+export const REVISION_KINDS: readonly RevisionKind[] = [...SNAPSHOT_LISTS, 'items'];
 
 export const isRevisionKind = (kind: string): kind is RevisionKind => (REVISION_KINDS as readonly string[]).includes(kind);
 
-/** A record's 2D art at a revision: one drawn view, as SVG text (inert when shown as an image). */
-export interface RevisionArt {
-  view: string;
-  svg: string;
-}
+export type { RevisionArt };
 
 export interface RecordRevision {
   /** 1, 2, 3 … in the order they were saved */
@@ -50,7 +50,11 @@ export interface RecordRevision {
   model?: { asset: string; mime?: string };
 }
 
-/** One record's revisions: `data/revisions/<kind>/<id>.json`. */
+/**
+ * One record's revisions as saved before the revision engine: `data/revisions/<kind>/<id>.json`.
+ * Still read (and converted, `itemRevisionsFromLegacy`) so a hub that never ran the conversion keeps
+ * its histories; new revisions are `ItemRevisionFile`s (`item-revisions.ts`).
+ */
 export interface RecordRevisionFile {
   kind: string;
   id: string;
@@ -72,7 +76,41 @@ export interface ExternalRevision {
   src: string;
 }
 
-/** The catalog path of a record's revision file. */
+/** Any list of saved revisions with their snapshots (an old history file's, or item revisions). */
+export interface RevisionHistory<R extends { rev: number; record: unknown } = { rev: number; record: unknown }> {
+  revisions: readonly R[];
+}
+
+/**
+ * An old history's revisions as item revisions (`specs/item-backbone.md` §4.3): same `rev`, same
+ * snapshot, part number, art and model; its `label` becomes `sourceLabel`; saved, not released.
+ * Pure and idempotent: the same file always converts to the same revisions.
+ */
+export function itemRevisionsFromLegacy(file: RecordRevisionFile, list: string, id: string): ItemRevisionFile[] {
+  const type = itemTypeByList(list)?.id ?? list;
+  return [...file.revisions]
+    .sort((a, b) => a.rev - b.rev)
+    .map((r) => {
+      const by = r.savedBy ?? '';
+      return {
+        format: ITEM_REVISION_FORMAT,
+        type,
+        id,
+        rev: r.rev,
+        savedAt: r.savedAt,
+        savedBy: by,
+        note: r.note,
+        ...(r.label === undefined || r.label.trim() === '' ? {} : { sourceLabel: r.label.trim() }),
+        ...(r.partNumber === undefined ? {} : { partNumber: r.partNumber }),
+        record: r.record,
+        ...(r.art === undefined ? {} : { art: r.art }),
+        ...(r.model === undefined ? {} : { model: r.model }),
+        history: [{ action: 'save' as const, at: r.savedAt, by, note: r.note }],
+      };
+    });
+}
+
+/** The catalog path of a record's (old) revision file. */
 export const revisionFilePath = (kind: string, id: string): string => `data/revisions/${kind}/${id}.json`;
 
 const DB_FIELD: Readonly<Record<RevisionKind, keyof Db>> = {
@@ -84,10 +122,15 @@ const DB_FIELD: Readonly<Record<RevisionKind, keyof Db>> = {
   kits: 'kits',
   bodies: 'bodies',
   interfaces: 'interfaces',
+  items: 'items',
 };
 
-/** A library record as the loaded library has it (a connector with its pins composed). */
+/**
+ * A library record as the loaded library has it (a connector with its pins composed). `processes`
+ * (not a revisioned kind) finds the vocabulary entry in force: a switched-off or invalid one is absent.
+ */
 export function findLibraryRecord(db: Db, kind: string, id: string): Record<string, unknown> | undefined {
+  if (kind === 'processes') return processesInForce(db).get(id) as unknown as Record<string, unknown> | undefined;
   if (!isRevisionKind(kind)) return undefined;
   const list = (db[DB_FIELD[kind]] ?? []) as readonly { id?: string; sku?: string }[];
   return list.find((r) => (r.id ?? r.sku) === id) as Record<string, unknown> | undefined;
@@ -99,7 +142,7 @@ export function sameRecord(a: unknown, b: unknown): boolean {
 }
 
 /** The revision a record equals, newest first; `undefined` when it changed since the last one. */
-export function revisionOfRecord(file: RecordRevisionFile | undefined, record: unknown): RecordRevision | undefined {
+export function revisionOfRecord<R extends { rev: number; record: unknown }>(file: RevisionHistory<R> | undefined, record: unknown): R | undefined {
   return [...(file?.revisions ?? [])].reverse().find((r) => sameRecord(r.record, record));
 }
 
@@ -197,7 +240,7 @@ const FROZEN_FIELD: Partial<Record<RevisionKind, keyof FrozenDefinitions>> = {
  * `versions`: saved version files of any design (their frozen definitions are read).
  */
 export function revisionsWhereUsed(
-  file: RecordRevisionFile | undefined,
+  file: RevisionHistory | undefined,
   kind: string,
   id: string,
   current: Record<string, unknown> | undefined,

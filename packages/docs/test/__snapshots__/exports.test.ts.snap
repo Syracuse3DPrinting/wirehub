@@ -492,15 +492,13 @@ exports[`dc-y-from-leads > the CSV exports match their snapshots > wire-list.csv
 
 exports[`dc-y-splitter > the CSV exports match their snapshots > bom.csv 1`] = `
 "section,part_number,description,quantity,unit,location,instances,variation_pn,notes
-Connectors,CON-00010,"JST XH 2-pin housing, DC (1 = +V)",1,ea,Destination end · channel 1 plug,j2,,2 pins · attaches: w2@b
-Connectors,CON-00010,"JST XH 2-pin housing, DC (1 = +V)",1,ea,Destination end · channel 2 plug,j3,,2 pins · attaches: w3@b
+Connectors,CON-00010,"JST XH 2-pin housing, DC (1 = +V)",2,ea,Destination end,j2 j3,,"2 pins · attaches: w2@b, w3@b"
 Connectors,CON-00011,"Terminal block, 4-way, 5.08 mm",1,ea,Source end · supply terminal block,j1,,4 pins · attaches: w1@a
 "Contacts, seals & plugs",MEC-00003,"Crimp socket contact, 2.5 mm pitch XH-series, 30–22 AWG, tin",2,ea,Destination end · channel 1 plug,j2:1 j2:2,,0.05–0.33 mm² (30–22 AWG) · in j2
 "Contacts, seals & plugs",MEC-00003,"Crimp socket contact, 2.5 mm pitch XH-series, 30–22 AWG, tin",2,ea,Destination end · channel 2 plug,j3:1 j3:2,,0.05–0.33 mm² (30–22 AWG) · in j3
 Wire,WIR-00002,"2-pair shielded data cable, 24 AWG, foil + drain",4.92,ft,stem,w1,,Ø 5 mm
-Wire,WIR-00005,"DC power cable, 2 × 24 AWG, red/black",0.98,ft,channel 1 leg,w2,,Ø 3.5 mm
-Wire,WIR-00005,"DC power cable, 2 × 24 AWG, red/black",0.98,ft,channel 2 leg,w3,,Ø 3.5 mm
-Shells & hardware,MEC-00001,Moulded Y splitter body,1,ea,unspecified,m1,,
+Wire,WIR-00005,"DC power cable, 2 × 24 AWG, red/black",1.97,ft,channel 1 leg; channel 2 leg,w2 w3,,Ø 3.5 mm
+Shells & hardware,MEC-00001,Molded Y splitter body,1,ea,unspecified,m1,,
 "
 `;
 
@@ -529,7 +527,7 @@ exports[`dc-y-splitter > the CSV exports match their snapshots > continuity.json
   "version": 1,
   "design": {
     "id": "dc-y-splitter",
-    "label": "Terminal block → moulded Y → 2× JST XH, two-channel DC splitter",
+    "label": "Terminal block → molded Y → 2× JST XH, two-channel DC splitter",
     "productRef": "CBL-00004"
   },
   "parameters": {
@@ -747,13 +745,10 @@ w3,WIR-00005,"DC power cable, 2 × 24 AWG, red/black",black,core,black,,,j3.2,,3
 
 exports[`de9-crossover > the CSV exports match their snapshots > bom.csv 1`] = `
 "section,part_number,description,quantity,unit,location,instances,variation_pn,notes
-Connectors,CON-00012,"DE-9 female, pins by number",1,ea,Source end · PC end,j1,,10 pins · attaches: w1@a
-Connectors,CON-00012,"DE-9 female, pins by number",1,ea,Destination end · device end,j2,,10 pins · attaches: w1@b
+Connectors,CON-00012,"DE-9 female, pins by number",2,ea,Both ends,j1 j2,,"10 pins · attaches: w1@a, w1@b"
 Wire,WIR-00002,"2-pair shielded data cable, 24 AWG, foil + drain",6,ft,wire run,w1,,Ø 5 mm
-Shells & hardware,SHL-00001,DE-9 metal backshell with strain relief,1,ea,Source end,m1,,attaches: j1
-Shells & hardware,SHL-00001,DE-9 metal backshell with strain relief,1,ea,Destination end,m3,,attaches: j2
-Shells & hardware,HW-00001,Jackscrew 4-40 UNC (pair),1,ea,Source end,m2,,attaches: m1
-Shells & hardware,HW-00001,Jackscrew 4-40 UNC (pair),1,ea,Destination end,m4,,attaches: m3
+Shells & hardware,SHL-00001,DE-9 metal backshell with strain relief,2,ea,Both ends,m1 m3,,"attaches: j1, j2"
+Shells & hardware,HW-00001,Jackscrew 4-40 UNC (pair),2,ea,Both ends,m2 m4,,"attaches: m1, m3"
 "
 `;
 

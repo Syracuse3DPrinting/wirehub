@@ -36,13 +36,15 @@ make a design part of a family.
   a family merged into this one). Search and the lineup carry them.
 - `options`: the axes the builds differ on besides length; a variant names a value per axis.
 - `variants`: each a build, documented by one `design`, with its own `partNumber`, its
-  `lengthMm` (the design's trunk length otherwise), its option values, a `status` and a `note`.
-- `status`, `tags`, `description`, and the licence and provenance fields like any record.
+  `lengthMm` (the design's trunk length otherwise), its option values, a `lifecycle` (Draft, Released, Superseded, Obsolete; an old `status` reads the same) and a `note`.
+- `lifecycle` (an old `status` reads the same), `tags`, `description`, and the licence and provenance fields like any record.
 
 ### Checks
 
-`productIssues(products, { designs, scheme, released })` — run by the API on every save (errors
-refuse it) and shown on the product pages:
+`productIssues(products, { designs, scheme, released })` — run by the API on every save and shown
+on the product pages. A save refuses only ambiguous ids (`product-duplicate`, `product-bad-id`,
+`product-variant-duplicate`); every other finding, errors included, is saved with the families
+(`docs/saving-and-findings.md`):
 
 | Code | Severity | |
 | --- | --- | --- |
@@ -53,7 +55,7 @@ refuse it) and shown on the product pages:
 | `product-design-shared` | warning | one design is a variant of two families |
 | `product-variant-pn` | warning | a variant's number is outside its family's pattern |
 | `product-pn-format` | warning | the numbering scheme objects to a number |
-| `product-variant-unreleased` | warning | a sold (active) variant's design has no released revision (the approved one when approvals are on) |
+| `product-variant-unreleased` | warning | a sold (active) variant's design has no released revision (`isReleased`: released with Release, or approved when approvals are on) |
 
 `validateDb` runs the structural checks on `Db.products` too.
 
@@ -80,8 +82,13 @@ Both are one change set and raise `product.changed` for every family they touch.
 
 `lineupRows(products, { designs, released, costs })` lists every variant of every family as a row:
 family, variant, number, design, status, route and maker, length, option values (by label), the
-design's **released revision**, its **cost roll-up** for one cable (the BOM's, from the parts'
-prices and the labour, `docs/interop.md`) with its currency, and the family's aliases. Retired
+design's **released revision** and its label (`releasedRev`, `releasedLabel`), its **cost roll-up**
+for one cable (the BOM's at planning prices: dated offers first, then the parts' prices, and the
+labour, `docs/interop.md`) with its
+currency, and the family's aliases. The cost is that of the released revision's content: its design
+and the definitions frozen with it, as its BOM document prints it. A design with no released
+revision is costed from its working copy, and the row says so (`costBasis: 'working'`; the page
+shows it faint). The CSV carries the label as `released_label`, then what builds the variant: `item_type` (`design` or `assembly`) and `item` (its id). Retired
 variants are left out unless asked for. `lineupCsv` writes it as CSV (one column per option axis).
 
 ## Routes: make, contract, buy

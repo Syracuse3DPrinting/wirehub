@@ -15,7 +15,7 @@ export function configuredModelProfile(env: Record<string, string | undefined> =
 
 /** Validate local artifact bytes without growing a WASM heap in the request process. */
 export function assertModelProfileAvailable(profile: BoardTextureProfile, env: Record<string, string | undefined> = process.env): void {
-  if (profile === 'legacy' || profile === 'exporter') return;
+  if (profile === 'legacy' || profile === 'exporter' || profile === 'exporter-2') return;
   try {
     if (profile === 'appearance') appearanceFactory(env['WIREHUB_OCCT_APPEARANCE_DIR'] ?? '');
     else if (profile === 'occurrence') occurrenceFactory(env['WIREHUB_OCCT_STYLES_DIR'] ?? '');

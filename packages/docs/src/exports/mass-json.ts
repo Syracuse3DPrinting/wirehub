@@ -23,7 +23,7 @@ const missingOut = (m: MassMissing): MassMissing => ({
 });
 
 const rateOut = (rate: MassRate | null): MassRate | null =>
-  rate === null ? null : 'gPerM' in rate ? { gPerM: rate.gPerM, from: rate.from } : { gEach: rate.gEach, ...(rate.bound === undefined ? {} : { bound: rate.bound }), from: rate.from };
+  rate === null ? null : 'gPerM' in rate ? { gPerM: rate.gPerM, ...(rate.bound === undefined ? {} : { bound: rate.bound }), from: rate.from } : { gEach: rate.gEach, ...(rate.bound === undefined ? {} : { bound: rate.bound }), from: rate.from };
 
 const lineOut = (line: MassLine): MassLine & LineMass => ({
   key: line.key,

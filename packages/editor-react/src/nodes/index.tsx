@@ -36,13 +36,14 @@ import type {
 } from '../derive.ts';
 import { estimateNodeSize, nodeHeading } from '../layout-size.ts';
 import { BoardArtNode, NewerRevisionMark, NoPadsHint } from './BoardNode.tsx';
-import { BridgeBusOverlay } from './BridgeBus.tsx';
+import { bondsOnNet, pinListBus } from '../bridge-bus.ts';
+import { BridgeBusPaths } from './BridgeBus.tsx';
 import { ConnectorArtNode, ConnectorThumb } from './ConnectorNode.tsx';
 import { WireArtNode } from './WireNode.tsx';
 import { CardNode } from './CardNode.tsx';
 import { PinRow } from './PinRow.tsx';
 import { TitleCaption } from './TitleCaption.tsx';
-import type { MouldNodeData } from '../moulds.ts';
+import type { MoldNodeData } from '../molds.ts';
 
 interface ShellProps {
   data: EditorNodeData;
@@ -106,6 +107,18 @@ export function ConnectorNode({
 }: NodeProps<Node<ConnectorNodeData, 'connector'>>): JSX.Element {
   const { dispatch } = useEditorApi();
   const face = data.face === true;
+  // the bus, with any bond on the selected net lit; its pins' rows stay unboxed (`bondsOnNet`)
+  const { bus, quiet } = useMemo(() => {
+    const laid = pinListBus(data.rows, data.bridges);
+    const onNet = new Set(data.rows.filter((row) => row.onSelectedNet).map((row) => row.key));
+    const quietKeys = new Set<string>();
+    const sides = laid.sides.map((side) => {
+      const lit = bondsOnNet(side.paths, (key) => onNet.has(key));
+      for (const key of lit.quiet) quietKeys.add(key);
+      return { ...side, paths: lit.paths };
+    });
+    return { bus: { ...laid, sides }, quiet: quietKeys };
+  }, [data.rows, data.bridges]);
   const updateInternals = useUpdateNodeInternals();
   // the node changes size and its handles move when the face toggles: tell React Flow once it has painted
   const shown = useRef(face);
@@ -114,7 +127,7 @@ export function ConnectorNode({
     shown.current = face;
     updateInternals(id);
   }, [face, id, updateInternals]);
-  // docked on a board or housed in a mould: the drawing is the node (no header, no list)
+  // docked on a board or housed in a mold: the drawing is the node (no header, no list)
   if (data.art !== undefined && data.dock !== undefined) {
     return <ConnectorArtNode data={data} layout={data.art} selected={selected === true} />;
   }
@@ -162,41 +175,48 @@ export function ConnectorNode({
         )
       }
     >
-      <div className="cs-pins">
-        <PinListBus rows={data.rows} bridges={data.bridges} width={estimateNodeSize(data).width} />
+      <div
+        className={classes('cs-pins', bus.sides.length > 0 && 'has-bus')}
+        style={
+          bus.sides.length === 0
+            ? undefined
+            : ({ '--cs-bus-gutter-left': `${bus.gutter.left}px`, '--cs-bus-gutter-right': `${bus.gutter.right}px` } as CSSProperties)
+        }
+      >
         {data.rows.map((row) => (
-          <PinRow key={row.key} row={row} nodeSelected={selected === true} />
+          <PinRow key={row.key} row={row} nodeSelected={selected === true} netOnBus={quiet.has(row.key)} />
         ))}
+        <PinListBus bus={bus} />
       </div>
     </NodeShell>
   );
 }
 
-/** A pin row's height (`.cs-row` in `editor.css`). */
-const PIN_ROW = 19;
-
 /**
- * A pin list's ground bus: a faint rail just inside
- * the handle side, a stub to each bridged row — under the rows' text.
+ * A pin list's ground bus (`pinListBus`): per side, an overlay in the gutter
+ * the rows leave between their pin numbers and their dots — one trunk per
+ * group of commoned pins, a tick to each dot — over the rows' own highlights.
  */
-function PinListBus({
-  rows,
-  bridges,
-  width,
-}: {
-  rows: readonly TerminalRow[];
-  bridges: ConnectorNodeData['bridges'];
-  width: number;
-}): JSX.Element | null {
-  const points = useMemo(() => {
-    const out = new Map<string, { x: number; y: number }>();
-    rows.forEach((row, index) => out.set(row.key, { x: row.side === 'left' ? 4 : width - 4, y: index * PIN_ROW + PIN_ROW / 2 }));
-    return out;
-  }, [rows, width]);
-  const options = useMemo(() => ({ gap: 5, toward: { x: width / 2, y: 0 } }), [width]);
-  if (bridges === undefined || bridges.length === 0) return null;
-  return <BridgeBusOverlay width={width} height={rows.length * PIN_ROW} points={points} bridges={bridges} options={options} />;
+function PinListBus({ bus }: { bus: ReturnType<typeof pinListBus> }): JSX.Element | null {
+  if (bus.sides.length === 0) return null;
+  return (
+    <>
+      {bus.sides.map((side) => (
+        <svg
+          key={side.side}
+          className={classes('cs-bridge-bus-layer', 'cs-pin-bus', `is-${side.side}`)}
+          width={side.width}
+          height="100%"
+          aria-hidden="true"
+        >
+          <BridgeBusPaths points={NO_POINTS} bridges={undefined} paths={side.paths} />
+        </svg>
+      ))}
+    </>
+  );
 }
+
+const NO_POINTS: ReadonlyMap<string, { x: number; y: number }> = new Map();
 
 /* ------------------------------------------------------------------ *
  * PCBA
@@ -393,42 +413,42 @@ export function ComponentNode({
 }
 
 /* ------------------------------------------------------------------ *
- * Breakout mould
+ * Breakout mold
  * ------------------------------------------------------------------ */
 
 /**
- * A breakout mould: a compact block, one row per conductor of the trunk end
+ * A breakout mold: a compact block, one row per conductor of the trunk end
  * that enters it. A pass-through runs straight across (in on the left, out on
  * the right, the same colour all the way); a terminated one stops on a solder
  * dot inside — its joints leave from the right; an NC one is cut back and
  * says why. The leg ends' own spare cores are listed underneath.
  */
-export function MouldNode({ data, selected }: NodeProps<Node<MouldNodeData, 'breakout'>>): JSX.Element {
+export function MoldNode({ data, selected }: NodeProps<Node<MoldNodeData, 'breakout'>>): JSX.Element {
   return (
     <NodeShell data={data} selected={selected === true}>
-      <div className="cs-mould">
+      <div className="cs-mold">
         {data.rows.map((row) => (
           <div
             key={row.key}
-            className={classes('cs-mould-row', `is-${row.fate}`, `cs-mould-${row.role}`)}
+            className={classes('cs-mold-row', `is-${row.fate}`, `cs-mold-${row.role}`)}
             title={`${row.key} — ${row.fate === 'nc' ? `NC${row.reason === undefined ? '' : `: ${row.reason}`}` : row.fate}${row.detail === undefined ? '' : ` ${row.detail}`}`}
             data-terminal={row.key}
             style={row.color === undefined ? undefined : ({ '--run': row.color } as CSSProperties)}
           >
             {row.inHandle === undefined ? null : (
-              <Handle type="source" position={Position.Left} id={row.inHandle} className="cs-handle cs-mould-handle" isConnectable={false} />
+              <Handle type="source" position={Position.Left} id={row.inHandle} className="cs-handle cs-mold-handle" isConnectable={false} />
             )}
-            <span className="cs-mould-run" aria-hidden="true" />
-            {row.fate === 'terminated' && row.role !== 'pigtail' ? <span className="cs-mould-dot" aria-hidden="true" /> : null}
-            <span className="cs-mould-label">{row.label}</span>
-            <span className="cs-mould-fate">{row.fate === 'nc' ? 'NC' : row.fate === 'through' ? (row.detail ?? '') : (row.detail ?? '')}</span>
+            <span className="cs-mold-run" aria-hidden="true" />
+            {row.fate === 'terminated' && row.role !== 'pigtail' ? <span className="cs-mold-dot" aria-hidden="true" /> : null}
+            <span className="cs-mold-label">{row.label}</span>
+            <span className="cs-mold-fate">{row.fate === 'nc' ? 'NC' : row.fate === 'through' ? (row.detail ?? '') : (row.detail ?? '')}</span>
             {row.outHandle === undefined ? null : (
-              <Handle type="source" position={Position.Right} id={row.outHandle} className="cs-handle cs-mould-handle" isConnectable={false} />
+              <Handle type="source" position={Position.Right} id={row.outHandle} className="cs-handle cs-mold-handle" isConnectable={false} />
             )}
           </div>
         ))}
         {data.legNotes.map((note) => (
-          <div key={note} className="cs-mould-note" title={note}>
+          <div key={note} className="cs-mold-note" title={note}>
             {note}
           </div>
         ))}
@@ -478,6 +498,6 @@ export const nodeTypes = {
   segment: WireNode,
   component: ComponentNode,
   card: CardNode,
-  breakout: MouldNode,
+  breakout: MoldNode,
   subassembly: SubassemblyNode,
 } as unknown as NodeTypes;

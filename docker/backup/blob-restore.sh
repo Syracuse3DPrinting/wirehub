@@ -1,10 +1,25 @@
 #!/bin/sh
-# Copy the bucket mirror (/backups/blobs) back into the bucket after a
-# restore (docs/self-hosting.md, "Restore"):
-#   docker compose run --rm --entrypoint sh backup-mirror /run/wirehub/backup/blob-restore.sh
-# Uses the app's key (it writes); objects are content-addressed, so copying
-# over a bucket that already holds some of them is safe.
+# Copy the blob mirror (/backups/blobs) back into the blob store after a
+# restore (docs/self-hosting.md, "Restore"). Objects are content-addressed, so
+# copying over a store that already holds some of them is safe.
+# - s3 (WIREHUB_BLOBS unset or s3), with the app's key (it writes):
+#     docker compose run --rm --entrypoint sh backup-mirror /run/wirehub/backup/blob-restore.sh
+# - fs:<dir>, from the worker (it mounts the blob volume read-write and the backups volume):
+#     docker compose run --rm --no-deps --entrypoint sh worker /run/wirehub/backup/blob-restore.sh
 set -eu
+mode="${WIREHUB_BLOBS:-s3}"
+case "$mode" in
+  fs:*)
+    dir="${mode#fs:}"
+    [ -n "$dir" ] && [ -d "$dir" ] && [ -w "$dir" ] || { echo "blob-restore: '$dir' is not a writable directory here (run it in the worker)" >&2; exit 1; }
+    [ -d /backups/blobs ] || { echo "blob-restore: no /backups/blobs here (run it in the worker)" >&2; exit 1; }
+    cp -R --preserve=timestamps /backups/blobs/. "$dir/"
+    echo "blob-restore: copied $(find /backups/blobs -type f | wc -l) object(s) into $dir"
+    exit 0
+    ;;
+  s3) ;;
+  *) echo "blob-restore: WIREHUB_BLOBS must be 's3' or 'fs:<dir>'; got '$mode'" >&2; exit 1 ;;
+esac
 secret() {
   eval "value=\${$1:-}"
   if [ -z "$value" ]; then

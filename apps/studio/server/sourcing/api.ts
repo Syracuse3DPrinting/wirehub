@@ -8,13 +8,16 @@
  *   DELETE /api/inventory/offers/:id
  */
 
-import type { Db } from '@wirehub/model';
+import { deriveBomSheet } from '@wirehub/docs';
+import type { CableDesign, Db } from '@wirehub/model';
+import type { ModuleRegistry } from '@wirehub/modules';
 
 import type { ApiResponse } from '../api.ts';
 import type { ShortageLine } from '../inventory/requirements.ts';
 import { ITEM_KINDS, InventoryError, itemKey, type Allowance, type ItemKind, type Lot } from '../inventory/types.ts';
 import { OFFER_ID, offerInput, type Offer, type OfferStore } from './offers.ts';
-import { sourcingOf, type SourcingSummary } from './rollup.ts';
+import { livePricing } from './pricing.ts';
+import { sourcingOf, type PlanningTotal, type SourcingSummary } from './rollup.ts';
 
 export const OFFER_ROUTES = ['GET    /api/inventory/offers', 'POST   /api/inventory/offers', 'DELETE /api/inventory/offers/:id'] as const;
 
@@ -54,4 +57,32 @@ export async function buildSourcing(lines: readonly ShortageLine[], build: { bui
   const byItem = new Map<string, Offer[]>();
   for (const o of list) byItem.set(itemKey(o.item), [...(byItem.get(itemKey(o.item)) ?? []), o]);
   return sourcingOf(lines, build, lotsByItem, byItem, db, today);
+}
+
+/**
+ * The planning cost of a build: the BOM's own roll-up at `buildQty` with live planning prices, so
+ * the build view shows the figure the BOM and the lineup show. Undefined when nothing is priced.
+ */
+export async function planningTotal(design: CableDesign, db: Db, buildQty: number, offers: OfferStore | undefined, today: string): Promise<PlanningTotal | undefined> {
+  try {
+    const cost = deriveBomSheet(design, db, { depictions: false, buildQty, pricing: await livePricing(offers, today) }).cost;
+    if (cost === undefined) return undefined;
+    return { unit: cost.total, build: cost.buildTotal, ...(cost.currency === undefined ? {} : { currency: cost.currency }), buildQty: cost.buildQty, unpriced: cost.unpriced.length, foreign: cost.foreign.length };
+  } catch {
+    return undefined;
+  }
+}
+
+/** One figure for per-currency totals, from the first module that offers a cost conversion (API 1.8 `costing`); the base holds no rates. */
+export function convertedCost(registry: ModuleRegistry | undefined, totals: Readonly<Record<string, number>>, design: CableDesign, db: Db): SourcingSummary['converted'] {
+  for (const m of registry?.modules ?? []) {
+    if (m.costing === undefined) continue;
+    try {
+      const out = m.costing.convert({ totals, design, db });
+      if (out !== undefined) return out;
+    } catch {
+      // a module's conversion that throws is no conversion
+    }
+  }
+  return undefined;
 }

@@ -44,6 +44,8 @@ export interface StoredDrawing {
 
 export interface DrawingStore {
   read(id: string): Awaitable<StoredDrawing>;
+  /** the shared asset the product photo points at (a legacy per-design photo has none); what a saved version freezes */
+  photoAsset?(id: string): Awaitable<string | undefined>;
   writeMeta(id: string, meta: DrawingMeta): Awaitable<void>;
   /**
    * `undefined` removes the photo (the design stops pointing at it; the
@@ -117,6 +119,7 @@ export function fileDrawingStore(assets: AssetStore = fileAssetStore()): Drawing
       if (found !== undefined) return { meta, photo: assetDataUri(found.record.mime, found.bytes) };
       return { meta };
     },
+    photoAsset: (id) => readPhotoRef(id),
     writeMeta(id, meta) {
       const path = metaPath(id);
       const next = `${JSON.stringify(meta, null, 2)}\n`;
@@ -165,6 +168,7 @@ export function memoryDrawingStore(assets: AssetStore = memoryAssetStore()): Dra
   return {
     files,
     read: async (id) => (files.has(id) || photoRefs.has(id) ? await resolve(id) : { meta: {} }),
+    photoAsset: (id) => photoRefs.get(id),
     writeMeta(id, meta) {
       files.set(id, { meta });
     },
@@ -216,11 +220,21 @@ export function readDrawingMeta(value: unknown): { ok: true; meta: DrawingMeta }
   const problems: string[] = [];
   const meta: DrawingMeta = {};
   for (const key of Object.keys(input)) {
-    if (![...TEXT_FIELDS, 'lengths', 'materials', 'remarks', 'cutaway', 'sheet', 'test'].includes(key)) problems.push(`'${key}' is not a drawing field.`);
+    if (![...TEXT_FIELDS, 'lengths', 'materials', 'remarks', 'cutaway', 'cutawayOnSheet', 'assembly', 'sheet', 'test'].includes(key)) problems.push(`'${key}' is not a drawing field.`);
   }
   if (input.cutaway !== undefined) {
     if (input.cutaway !== 'art' && input.cutaway !== 'drawn') problems.push("cutaway must be 'art' or 'drawn'.");
     else if (input.cutaway === 'drawn') meta.cutaway = 'drawn';
+  }
+  // the cable cutaway on the drawing: off unless asked for (the wire spec sheet carries it)
+  if (input.cutawayOnSheet !== undefined) {
+    if (typeof input.cutawayOnSheet !== 'boolean') problems.push('cutawayOnSheet must be true or false.');
+    else if (input.cutawayOnSheet) meta.cutawayOnSheet = true;
+  }
+  // the assembly illustration: on the drawing when it fits (auto), on a sheet of its own, or off
+  if (input.assembly !== undefined) {
+    if (!['auto', 'on', 'off', 'sheet'].includes(input.assembly as string)) problems.push("assembly must be 'auto', 'sheet' or 'off'.");
+    else if (input.assembly === 'off' || input.assembly === 'sheet') meta.assembly = input.assembly;
   }
   for (const key of TEXT_FIELDS) {
     const field = input[key];

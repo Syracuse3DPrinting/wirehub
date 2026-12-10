@@ -26,7 +26,7 @@ import type { Db, PcbaDefinition } from '@wirehub/model';
 import type { ImporterContribution, ImportInput, ImportResult } from '@wirehub/modules';
 
 import { kicadDepiction } from './art.ts';
-import { boardParts, boardPartsFromKicad, isPlacement, type BomField, type ColumnMapping, type CplField, type FabFile } from './bom.ts';
+import { boardParts, boardPartsFromKicad, csvText, isPlacement, type BomField, type ColumnMapping, type CplField, type FabFile } from './bom.ts';
 import { deriveBoard } from './derive.ts';
 import { gerberDepiction, readGerberSet } from './gerber-art.ts';
 import { parseKicadNetlist, parseKicadPcb } from './kicad.ts';
@@ -150,7 +150,7 @@ export const fabBomImporter: ImporterContribution = {
   label: 'Fab BOM / placement (board parts)',
   accepts: ['.csv', '.board-bom.json'],
   async import(input, db): Promise<ImportResult> {
-    const content = new TextDecoder().decode(input.bytes);
+    const content = input.fileName.toLowerCase().endsWith('.json') ? new TextDecoder().decode(input.bytes) : csvText(input.bytes, input.fileName);
     let bom: FabFile | undefined;
     let cpl: FabFile | undefined;
     const file = async (fileName: string, body: string): Promise<FabFile> => ({ fileName, text: body, sha256: await sha256Hex(new TextEncoder().encode(body)) });

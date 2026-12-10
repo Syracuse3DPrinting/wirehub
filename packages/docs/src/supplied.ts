@@ -3,7 +3,7 @@
  * cable stock): a design
  * carries the sub-assembly as a mechanical instance whose definition says
  * which end it `supplies` and whether the trunk comes with it. Everything on
- * that end — plugs, jacks, boards, moulds, breakout runs, their shells — and
+ * that end — plugs, jacks, boards, molds, breakout runs, their shells — and
  * the trunk (when it comes with it) is inside the sub-assembly: the BOM buys
  * the one sub-assembly instead, and the bench builds only the other end.
  */
@@ -31,7 +31,7 @@ export function suppliedEnds(design: CableDesign, db: Db): SuppliedEnd[] {
     const trunk = trunkSegment(design, db)?.id;
     const covers = new Set<string>();
     for (const [id, s] of trunkSides(design, db)) if (s === side) covers.add(id);
-    // a breakout mould on this end of the trunk: its runs and what they carry
+    // a breakout mold on this end of the trunk: its runs and what they carry
     for (const bk of design.instances.breakouts ?? []) {
       if (bk.trunk.segment !== trunk || bk.trunk.end !== side) continue;
       if (bk.mould !== undefined) covers.add(bk.mould);

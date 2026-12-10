@@ -19,9 +19,10 @@ import { recordMetaIssues, type RecordMeta } from './provenance.ts';
 import type { CableDesign, Db, Issue } from './model.ts';
 
 /** What kind of library record a kit line names. */
-export type KitPartKind = 'connector' | 'pcba' | 'mechanical' | 'component' | 'wire';
+/** `item`: a record of a custom item type (`generic-items.ts`; never placed in a design). */
+export type KitPartKind = 'connector' | 'pcba' | 'mechanical' | 'component' | 'wire' | 'item';
 
-export const KIT_PART_KINDS: readonly KitPartKind[] = ['connector', 'pcba', 'mechanical', 'component', 'wire'];
+export const KIT_PART_KINDS: readonly KitPartKind[] = ['connector', 'pcba', 'mechanical', 'component', 'wire', 'item'];
 
 /** One line of a kit's bill of parts. */
 export interface KitLine {
@@ -87,6 +88,8 @@ export function kitPartExists(db: Db, part: PartRef): boolean {
       return db.components.some((c) => c.id === part.def);
     case 'wire':
       return db.wires.some((w) => w.id === part.def);
+    case 'item':
+      return (db.items ?? []).some((i) => i.id === part.def);
   }
 }
 
@@ -98,6 +101,7 @@ export function kitPartLabel(db: Db, part: PartRef): string {
     mechanical: db.mechanicals ?? [],
     component: db.components,
     wire: db.wires,
+    item: db.items ?? [],
   };
   return pools[part.kind].find((record) => record.id === part.def)?.label ?? part.def;
 }
@@ -142,6 +146,9 @@ function designHas(design: CableDesign, part: PartRef): boolean {
       return design.instances.components.some((i) => i.def === part.def);
     case 'wire':
       return design.instances.segments.some((i) => i.def === part.def);
+    case 'item':
+      // a custom item is never placed in a design (Q5): it ships with the kit, not on the cable
+      return true;
   }
 }
 

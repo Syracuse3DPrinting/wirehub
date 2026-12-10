@@ -7,6 +7,7 @@
  * (white, yellow) get a neutral halo underneath so they survive white paper.
  */
 
+import { spell } from '@wirehub/model';
 import { FONT_FAMILY, METRICS as M, type DiagramTrack } from '@wirehub/layout';
 
 export const INK = {
@@ -217,7 +218,7 @@ export const DEPICTION_STYLESHEET = [
 
 /**
  * A connector drawn as itself: the shared connector
- * art's paint roles in print greys, so the part reads as metal and moulding
+ * art's paint roles in print greys, so the part reads as metal and molding
  * without competing with the conductor colours. Pins a wire lands on print
  * solid ink, the rest hollow. Only a page that draws one carries these.
  */
@@ -240,10 +241,12 @@ export const CONNECTOR_ART_STYLESHEET = [
   '.ca-label{font-size:9px;font-weight:600;fill:#5b6570}',
 ].join('');
 
-/** Only a drawing with a breakout mould carries these. */
-export const BREAKOUT_STYLESHEET = [
-  '.mould{fill:#e9edf1;stroke:#2b3138;stroke-width:0.6}',
-  '.mould-label{font-size:2.6px;font-weight:600}',
-  `.mould-sub{font-size:${M.fontMouldSub}px;fill:#5b6570}`,
-  '.mould-nc{font-size:1.7px;font-weight:600;fill:#a8410f}',
-].join('');
+/** Only a drawing with a breakout mold carries these (spelled as the render is, `spell`). */
+export function breakoutStylesheet(): string {
+  return spell([
+    '.mold{fill:#e9edf1;stroke:#2b3138;stroke-width:0.6}',
+    '.mold-label{font-size:2.6px;font-weight:600}',
+    `.mold-sub{font-size:${M.fontMoldSub}px;fill:#5b6570}`,
+    '.mold-nc{font-size:1.7px;font-weight:600;fill:#a8410f}',
+  ].join(''));
+}

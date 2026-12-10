@@ -21,13 +21,21 @@ import type {
   WireDefinition,
 } from './model.ts';
 import type { ConnectorBody, Interface } from './interfaces.ts';
-import type { SignalTags } from './vocab.ts';
+import { overlayVocab, vocabKey, type SignalTags, type Vocab, type VocabEntry } from './vocab.ts';
 import { jointMoveText } from './design-edit.ts';
 import { terminalKey, validateDesign } from './validate.ts';
 import { pinSubassemblies, type AssemblyLibrary } from './subassemblies.ts';
 import { captureProcesses, type ProcessDefinition } from './processes.ts';
+import { markRevisionTarget, releaseRevision, revisionStepProblem, type ReleaseBump, type ReleaseFacts, type VersionApproval, type VersionHistoryEntry, type VersionRelease, type VersionTarget } from './item-revisions.ts';
 
-export const DESIGN_VERSION_FORMAT = 'wirehub/design-version@2';
+/**
+ * Format 3 (2026-11): release is a recorded step (`release`). A version in an older format keeps the
+ * meaning it was saved under: with release approvals off every one of them counts as released, with
+ * them on the approved ones do (`isReleased`).
+ */
+export const DESIGN_VERSION_FORMAT = 'wirehub/design-version@3';
+/** Format 2: release was implied (every saved version with approvals off). Still read, never written. */
+export const DESIGN_VERSION_FORMAT_V2 = 'wirehub/design-version@2';
 /**
  * The first format: `depictions` held one hash per definition and the artwork
  * itself was not kept. Still read (and rendered against today's artwork);
@@ -78,38 +86,26 @@ export interface FrozenDefinitions {
   processes?: ProcessDefinition[];
   /** the signal-tag rows for the frozen ids (absent when there are none) */
   tags?: SignalTags;
+  /**
+   * the controlled-vocabulary entries the design and its frozen records name (`usedVocab`), by list;
+   * absent in a version saved before vocabulary was frozen (that one reads today's lists)
+   */
+  vocab?: Vocab;
 }
 
-export type VersionHistoryAction = 'save' | 'unlock' | 'edit' | 'relock' | 'submit' | 'approve' | 'reject';
-
-/** Where a saved version stands in release approval: absent on the file means draft (not submitted). */
-export type ApprovalState = 'submitted' | 'approved' | 'rejected';
-
-/** The latest approval step of a version (the whole trail is in `history`). */
-export interface VersionApproval {
-  state: ApprovalState;
-  /** ISO time stamp of this step */
-  at: string;
-  /** who took this step */
-  by: string;
-  /** what they said (required) */
-  comment: string;
-  /** who submitted it, once it has been approved or rejected */
-  submittedBy?: string;
-  submittedAt?: string;
-}
-
-/** One line of a version's append-only history. */
-export interface VersionHistoryEntry {
-  action: VersionHistoryAction;
-  /** ISO time stamp */
-  at: string;
-  by: string;
-  /** save: the release note · unlock/edit: why it was unlocked · relock: optional */
-  note?: string;
-  /** edit only: what changed, one line each (`diffLines`) */
-  changes?: string[];
-}
+export type {
+  ApprovalState,
+  ReleaseBump,
+  ReleaseFacts,
+  RevisionLabelScheme,
+  VersionApproval,
+  VersionHistoryAction,
+  VersionHistoryEntry,
+  VersionLabel,
+  VersionRelease,
+  VersionTarget,
+} from './item-revisions.ts';
+export { REVISION_LABEL_SCHEMES, isReleased, labelSummaries, nextReleaseLabel, releasedRevision, revisionLabels } from './item-revisions.ts';
 
 export interface VersionUnlock {
   at: string;
@@ -119,7 +115,7 @@ export interface VersionUnlock {
 
 /** `data/designs/_versions/<id>/<rev>.json`. */
 export interface DesignVersionFile {
-  format: typeof DESIGN_VERSION_FORMAT | typeof DESIGN_VERSION_FORMAT_V1;
+  format: typeof DESIGN_VERSION_FORMAT | typeof DESIGN_VERSION_FORMAT_V2 | typeof DESIGN_VERSION_FORMAT_V1;
   designId: string;
   rev: number;
   savedAt: string;
@@ -139,6 +135,10 @@ export interface DesignVersionFile {
   unlocked?: VersionUnlock;
   /** release approval (cs-5k1.11): absent = draft; an approved version is the released one */
   approval?: VersionApproval;
+  /** the recorded release (format 3): absent = not released (`isReleased` reads older formats) */
+  release?: VersionRelease;
+  /** marked as a named working target of the next release */
+  target?: VersionTarget;
   /**
    * The exact effective inputs, captured automatically when the version was saved (or last edited):
    * every referenced library record, board, stock and placed design with its revision, content hash,
@@ -158,7 +158,23 @@ export interface DesignVersionFile {
    * before pins existed.
    */
   device?: DeviceVersionPins;
+  /**
+   * The drawing details (the design's drawing sidecar: title-block facts, lengths, remarks, test
+   * values) as they were when the version was saved; its documents print these, never today's.
+   * Absent on versions saved before it existed: those print today's details and say so.
+   */
+  drawing?: FrozenDrawing;
   history: VersionHistoryEntry[];
+}
+
+/** A drawing sidecar frozen into a saved version. */
+export interface FrozenDrawing {
+  /** the `DrawingMeta` (`@wirehub/docs`) as it was; format 3 keeps the drawing's own `revision` (older files: the version's number) */
+  meta: Record<string, unknown>;
+  /** the product photo's asset id (sha256) in the shared asset store */
+  photoAsset?: string;
+  /** a legacy per-design photo with no asset behind it, as a `data:` URI */
+  photo?: string;
 }
 
 /** One shell's generation as a version pinned it: its outputs (assets) and result, not its log. */
@@ -192,8 +208,8 @@ export function devicePinAt<K extends 'enclosures' | 'boards'>(pins: DeviceVersi
 
 export const EFFECTIVE_INPUTS_FORMAT = 'wirehub/effective-inputs@1';
 
-/** What an effective input is: a library list, or a placed design (`designs`). */
-export type EffectiveInputKind = 'connectors' | 'bodies' | 'interfaces' | 'wires' | 'components' | 'pcbas' | 'mechanicals' | 'designs';
+/** What an effective input is: a library list, a required-process vocabulary entry (`processes`), or a placed design (`designs`). */
+export type EffectiveInputKind = 'connectors' | 'bodies' | 'interfaces' | 'wires' | 'components' | 'pcbas' | 'mechanicals' | 'processes' | 'designs';
 
 /** One dependency as it was used. Hashes are `sha256:<hex>`; the host computes them. */
 export interface EffectiveInput {
@@ -239,6 +255,13 @@ export interface VersionSummary {
   approval?: VersionApproval;
   /** how many unresolved errors and warnings it was saved with (absent: none) */
   findings?: { errors: number; warnings: number };
+  release?: VersionRelease;
+  target?: VersionTarget;
+  /** saved before release was a recorded step (format 1 or 2): `isReleased` reads the old rule */
+  legacy?: true;
+  /** filled by the host from the whole list (`labelSummaries`): whether it is released, and its label */
+  released?: boolean;
+  label?: string;
 }
 
 export function versionSummary(file: DesignVersionFile): VersionSummary {
@@ -251,6 +274,9 @@ export function versionSummary(file: DesignVersionFile): VersionSummary {
     locked: file.unlocked === undefined,
     edits: file.history.filter((entry) => entry.action === 'edit').length,
     ...(file.approval === undefined ? {} : { approval: file.approval }),
+    ...(file.release === undefined ? {} : { release: file.release }),
+    ...(file.target === undefined ? {} : { target: file.target }),
+    ...(file.format === DESIGN_VERSION_FORMAT ? {} : { legacy: true as const }),
     ...(file.findings === undefined || file.findings.length === 0
       ? {}
       : (() => {
@@ -353,8 +379,62 @@ export function freezeDefinitions(design: CableDesign, db: Db): FrozenDefinition
     ...(processes.length === 0 ? {} : { processes }),
     ...(tags === undefined ? {} : { tags }),
   };
+  const vocab = usedVocab({ design, frozen }, db.vocab);
+  if (vocab !== undefined) frozen.vocab = vocab;
   return JSON.parse(JSON.stringify(frozen)) as FrozenDefinitions;
 }
+
+/** Every string in `value` (object keys too), as vocabulary keys. */
+function wordsOf(value: unknown, into: Set<string>): void {
+  if (typeof value === 'string') into.add(vocabKey(value));
+  else if (Array.isArray(value)) for (const item of value) wordsOf(item, into);
+  else if (value !== null && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      into.add(vocabKey(key));
+      wordsOf(item, into);
+    }
+  }
+}
+
+/**
+ * The vocabulary entries `value` names: an entry whose id, label, short name or an alias appears
+ * as any string in it — and then, transitively, the entries those entries name (a deprecation's
+ * target, a lane's signal, a return's signals). Deliberately generous: an entry kept that the design
+ * does not need costs a few bytes; one left out would let a later edit of the list change a saved
+ * revision. `undefined` when nothing matches (or there is no vocabulary).
+ */
+export function usedVocab(value: unknown, vocab: Vocab | undefined): Vocab | undefined {
+  if (vocab === undefined) return undefined;
+  const words = new Set<string>();
+  wordsOf(value, words);
+  const kept = new Map<string, Set<VocabEntry>>();
+  const names = (e: VocabEntry): string[] => [e.id, e.label, ...(e.short === undefined ? [] : [e.short]), ...(e.aliases ?? [])];
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [listId, list] of Object.entries(vocab)) {
+      for (const entry of list?.entries ?? []) {
+        if (kept.get(listId)?.has(entry)) continue;
+        if (!names(entry).some((n) => typeof n === 'string' && words.has(vocabKey(n)))) continue;
+        let set = kept.get(listId);
+        if (set === undefined) kept.set(listId, (set = new Set()));
+        set.add(entry);
+        // what the entry names may be an entry too (the citation text is not a reference)
+        const { src: _src, note: _note, ...refs } = entry;
+        wordsOf(refs, words);
+        grew = true;
+      }
+    }
+  }
+  if (kept.size === 0) return undefined;
+  const out: Vocab = {};
+  for (const listId of [...kept.keys()].sort()) {
+    const list = vocab[listId]!;
+    const entries = kept.get(listId)!;
+    out[listId] = { ...list, entries: list.entries.filter((e) => entries.has(e)) };
+  }
+  return out;
+}
+
 
 function overlay<T extends { id: string }>(frozen: readonly T[], live: readonly T[] | undefined): T[] {
   const ids = new Set(frozen.map((item) => item.id));
@@ -385,7 +465,11 @@ export function versionDb(definitions: FrozenDefinitions, live?: Db): Db {
     mechanicals: overlay(definitions.mechanicals, live?.mechanicals),
     bodies: overlay(definitions.bodies, live?.bodies),
     interfaces: overlay(definitions.interfaces, live?.interfaces),
-    ...(live?.vocab === undefined ? {} : { vocab: live.vocab }),
+    // the entries it named as they were saved; the rest of each list as it is today
+    ...(() => {
+      const vocab = overlayVocab(definitions.vocab, live?.vocab);
+      return vocab === undefined ? {} : { vocab };
+    })(),
     ...(live?.kits === undefined ? {} : { kits: live.kits }),
     // the processes it captured, and nothing else: the live vocabulary never reaches a version
     processes: definitions.processes ?? [],
@@ -412,7 +496,7 @@ export function validateVersion(file: DesignVersionFile, assemblies?: AssemblyLi
  */
 export function versionIntegrityIssues(file: DesignVersionFile): Issue[] {
   const issues: Issue[] = [];
-  if (file.format !== DESIGN_VERSION_FORMAT && file.format !== DESIGN_VERSION_FORMAT_V1) {
+  if (file.format !== DESIGN_VERSION_FORMAT && file.format !== DESIGN_VERSION_FORMAT_V2 && file.format !== DESIGN_VERSION_FORMAT_V1) {
     issues.push({ code: 'version-format', severity: 'error', message: `unknown version format '${String(file.format)}'` });
   }
   if (!Number.isInteger(file.rev) || file.rev < 0) {
@@ -464,7 +548,8 @@ function sortedKeys(record: Record<string, string>): Record<string, string> {
 export function canonicalVersionFile(file: DesignVersionFile): DesignVersionFile {
   const d = file.definitions;
   return {
-    format: file.format === DESIGN_VERSION_FORMAT_V1 ? DESIGN_VERSION_FORMAT_V1 : DESIGN_VERSION_FORMAT,
+    // a file keeps its format: an older one keeps the release meaning it was saved under
+    format: file.format === DESIGN_VERSION_FORMAT_V1 || file.format === DESIGN_VERSION_FORMAT_V2 ? file.format : DESIGN_VERSION_FORMAT,
     designId: file.designId,
     rev: file.rev,
     savedAt: file.savedAt,
@@ -482,6 +567,7 @@ export function canonicalVersionFile(file: DesignVersionFile): DesignVersionFile
       mechanicals: byId(d.mechanicals),
       ...(d.processes === undefined || d.processes.length === 0 ? {} : { processes: byId(d.processes) }),
       ...(d.tags === undefined ? {} : { tags: d.tags }),
+      ...(d.vocab === undefined ? {} : { vocab: d.vocab }),
     },
     depictions: Object.fromEntries(
       Object.entries(file.depictions)
@@ -490,9 +576,12 @@ export function canonicalVersionFile(file: DesignVersionFile): DesignVersionFile
     ),
     ...(file.unlocked === undefined ? {} : { unlocked: file.unlocked }),
     ...(file.approval === undefined ? {} : { approval: file.approval }),
+    ...(file.release === undefined ? {} : { release: file.release }),
+    ...(file.target === undefined ? {} : { target: file.target }),
     ...(file.inputs === undefined ? {} : { inputs: file.inputs }),
     ...(file.findings === undefined || file.findings.length === 0 ? {} : { findings: file.findings }),
     ...(file.device === undefined ? {} : { device: file.device }),
+    ...(file.drawing === undefined ? {} : { drawing: file.drawing }),
     history: file.history,
   };
 }
@@ -561,6 +650,7 @@ export function relockVersion(file: DesignVersionFile, at: string, by: string, n
 export function approvalStepProblem(file: DesignVersionFile, step: 'submit' | 'approve' | 'reject'): string | undefined {
   const state = file.approval?.state;
   if (file.unlocked !== undefined) return `Rev ${file.rev} is unlocked for an edit — lock it again first.`;
+  if (file.release !== undefined) return `Saved version ${file.rev} is already released (${file.release.label}).`;
   if (step === 'submit') {
     if (state === 'submitted') return `Rev ${file.rev} is already waiting for approval.`;
     if (state === 'approved') return `Rev ${file.rev} is already approved.`;
@@ -580,7 +670,7 @@ export function submitVersion(file: DesignVersionFile, at: string, by: string, c
   });
 }
 
-function decideVersion(file: DesignVersionFile, state: 'approved' | 'rejected', at: string, by: string, comment: string): DesignVersionFile {
+function decideVersion(file: DesignVersionFile, state: 'approved' | 'rejected', at: string, by: string, comment: string, release?: { label: string; bump?: ReleaseBump }): DesignVersionFile {
   const note = comment.trim();
   const submitted = file.approval?.state === 'submitted' ? file.approval : undefined;
   return canonicalVersionFile({
@@ -592,17 +682,33 @@ function decideVersion(file: DesignVersionFile, state: 'approved' | 'rejected', 
       comment: note,
       ...(submitted === undefined ? {} : { submittedBy: submitted.by, submittedAt: submitted.at }),
     },
+    // approving releases it (format 3 records the release with its label; an older file's approval is its release)
+    ...(release === undefined ? {} : { release: { at, by, ...(note === '' ? {} : { comment: note }), label: release.label, ...(release.bump === undefined ? {} : { bump: release.bump }) } }),
     history: [...file.history, { action: state === 'approved' ? 'approve' : 'reject', at, by, note }],
   });
 }
 
-export const approveVersion = (file: DesignVersionFile, at: string, by: string, comment: string): DesignVersionFile => decideVersion(file, 'approved', at, by, comment);
+export const approveVersion = (file: DesignVersionFile, at: string, by: string, comment: string, release?: { label: string; bump?: ReleaseBump }): DesignVersionFile => decideVersion(file, 'approved', at, by, comment, release);
 export const rejectVersion = (file: DesignVersionFile, at: string, by: string, comment: string): DesignVersionFile => decideVersion(file, 'rejected', at, by, comment);
 
-/** The released revision of a design: the latest approved one when approvals are on, else the latest saved. */
-export function releasedRevision(summaries: readonly Pick<VersionSummary, 'rev' | 'approval'>[], approvalsOn: boolean): number | undefined {
-  const pool = approvalsOn ? summaries.filter((s) => s.approval?.state === 'approved') : summaries;
-  return pool.length === 0 ? undefined : Math.max(...pool.map((s) => s.rev));
+/**
+ * What a release (`release`) or a working-target mark (`target`) of `file` is refused for, given the
+ * design's other versions; `undefined` when it may go ahead. Labels count in revision order, so a
+ * release or a target never goes behind a newer release (or a target behind a newer target): that
+ * would rename what was already issued.
+ */
+export function releaseStepProblem(file: DesignVersionFile, summaries: readonly (ReleaseFacts & { label?: string })[], step: 'release' | 'target', approvalsOn: boolean): string | undefined {
+  return revisionStepProblem({ ...(summaries.find((s) => s.rev === file.rev) ?? versionSummary(file)), ...(file.unlocked === undefined ? {} : { unlocked: file.unlocked }), target: file.target }, summaries, step, approvalsOn);
+}
+
+/** Record the release of a version under `label` (approvals off: one person's action). */
+export function releaseVersion(file: DesignVersionFile, at: string, by: string, label: string, comment?: string, bump?: ReleaseBump): DesignVersionFile {
+  return canonicalVersionFile(releaseRevision(file, at, by, label, comment, bump));
+}
+
+/** Mark a version as a named working target of the next release. */
+export function markTarget(file: DesignVersionFile, at: string, by: string, bump?: ReleaseBump): DesignVersionFile {
+  return canonicalVersionFile(markRevisionTarget(file, at, by, bump));
 }
 
 /**
@@ -655,7 +761,7 @@ const LIST_NOUN: Record<InstanceList, string> = {
   breakouts: 'breakout',
 };
 
-type DefinitionList = Exclude<keyof FrozenDefinitions, 'tags'>;
+type DefinitionList = Exclude<keyof FrozenDefinitions, 'tags' | 'vocab'>;
 const DEFINITION_LISTS: readonly DefinitionList[] = ['connectors', 'bodies', 'interfaces', 'wires', 'components', 'pcbas', 'mechanicals', 'processes'];
 const DEF_NOUN: Record<DefinitionList, string> = {
   connectors: 'connector',

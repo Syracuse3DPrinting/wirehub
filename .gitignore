@@ -85,6 +85,7 @@ packages/catalog/data/.document-cache/
 packages/catalog/data/.firmware-blobs/
 .firmware-blobs/
 .inventory/
+.changes/
 
 # --- beads / Dolt (added by bd init) --------------------------------------
 .dolt/

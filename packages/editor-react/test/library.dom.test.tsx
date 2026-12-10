@@ -50,9 +50,11 @@ it.each(['cat5e-utp', 'shielded-2pair-24awg'])('draws nested stock %s while keep
   const stock = db.wires.find((wire) => wire.id === id)!;
   expect(wireFormOf(stock)).toBeUndefined();
   const { container } = render(<Library db={db} kind="wires" selectedId={stock.id} definitions={host()} />);
-  await screen.findByText('The structured form cannot edit this stock.');
+  // Overview draws it; Definition says the form cannot hold it and shows the record as it is
   await waitFor(() => expect(container.querySelector('.cs-cutaway-draw svg')).not.toBeNull());
   expect(screen.getByRole('list', { name: 'cross-section key' }).textContent).toMatch(/pair/i);
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Definition' }));
+  await screen.findByText('The structured form cannot edit this stock.');
   expect(screen.getByText('Advanced: the record as JSON')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
 });

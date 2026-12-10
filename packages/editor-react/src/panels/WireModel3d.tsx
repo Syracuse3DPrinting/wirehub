@@ -14,6 +14,7 @@
  * why nothing is drawn.
  */
 
+import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
 import { endName } from '@wirehub/model';
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import * as THREE from 'three';
@@ -361,15 +362,15 @@ export default function WireModel3d(props: WireModel3dProps): JSX.Element {
         <div className="cs-w3-row">
           <label className="cs-w3-field" title={current?.src ?? 'Moved by hand'}>
             <span>Strip</span>
-            <select aria-label="strip preset" value={state.preset} onChange={(e) => pickPreset(e.target.value)}>
-              {presets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                  {p.inferred ? ' (lengths inferred)' : ''}
-                </option>
-              ))}
-              {state.preset === 'custom' ? <option value="custom">Custom</option> : null}
-            </select>
+            <Select
+              aria-label="strip preset"
+              value={state.preset}
+              onValueChange={pickPreset}
+              options={[
+                ...presets.map((p) => ({ value: p.id, label: `${p.label}${p.inferred ? ' (lengths inferred)' : ''}` })),
+                ...(state.preset === 'custom' ? [{ value: 'custom', label: 'Custom' }] : []),
+              ]}
+            />
           </label>
           <div className="cs-seg" role="group" aria-label="end shown">
             {(['a', 'b', 'both'] as WireEndShown[]).map((s) => (
@@ -417,13 +418,12 @@ export default function WireModel3d(props: WireModel3dProps): JSX.Element {
             {hasSheath ? <Slider label="Sheath" value={end.sheathMm} min={0} max={maxStrip} step={1} unit=" mm" title="Each coax's own sheath taken off from the tip" onChange={(v) => set({ sheathMm: v })} /> : null}
             <label className="cs-w3-field" title={SHIELD_MODES.find((m) => m.value === end.shield)?.title}>
               <span>Screen</span>
-              <select aria-label="screen treatment" value={end.shield} onChange={(e) => set({ shield: e.target.value as StripEnd['shield'] })}>
-                {SHIELD_MODES.map((m) => (
-                  <option key={m.value} value={m.value} title={m.title}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
+              <Select
+                aria-label="screen treatment"
+                value={end.shield}
+                onValueChange={(value) => set({ shield: value as StripEnd['shield'] })}
+                options={SHIELD_MODES.map((m) => ({ value: m.value, label: m.label }))}
+              />
             </label>
             {end.shield === 'trim' ? <Slider label="Keep" value={end.shieldKeepPct} min={0} max={100} step={5} unit=" %" title="Share of the exposed screen left on" onChange={(v) => set({ shieldKeepPct: v })} /> : null}
             <Slider label="Insulation" value={end.insulationMm} min={0} max={Math.max(20, Math.round(maxStrip / 2))} step={0.5} unit=" mm" title="Dielectric / core insulation taken off — the bare conductor" onChange={(v) => set({ insulationMm: v })} />

@@ -9,7 +9,9 @@ honestly (status "failed" in the manifest); non-zero means the pack crashed.
 Ops:
   board-render  top/bottom SVG (`pcb export svg`), optional PNG (`pcb render`)
   board-3d      STEP and GLB (`pcb export step|glb`), board body plus any
-                component models the image can resolve
+                component models the image can resolve; `params.unfitted`
+                (reference designators) leaves those parts off, as does the
+                3D render of `board-render`
   fab           Gerbers + drill files as one zip, a position file (CSV) and a
                 footprint BOM (CSV) read from the board itself
   netlist       the nets as KiCad has them, per part and pad: the board's
@@ -120,6 +122,41 @@ def crop_transparent(path, pad=0.04):
         finding("info", f"render crop skipped: {exc}")
 
 
+def fitted_board(board, params):
+    """The board as this build is fitted: a temp copy without the `unfitted` refs' 3D models.
+
+    `params.unfitted` (the record's `PcbaDefinition.unfitted`) names the reference
+    designators the build leaves off. A footprint with no model is neither exported (STEP,
+    GLB) nor rendered with a part, and the board file's own DNP marks and everything else
+    stay as they are.
+    """
+    unfitted = params.get("unfitted") or []
+    if not isinstance(unfitted, list) or not unfitted:
+        return board
+    wanted = {r for r in unfitted if isinstance(r, str) and r}
+    try:
+        import pcbnew  # noqa: PLC0415 (only in the image)
+    except ImportError:
+        finding("warn", "pcbnew Python module unavailable; unfitted parts are shown fitted")
+        return board
+    b = pcbnew.LoadBoard(board)
+    found = set()
+    for fp in b.GetFootprints():
+        ref = fp.GetReference()
+        if ref not in wanted:
+            continue
+        found.add(ref)
+        # the footprint keeps its pads and copper; only its part models go
+        fp.Models().clear()
+    missing = sorted(wanted - found)
+    if missing:
+        finding("warn", f"{len(missing)} unfitted reference(s) are not on the board: {', '.join(missing[:12])}")
+    path = "/tmp/fitted.kicad_pcb"
+    pcbnew.SaveBoard(path, b)
+    log(f"  left off {len(found)} unfitted part(s): {', '.join(sorted(found)[:40])}")
+    return path
+
+
 def op_board_render(board, params):
     for side, layers in (("top", FRONT), ("bottom", BACK)):
         rel = f"board-{side}.svg"
@@ -136,10 +173,11 @@ def op_board_render(board, params):
     if params.get("png", True):
         width = int(params.get("width", 1600))
         height = int(params.get("height", 1000))
+        fitted = fitted_board(board, params)
         for side in ("top", "bottom"):
             rel = f"render-{side}.png"
             code, text = run(["kicad-cli", "pcb", "render", "--side", side, "--width", str(width), "--height", str(height),
-                              "--background", "transparent", "--quality", "basic", "-o", os.path.join(OUT, rel), board])
+                              "--background", "transparent", "--quality", "basic", "-o", os.path.join(OUT, rel), fitted])
             missing_models(text)
             if code == 0:
                 crop_transparent(os.path.join(OUT, rel))
@@ -149,6 +187,7 @@ def op_board_render(board, params):
 
 
 def op_board_3d(board, params):
+    board = fitted_board(board, params)
     formats = params.get("formats", ["step", "glb"])
     for fmt in formats:
         if fmt not in ("step", "glb"):

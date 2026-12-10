@@ -9,7 +9,7 @@
  *   (`ImportResult`). What the synchronous import would write
  *   (`module-io.ts` `proposalOf`: new definitions and designs, never one that
  *   exists) goes through the very routes a person's edits would —
- *   `POST /api/definitions/…`, `POST /api/designs` — in one unit of work, so
+ *   `POST /api/definitions/:kind`, `POST /api/designs` — in one unit of work, so
  *   validation, ordering and the records written are the file backend's by
  *   construction. Nothing is
  *   committed: the staged record changes, each with the version it was read

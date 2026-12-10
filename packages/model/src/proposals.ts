@@ -223,7 +223,7 @@ export function proposalPcba(lib: Pick<ResolverLibrary, 'components'>, proposal:
     revision: 'draft',
     terminals,
     internalLinks,
-    status: 'development',
+    lifecycle: 'draft',
     src: `${proposal.src}; draft from proposal "${proposal.key}" — open: ${proposal.open.join('; ') || 'nothing'}`,
   } as PcbaDefinition;
 }

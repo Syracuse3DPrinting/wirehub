@@ -151,6 +151,18 @@ move records and designs in and out of other tools. Both are MIT; neither adds a
 | `modules/catalog-assets` (`@wirehub/module-catalog-assets`) | CAD model discovery in Library details and `/m/catalog-assets/find`: pinned public KiCad STEP listings and manufacturer/provider searches; downloaded files are reviewed and uploaded with their source citation |
 | `modules/csv-library` (`@wirehub/module-csv-library`) | an importer (new records, or update-existing) for CSV and XLSX files of connectors, wire stocks, components, mechanicals, boards and kits, and the pure column-mapping, validation and dry-run functions behind the Library's **Bulk CSV…** dialog; a third importer, `connection-list`, makes a design from a from/to pin CSV (the Library's **Connections CSV…**) |
 
+### Costing modules
+
+Three more bundled MIT modules are built in and on by default, inert until configured, and the only
+built-ins an owner can switch off (**Extensions › Installed**, `switchableModules` in
+`apps/studio/modules.config.ts`; the choice is `modules[<id>].enabled` in `data/settings/code-modules.json`,
+`POST /api/code-modules/<id>/enable|disable`): `modules/suppliers` (supplier lookups; no request until a
+provider is enabled and its credentials set), `modules/fx-rates` (ECB reference rates, fetched only on a
+person's click; it converts the build view's totals through `costing`) and `modules/standard-work`
+(operation times a person records). See [costing-modules.md](costing-modules.md). A hub that had uploaded
+one of them as a runtime module keeps its on/off choice; the uploaded copy is refused (built in) and never
+imported.
+
 **WireViz import** (`docs/interop.md`) runs through the importer and job flow, so the person reviews a plan and publishes
 one change set. A connector or cable is matched to the library only by an identity the file names (`pn`,
 `mpn` or `type` equal to a part number, id, alias or label); otherwise a new record is **proposed** and
@@ -288,6 +300,7 @@ export const acme = defineModule({
 | **Art** | `ArtContribution { connectors?, bodyLayouts?, drawing? }` — parsed JSON from the pack's `art/` directory (`ConnectorArtRecord`, `BodyLayoutRecord` in `@wirehub/catalog`; `DrawingArt` in `@wirehub/docs`), opaque in the contract | browser and server, at start | **yes** — below |
 | **Bench steps** | `BenchContribution { rules?, provider? }` — the shop's work instructions on the build sheet, as JSON rules or a `BenchStepsProvider` | server and browser | **yes** — see "Bench work instructions" |
 | **Settings** | `ModuleSettingContribution { key, label, help?, kind?: 'secret' \| 'text' \| 'bool' \| 'list', multiline?, options?, required?, gates?, env? }` — credentials and options the module needs; read through `request.settings` / `context.settings` (`ModuleSettings.get(key)`) | server (values), browser (Settings) | **yes** — Settings → Module settings; module API 1.5; below |
+| **Cost conversion** | `CostingContribution { convert({ totals, design, db }) → { amount, currency, date, source } \| undefined }` — one figure for a roll-up's per-currency totals; pure, offline; the base holds no rates and reads no module data | server | **yes** — the build view's `sourcing.converted`, the first module that answers; module API 1.8 |
 | **Commit hook** | `(before, proposed, description) → CableDesign` — rewrite an edit as it is committed (e.g. record it as an override in module data) | browser (editor) | **yes** — the app installs `registry.commitHook()` into the editor store (`setCommitHook`) when it starts |
 
 ### Art (connector drawings, body layouts, sheet art)
@@ -369,7 +382,11 @@ in Settings (this hub's own file, `data/drawing-art.json`); a data pack may ship
 key by key with this hub's winning, and a cutaway's SVG is cleaned of scripts and external references on the way in.
 A module's own `art.drawing` (its font too) still wins, as with the logo. The API: `GET`/`POST
 /api/settings/branding/fonts` (the fonts you may choose; upload with `"licence": true`), and `font` and `art` on `PUT
-/api/settings/branding` (`null` removes them).
+/api/settings/branding` (`null` removes them). A wire stock's jacket marking may name one of the same fonts
+(`jacketMarking.font`, the wire builder's "Marking font"): `GET /api/settings/branding` then also answers
+`markingFonts` (the faces the library's stocks name, by font id), registered as `DrawingArt.markingFonts`, and the
+drawing's cutaway prints that marking in it: inline in the SVG, HTML and browser PDF, as a font file for the raster PDF
+(TrueType or OpenType only; a WOFF2 marking face leaves the raster PDF in the sheet's face).
 
 ### Job queues
 
@@ -629,7 +646,7 @@ The design is `specs/runtime-modules.md`; this is the summary.
   index lists, or by a key an owner pins (`trustKey` on the upload, or Settings → Code modules).
   The preview lists what it may do and the apply needs `consent: { code: "<id>@<version>" }`. A
   module built for another major of the module API, or a newer minor, is refused (`MODULE_API_VERSION`,
-  now `1.7`). `migrations` requires the owner workflow below; `setup` and `catalogPacks` are ignored (the
+  now `1.8`). `migrations` requires the owner workflow below; `setup` and `catalogPacks` are ignored (the
   pack is the data).
 - **Loading.** The server, the worker and the page load the enabled modules into a **live
   registry** (`createLiveRegistry`, `composeRegistry`): the built-ins first, then runtime modules in
@@ -705,10 +722,10 @@ fork keeps a private fork of this repository whose only difference is those two 
 
 - The registry API (`@wirehub/modules`) and the model types are the module contract.
   Breaking changes to them bump the base's major version and are listed in the changelog.
-- `MODULE_API_VERSION` (`<major>.<minor>`, now `1.7`: 1.2 revision sources, 1.3 module SQL,
+- `MODULE_API_VERSION` (`<major>.<minor>`, now `1.8`: 1.2 revision sources, 1.3 module SQL,
   1.4 `PanelProps.onChange`, 1.5 declared module settings, 1.6 a UI route's `placement`, 1.7 required
   manufacturing processes in the model: `Db.processes`, `CableDesign.processes`, `requiredProcesses`,
-  [processes.md](processes.md)) is what a runtime bundle records as its
+  [processes.md](processes.md); 1.8 a cost conversion, `costing`) is what a runtime bundle records as its
   `apiVersion`: a hub runs a bundle of the same major and a minor no newer than its own.
 - A module declares the base range it supports in `peerDependencies`; pnpm warns on a
   mismatch at install.

@@ -9,6 +9,7 @@
  * "documents"); every step cites where it comes from.
  */
 
+import { spell } from '@wirehub/model';
 import {
   benchRuleProblems,
   benchRulesProvider,
@@ -139,9 +140,9 @@ export function assemblySteps(design: CableDesign, db: Db, end: BenchEnd, sets: 
   const own = supplied(db, (p) => p.assembly?.(design, db, end, sets, trunkWire));
   if (own !== undefined) return own;
   const steps: Step[] = [];
-  const moulded = sets.some((s) => /overmo?uld/i.test(s.shell?.id ?? '') || /overmo?uld/i.test(s.shell?.label ?? ''));
-  if (moulded) {
-    steps.push({ text: 'Moulded end: overmoulded after test — no shell work here.', src: GENERIC });
+  const molded = sets.some((s) => /overmou?ld/i.test(s.shell?.id ?? '') || /overmou?ld/i.test(s.shell?.label ?? ''));
+  if (molded) {
+    steps.push({ text: spell('Molded end: overmolded after test — no shell work here.'), src: GENERIC });
     return steps;
   }
   steps.push({ text: 'Slide on heat-shrink and any boot before soldering; shrink over each landing afterwards.', src: GENERIC });

@@ -1,4 +1,4 @@
-/** Optional module; deliberately absent from the default Studio module manifest. */
+/** Built-in, switchable module: operation times a person records; inert until then. */
 import { defineModule } from '@wirehub/modules';
 import { settingsOf, workCsv, workIssues } from './logic.ts';
 import { StandardWorkPanel } from './ui.ts';

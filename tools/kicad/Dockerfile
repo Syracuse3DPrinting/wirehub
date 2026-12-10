@@ -13,7 +13,7 @@ RUN git clone --filter=blob:none --no-checkout --depth 1 https://gitlab.com/kica
  && mkdir -p /models && for l in $(cat /tmp/models-subset.txt); do mv "$l.3dshapes" /models/; done
 
 FROM kicad/kicad:10.0.6@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec
-ARG PACK_VERSION=10.0.6-7
+ARG PACK_VERSION=10.0.6-8
 ENV WIREHUB_PACK_VERSION=${PACK_VERSION} HOME=/tmp
 COPY --from=models /models /usr/share/kicad/3dmodels
 ENV KICAD10_3DMODEL_DIR=/usr/share/kicad/3dmodels

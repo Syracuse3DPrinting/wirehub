@@ -227,6 +227,30 @@ describe('edit locks in the browser', () => {
     expect(alex.snapshot().locks.get(RECORD)?.holder.tabId).toBe(alex.snapshot().me.tabId);
   });
 
+  it('retries a back/forward-cache re-acquire that failed offline, and a viewer (403) stops asking', async () => {
+    const delegate = transport();
+    let offline = true;
+    const posts: string[] = [];
+    const alex = createLockClient({ storage: memoryStorage(), beacon: undefined, transport: async (method, path, body) => {
+      if (method === 'POST') posts.push(path);
+      return offline && path === '/locks/acquire' ? { status: 0, body: undefined } : delegate(method, path, body);
+    } });
+    await alex.reclaim([RECORD]);
+    expect(alex.snapshot().retrying.has(RECORD)).toBe(true);
+    expect(alex.snapshot().held.has(RECORD)).toBe(false);
+    offline = false;
+    await alex.retryNow();
+    expect(alex.snapshot().held.has(RECORD)).toBe(true);
+    expect(alex.snapshot().retrying.size).toBe(0);
+
+    const viewer = createLockClient({ storage: memoryStorage(), beacon: undefined, transport: async (method) => { if (method === 'POST') posts.push('viewer'); return method === 'POST' ? { status: 403, body: {} } : { status: 200, body: { locks: [] } }; } });
+    expect(await viewer.acquire(RECORD)).toBe(false);
+    expect(viewer.snapshot().readOnly).toBe(true);
+    await viewer.acquire(RECORD);
+    await viewer.request(RECORD);
+    expect(posts.filter((p) => p === 'viewer')).toHaveLength(1);
+  });
+
   it('keeps its restart-reclaim token when the server lock list is empty', async () => {
     const alex = person('Alex');
     await alex.acquire(RECORD);

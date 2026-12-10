@@ -180,6 +180,7 @@ describe('GET /api/definitions', () => {
       { kind: 'interfaces', label: 'pinouts', count: CATALOG.interfaces!.length },
       { kind: 'mechanicals', label: 'shells and fasteners', count: CATALOG.mechanicals!.length },
       { kind: 'kits', label: 'kits', count: CATALOG.kits!.length },
+      { kind: 'items', label: 'items', count: 0 },
     ]);
     expect(response.body.generatedPcbas).toBe(GENERATED.length);
   });
@@ -278,6 +279,21 @@ describe('PUT /api/definitions/:kind/:id', () => {
       label: '150 Ω resistor (XCLK genlock-kill pulldown), re-checked',
     });
     expect(response.status).toBe(200);
+  });
+
+  it('moves a lifecycle forward only; back to Released only as the owner', async () => {
+    const path = '/api/definitions/components/r-150';
+    const put = async (lifecycle: string, role?: 'owner' | 'editor'): Promise<number> => {
+      const etag = (await call('GET', path)).headers?.['ETag'] as string;
+      const record = { ...(stored('components', 'r-150') as DefinitionRecord), lifecycle };
+      delete (record as { status?: unknown }).status;
+      const user = role === undefined ? {} : { user: { name: 'Pat', source: 'session' as const, role } };
+      return (await handleWorkbenchRequest({ method: 'PUT', path, body: record, headers: { 'if-match': etag }, ...user }, deps)).status;
+    };
+    expect(await put('obsolete', 'editor')).toBe(200);
+    expect(await put('released', 'editor')).toBe(422);
+    expect(await put('draft', 'owner')).toBe(422);
+    expect(await put('released', 'owner')).toBe(200);
   });
 });
 
@@ -388,6 +404,19 @@ describe('POST /api/definitions/:kind', () => {
     const response = await call('POST', '/api/definitions/wires', body);
     expect(response.status).toBe(201);
     expect(response.headers?.['X-WireHub-Findings']).toContain('problem');
+  });
+
+  it('saves every lay arrangement the model knows, such as six around two', async () => {
+    const response = await call('POST', '/api/definitions/wires', {
+      id: 'test-6-around-2',
+      label: 'Test',
+      structure: { kind: 'group', id: 'test-6-around-2', role: 'cable', children: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ kind: 'conductor', id: `c${n}`, color: 'red', odMm: 0.3, insulatedOdMm: 1 })) },
+      layOrder: { arrangement: '6-around-2', direction: 'cw', ring: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'], inner: ['c7', 'c8'], src: 'test fixture' },
+      src: 'test fixture',
+    });
+    expect(response.status).toBe(201);
+    const unknown = await call('POST', '/api/definitions/wires', { id: 'test-9-around-1', label: 'Test', structure: { kind: 'group', id: 'test-9-around-1', role: 'cable', children: [] }, layOrder: { arrangement: '9-around-1', direction: 'cw', ring: [], src: 'x' }, src: 'test fixture' });
+    expect(unknown.status).toBe(400);
   });
 
   it('refuses a diameter written as words', async () => {

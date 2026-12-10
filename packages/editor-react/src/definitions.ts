@@ -20,11 +20,13 @@ import type {
   ConnectorBody,
   ConnectorDefinition,
   Interface,
+  GenericItem,
   KitDefinition,
   MechanicalDefinition,
   PcbaDefinition,
   WireDefinition,
 } from '@wirehub/model';
+import { ownLifecycle, withLifecycle } from '@wirehub/model';
 
 import { problemOf, type LifecycleProblem, type Refusal } from './lifecycle.ts';
 import type { Outcome } from './persistence.ts';
@@ -43,6 +45,7 @@ export const DEFINITION_KINDS = [
   'interfaces',
   'mechanicals',
   'kits',
+  'items',
 ] as const;
 
 export type DefinitionKind = (typeof DEFINITION_KINDS)[number];
@@ -52,7 +55,7 @@ export type DefinitionKind = (typeof DEFINITION_KINDS)[number];
  * the first two steps of a connector (data model v2 §8 J1), so they live on
  * the Connectors tab.
  */
-export const LIBRARY_KINDS = ['connectors', 'components', 'wires', 'pcbas', 'mechanicals', 'kits'] as const;
+export const LIBRARY_KINDS = ['connectors', 'components', 'wires', 'pcbas', 'mechanicals', 'kits', 'items'] as const;
 
 export type LibraryKind = (typeof LIBRARY_KINDS)[number];
 
@@ -68,7 +71,8 @@ export type DefinitionRecord =
   | ConnectorBody
   | Interface
   | MechanicalDefinition
-  | KitDefinition;
+  | KitDefinition
+  | GenericItem;
 
 /** What each kind is called on screen. */
 export const DEFINITION_LABELS: Record<DefinitionKind, string> = {
@@ -80,6 +84,7 @@ export const DEFINITION_LABELS: Record<DefinitionKind, string> = {
   interfaces: 'Pinouts',
   mechanicals: 'Shells & hardware',
   kits: 'Kits',
+  items: 'Items',
 };
 
 /** The singular, for a sentence that has to name one record. */
@@ -92,6 +97,7 @@ export const DEFINITION_NOUNS: Record<DefinitionKind, string> = {
   interfaces: 'pinout',
   mechanicals: 'part',
   kits: 'kit',
+  items: 'item',
 };
 
 /** One line under each tab: what belongs in it, in the user's words. */
@@ -104,6 +110,7 @@ export const DEFINITION_BLURBS: Record<DefinitionKind, string> = {
   interfaces: 'A named pinout: which signal each position of a body carries.',
   mechanicals: 'Printed shells, housings and the screws and nuts that close them.',
   kits: 'Orderable kits: one SKU and the parts it ships. Informational — design BOMs list the parts.',
+  items: 'Records of your own item types (Settings › Item types): brackets, labels, documents, firmware.',
 };
 
 /** Who is using a definition — the answer the host's referential check gives. */
@@ -135,8 +142,13 @@ export interface DefinitionList {
 
 export interface DefinitionsAdapter {
   list(kind: DefinitionKind): Promise<Outcome<DefinitionList>>;
-  /** store an existing record; the host validates the whole library before writing */
-  save(kind: DefinitionKind, record: DefinitionRecord): Promise<Outcome<DefinitionRecord>>;
+  /**
+   * Store an existing record; the host validates the whole library before
+   * writing. `base` is the stored record the edit started from (an object this
+   * adapter handed out, from `list` or a write): a host with a stale-write
+   * guard quotes *its* version, never a newer one a later `list` brought.
+   */
+  save(kind: DefinitionKind, record: DefinitionRecord, base?: DefinitionRecord): Promise<Outcome<DefinitionRecord>>;
   /** store a record that does not exist yet; must refuse an id already in use */
   create(kind: DefinitionKind, record: DefinitionRecord): Promise<Outcome<DefinitionRecord>>;
   /**
@@ -219,14 +231,28 @@ export async function saveDefinition(
   adapter: DefinitionsAdapter,
   kind: DefinitionKind,
   record: DefinitionRecord,
+  base?: DefinitionRecord,
 ): Promise<DefinitionResult> {
   const bad = checkDefinition(kind, record);
   if (bad !== undefined) return bad;
-  return settle(await adapter.save(kind, record), (saved) => ({
+  return settle(await adapter.save(kind, record, base), (saved) => ({
     ok: true,
     change: { kind: 'definition-saved', defKind: kind, record: saved },
     status: 'saved',
   }));
+}
+
+/** The item kinds whose records carry a lifecycle (not bodies, pinouts or terminations). */
+const ITEM_KINDS: readonly DefinitionKind[] = ['connectors', 'components', 'wires', 'pcbas', 'mechanicals', 'kits', 'items'];
+
+/**
+ * A record a person creates in the editor starts Draft (released is a later, deliberate step),
+ * unless the form set a state itself. Imports, packs and CSV keep their own default: absent reads
+ * Released, as it always has.
+ */
+export function startsDraft<T extends DefinitionRecord>(kind: DefinitionKind, record: T): T {
+  if (!ITEM_KINDS.includes(kind) || ownLifecycle(record as Parameters<typeof ownLifecycle>[0]) !== undefined) return record;
+  return withLifecycle(record, 'draft');
 }
 
 export async function createDefinition(

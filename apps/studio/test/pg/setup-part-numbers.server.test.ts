@@ -20,7 +20,7 @@ describe('partNumbersFile', () => {
     expect(made && 'text' in made && JSON.parse(made.text)).toMatchObject({ prefixes: { connector: 'C', wire: 'W', design: 'X' }, digits: 6, separator: '-' });
     expect(partNumbersFile({ prefixes: { connector: 'lower' } })).toMatchObject({ error: expect.stringContaining('capitals') });
     expect(partNumbersFile({ prefixes: { connector: 'AB', wire: 'AB' } })).toMatchObject({ error: expect.stringContaining('two kinds') });
-    expect(partNumbersFile({ prefixes: { bogus: 'AB' } })).toMatchObject({ error: expect.stringContaining('not a part-number kind') });
+    expect(partNumbersFile({ prefixes: { 'Bogus kind': 'AB' } })).toMatchObject({ error: expect.stringContaining('not a part-number kind') });
     expect(partNumbersFile({ prefixes: {}, digits: 99 })).toMatchObject({ error: expect.stringContaining('digits') });
   });
 });

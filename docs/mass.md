@@ -11,15 +11,21 @@ Stored in grams only (the unit typed is not kept):
 ```jsonc
 // connectors, connector bodies, components, PCBAs, mechanicals: one piece
 "mass": { "g": 8.2, "src": "vendor datasheet weight" }
-// wire stocks: per metre
-"massPerLength": { "gPerM": 32.74, "src": "datasheet 22 lb/kft" }
+// wire stocks: per metre, with how the figure was found (optional)
+"massPerLength": { "gPerM": 32.74, "basis": "measured", "src": "datasheet 22 lb/kft" }
 ```
 
 - `g` / `gPerM` is a finite number, 0 to 1e9; an explicit `0` is a value. `src` is optional; no other
-  keys. `mass` on a wire stock, `massPerLength` on anything else, or either on a kit or an interface is
+  keys, except a stock's optional `basis`: `measured`, `calculated` or `lower-bound`.
+- A stock's `basis: "lower-bound"` is a **floor**: something was left out of the sum (a CAD system
+  that could not weigh every layer). It may be stored and published; it is shown as `≥ 58.4 g/m` (the
+  stock form, the Library's Mass column, the wire spec sheet, the fit context's `massPerLength.basis`),
+  and a wire line weighed from it is a floor too, listed with reason `lower-bound` (the BOM sheet's
+  summary says "at least"). `mass` on a wire stock, `massPerLength` on anything else, or either on a kit or an interface is
   an error (`record-mass`, from `validateDb`; a `PUT /api/definitions/:kind/:id` refuses it).
 - A connector's own `mass` wins over its body's. A board's integrated connectors are inside the
-  board's mass (as in the BOM). Kits are not BOM lines and tools are never consumed, so neither counts.
+  board's mass (as in the BOM), except one `fitted: 'separately'`: it is its own BOM line and weighs
+  its own. Kits are not BOM lines and tools are never consumed, so neither counts.
 - The Library editors (connector, component, board, mechanical, wire stock) have a **Mass** section: a
   number in g, kg, oz or lb (a stock: per m, km, ft or kft), converted to grams as it is typed.
   `@wirehub/model` `mass.ts` has the factors (`MASS_UNIT_GRAMS`, the same as inventory's;

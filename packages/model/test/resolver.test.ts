@@ -306,7 +306,7 @@ describe('derive, drift, inference', () => {
 
   it('derives a design that validates clean and carries its recipe', () => {
     const design = derived();
-    expect(design.status).toBe('development');
+    expect(design.lifecycle).toBe('draft');
     expect(design.recipe).toMatchObject({ source: { device: 'unit-a', port: 'p1' }, destination: { device: 'unit-b-low', port: 'p1' }, stock: 'shielded-2pair-24awg', lengthMm: 1500 });
     expect(validateDesign(design, db)).toEqual([]);
     // the divider: the series part in the line at the receiving end, the shunt part to that end's ground
@@ -400,7 +400,7 @@ describe('proposals', () => {
     // a decision hides it; accepting starts a development board
     expect(openProposals([conv!], [{ key: conv!.key, state: 'declined', at: 'x', proposal: conv! }])).toEqual([]);
     const pcba = proposalPcba(db, conv!, 'level-board');
-    expect(pcba).toMatchObject({ id: 'level-board', status: 'development', revision: 'draft' });
+    expect(pcba).toMatchObject({ id: 'level-board', lifecycle: 'draft', revision: 'draft' });
     expect(pcba.internalLinks).toEqual([{ from: 'IN', to: 'OUT', via: 'U1 lvl-hi → lvl-lo converter' }, { from: 'IN', to: 'GND', via: 'U1 lvl-hi → lvl-lo converter' }]);
     expect(validateDb({ ...db, pcbas: [...db.pcbas, pcba] }).filter((i) => i.severity === 'error')).toEqual([]);
   });

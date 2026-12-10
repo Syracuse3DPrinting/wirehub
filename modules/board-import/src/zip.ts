@@ -3,9 +3,12 @@
  * takes it). Stored and deflated entries only — what every PCB tool writes;
  * deflate is undone with the platform's `DecompressionStream('deflate-raw')`
  * (browsers and Node), so the module needs no dependency. Encrypted entries,
- * zip64 archives and anything bigger than the limits are refused with a
- * sentence.
+ * zip64 archives and anything bigger than the limits (`limits.ts`) are
+ * refused with a sentence. The sizes in the headers are not trusted: inflating
+ * stops as soon as an entry produces more than its header said.
  */
+
+import { ImportLimitError, MAX_ZIP_ENTRIES, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES } from './limits.ts';
 
 export interface ZipEntry {
   /** the entry's path inside the archive, `/`-separated */
@@ -14,9 +17,6 @@ export interface ZipEntry {
   name: string;
   bytes: Uint8Array;
 }
-
-export const MAX_ENTRIES = 512;
-export const MAX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
 
 function u16(b: Uint8Array, at: number): number {
   return b[at]! | (b[at + 1]! << 8);
@@ -30,10 +30,32 @@ export function isZip(bytes: Uint8Array): boolean {
   return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 }
 
-async function inflateRaw(data: Uint8Array, expected: number): Promise<Uint8Array> {
+const MB = 1024 * 1024;
+
+/**
+ * Inflate one entry, reading the output a chunk at a time and stopping (the
+ * stream is cancelled) once it passes `expected` bytes, which the caller has
+ * already held to the per-entry and total limits.
+ */
+async function inflateRaw(path: string, data: Uint8Array, expected: number): Promise<Uint8Array> {
   const stream = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  const out = new Uint8Array(await new Response(stream).arrayBuffer());
-  if (out.byteLength !== expected) throw new Error(`an entry inflated to ${out.byteLength} bytes, not the ${expected} its header says`);
+  const reader = stream.getReader();
+  const out = new Uint8Array(expected);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.byteLength > expected) {
+        throw new ImportLimitError(`${path} unpacks to more than the ${expected} bytes its header says; the archive is damaged or built to exhaust memory`);
+      }
+      out.set(value, length);
+      length += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  if (length !== expected) throw new Error(`${path} inflated to ${length} bytes, not the ${expected} its header says`);
   return out;
 }
 
@@ -51,7 +73,7 @@ export async function readZip(bytes: Uint8Array): Promise<ZipEntry[]> {
   const count = u16(bytes, eocd + 10);
   const dirOffset = u32(bytes, eocd + 16);
   if (count === 0xffff || dirOffset === 0xffffffff) throw new Error('ZIP64 archives are not read; re-zip the files without ZIP64');
-  if (count > MAX_ENTRIES) throw new Error(`the archive has ${count} entries; at most ${MAX_ENTRIES} are read`);
+  if (count > MAX_ZIP_ENTRIES) throw new ImportLimitError(`the archive has ${count} entries; at most ${MAX_ZIP_ENTRIES} are read`);
   const entries: ZipEntry[] = [];
   let total = 0;
   let at = dirOffset;
@@ -70,14 +92,17 @@ export async function readZip(bytes: Uint8Array): Promise<ZipEntry[]> {
     at += 46 + nameLength + extraLength + commentLength;
     if (path.endsWith('/')) continue;
     if ((flags & 1) !== 0) throw new Error(`${path} is encrypted`);
+    if (size > MAX_ZIP_ENTRY_BYTES) throw new ImportLimitError(`${path} unpacks to ${Math.ceil(size / MB)} MB; one file may be at most ${MAX_ZIP_ENTRY_BYTES / MB} MB`);
     total += size;
-    if (total > MAX_UNCOMPRESSED_BYTES) throw new Error(`the archive unpacks to more than ${MAX_UNCOMPRESSED_BYTES / 1048576} MB`);
+    if (total > MAX_ZIP_TOTAL_BYTES) throw new ImportLimitError(`the archive unpacks to more than ${MAX_ZIP_TOTAL_BYTES / MB} MB`);
     if (u32(bytes, local) !== 0x04034b50) throw new Error(`${path}: the local header is damaged`);
     const start = local + 30 + u16(bytes, local + 26) + u16(bytes, local + 28);
     const data = bytes.subarray(start, start + compressed);
     let content: Uint8Array;
-    if (method === 0) content = data.slice();
-    else if (method === 8) content = await inflateRaw(data, size);
+    if (method === 0) {
+      if (compressed !== size) throw new Error(`${path}: a stored entry's sizes disagree`);
+      content = data.slice();
+    } else if (method === 8) content = await inflateRaw(path, data, size);
     else throw new Error(`${path} uses compression method ${method}; only stored and deflated entries are read`);
     const name = path.slice(path.lastIndexOf('/') + 1);
     if (name.startsWith('.') || path.startsWith('__MACOSX/')) continue;

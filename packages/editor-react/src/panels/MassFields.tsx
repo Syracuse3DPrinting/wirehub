@@ -5,12 +5,15 @@
  */
 
 import {
+  MASS_PER_LENGTH_BASES,
   MASS_UNIT_GRAMS,
+  formatMassPerLength,
   PER_LENGTH_METRES,
   fromGrams,
   roundMass,
   toGrams,
   toGramsPerMetre,
+  type MassPerLengthBasis,
   type MassUnit,
   type PerLengthUnit,
   type RecordMass,
@@ -99,15 +102,34 @@ export function MassFields(props: { mass: RecordMass | undefined; onChange: (mas
   );
 }
 
-/** A wire stock's `massPerLength`. */
+const BASIS_LABEL: Readonly<Record<MassPerLengthBasis, string>> = { measured: 'measured (weighed)', calculated: 'calculated', 'lower-bound': 'lower bound (≥)' };
+
+/** A wire stock's `massPerLength`: the figure, its source and its basis (a lower bound shows as ≥). */
 export function MassPerLengthFields(props: { value: RecordMassPerLength | undefined; onChange: (value: RecordMassPerLength | undefined) => void }): JSX.Element {
+  const basis = props.value?.basis;
+  const withBasis = (gPerM: number, src: string | undefined, b: MassPerLengthBasis | undefined): RecordMassPerLength => ({ gPerM, ...(b === undefined ? {} : { basis: b }), ...(src === undefined ? {} : { src }) });
   return (
-    <MassBox
-      figure={props.value?.gPerM}
-      src={props.value?.src}
-      perLength
-      onChange={(gPerM, src) => props.onChange(gPerM === undefined ? undefined : { gPerM, ...(src === undefined ? {} : { src }) })}
-    />
+    <>
+      <MassBox
+        figure={props.value?.gPerM}
+        src={props.value?.src}
+        perLength
+        onChange={(gPerM, src) => props.onChange(gPerM === undefined ? undefined : withBasis(gPerM, src, basis))}
+      />
+      <div className="cs-form-grid">
+        <Choice
+          label="Basis"
+          say="How the figure was found. A lower bound is shown as ≥, and a mass worked out from it is at least that."
+          value={basis ?? ''}
+          onChange={(next) => {
+            if (props.value === undefined) return;
+            props.onChange(withBasis(props.value.gPerM, props.value.src, next === '' ? undefined : (next as MassPerLengthBasis)));
+          }}
+          choices={[{ value: '', label: 'not said' }, ...MASS_PER_LENGTH_BASES.map((b) => ({ value: b, label: BASIS_LABEL[b] }))]}
+        />
+        {props.value === undefined ? null : <span className="cs-mono" data-testid="mass-per-length-shown">{formatMassPerLength(props.value)}</span>}
+      </div>
+    </>
   );
 }
 

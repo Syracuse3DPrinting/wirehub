@@ -5,13 +5,21 @@
  * Docs results of the command palette (`docs-search.ts`).
  *
  * Targets are paths inside the docs site (`site/docs.mjs`; `site/test/docs.test.js` checks that
- * every one exists in the built site, anchor included). The base URL is the public site by
- * default; a hub that hosts its own copy sets `WIREHUB_DOCS_URL`, which the hub settings
- * endpoint returns as `docsUrl` (`hub-settings.browser.ts`).
+ * every one exists in the built site, anchor included). In the app the base is its own reader
+ * (`IN_APP_DOCS_BASE`, `hooks/useDocsBase.ts`); a hub that hosts its own copy sets
+ * `WIREHUB_DOCS_URL`, which the hub settings endpoint returns as `docsUrl` (`hub-settings.browser.ts`).
+ * The functions here default to the public site, for callers outside the app.
  */
 
 /** The public documentation site. */
 export const DEFAULT_DOCS_BASE = 'https://formless63.github.io/wirehub/docs/';
+
+/**
+ * The app's own reader (`/help/…`, `routes/HelpRoute.tsx`): the docs ship with the app
+ * (`docs-pages.json`), so help works without the internet. A page the app does not carry opens on
+ * the public site instead.
+ */
+export const IN_APP_DOCS_BASE = '/help/';
 
 /** A configured base, as a URL ending in a slash; anything that is not an http(s) URL is the default. */
 export function normalizeDocsBase(raw: string | undefined): string {
@@ -31,12 +39,17 @@ export type HelpTopic =
   | 'library-pcbas'
   | 'library-mechanicals'
   | 'library-kits'
+  | 'library-items'
   | 'library-bodies'
   | 'store'
   | 'resolver'
   | 'products'
   | 'history'
+  | 'changes'
   | 'jobs'
+  | 'inventory'
+  | 'firmware'
+  | 'extensions'
   | 'part-numbers'
   | 'settings'
   | 'modules'
@@ -54,25 +67,30 @@ const PAGES: Readonly<Record<HelpTopic, string>> = {
   designs: 'first-design/',
   'new-design': 'first-design/#create-it-with-the-wizard',
   library: 'concepts/#the-library',
-  'library-connectors': 'concepts/#the-library',
-  'library-wires': 'concepts/#the-library',
-  'library-components': 'concepts/#the-library',
-  'library-pcbas': 'concepts/#the-library',
-  'library-mechanicals': 'concepts/#the-library',
+  'library-connectors': 'library-and-items/#add-a-library-part',
+  'library-wires': 'library-and-items/#add-a-library-part',
+  'library-components': 'library-and-items/#add-a-library-part',
+  'library-pcbas': 'revisions-and-releases/#board-revisions',
+  'library-mechanicals': 'library-and-items/#add-a-library-part',
   'library-kits': 'concepts/#the-library',
+  'library-items': 'library-and-items/#define-a-custom-item-type',
   'library-bodies': 'concepts/#the-library',
   store: 'reference/catalog-store/#store-sources-adding-stores-in-the-app',
   resolver: 'reference/resolver/#in-the-app',
-  products: 'reference/products/#in-the-app',
-  history: 'reference/revisions/#in-the-app',
-  jobs: 'reference/self-hosting/#jobs-the-worker-service',
+  products: 'structure-and-products/#product-families-and-variants',
+  history: 'library-and-items/#find-things',
+  changes: 'change-control/#run-a-change-order',
+  jobs: 'workshop/#native-tools-and-jobs',
+  inventory: 'workshop/#receive-stock',
+  firmware: 'workshop/#firmware-for-a-board',
+  extensions: 'getting-data-in-and-out/#catalog-packs-and-modules',
   'part-numbers': 'reference/part-numbers/',
-  settings: 'reference/self-hosting/#settings',
+  settings: 'administration/#settings-tour',
   modules: 'reference/modules/',
-  people: 'quick-start/#invite-people',
-  tokens: 'reference/self-hosting/#settings',
+  people: 'administration/#people-roles-and-tokens',
+  tokens: 'administration/#people-roles-and-tokens',
   documents: 'reference/exports/#from-the-documents-tab',
-  setup: 'quick-start/#first-run-setup',
+  setup: 'administration/#first-run-setup',
   'sign-in': 'reference/self-hosting/#github-and-google-sign-in',
   'self-hosting': 'self-hosting-essentials/',
 };
@@ -81,14 +99,15 @@ const PAGES: Readonly<Record<HelpTopic, string>> = {
 const SETTINGS_PAGES: Readonly<Record<string, string>> = {
   documents: 'reference/exports/',
   engineering: 'reference/exports/#continuity-tester-export-and-test-parameters',
-  numbering: 'reference/part-numbers/#editing-it',
+  numbering: 'revisions-and-releases/#choose-the-revision-label-and-numbering-schemes',
   rules: 'reference/validation-rules/',
+  'item-types': 'library-and-items/#define-a-custom-item-type',
   processes: 'reference/processes/',
-  authentication: 'reference/self-hosting/#github-and-google-sign-in',
-  runtime: 'reference/self-hosting/#settings',
-  webhooks: 'reference/webhooks/',
-  people: 'quick-start/#invite-people',
-  'module-settings': 'reference/modules/#module-settings-module-api-15',
+  authentication: 'administration/#people-roles-and-tokens',
+  runtime: 'administration/#settings-tour',
+  webhooks: 'integrations-and-agents/#pair-a-business-system',
+  people: 'administration/#people-roles-and-tokens',
+  'module-settings': 'getting-data-in-and-out/#catalog-packs-and-modules',
 };
 
 /** Every target the map can return, relative to the docs base (the docs test resolves each in the built site). */
@@ -115,7 +134,7 @@ export function helpForSettingsSection(section: string, base: string = DEFAULT_D
 
 /** The route prefixes, most specific first, and the topic each one is about. */
 const ROUTES: readonly (readonly [prefix: string, topic: HelpTopic])[] = [
-  ['/extensions', 'store'],
+  ['/extensions', 'extensions'],
   ['/library/store', 'store'],
   ['/library/connectors', 'library-connectors'],
   ['/library/wires', 'library-wires'],
@@ -125,25 +144,28 @@ const ROUTES: readonly (readonly [prefix: string, topic: HelpTopic])[] = [
   ['/library/mechanicals', 'library-mechanicals'],
   ['/library/hardware', 'library-mechanicals'],
   ['/library/kits', 'library-kits'],
+  ['/library/items', 'library-items'],
   ['/library', 'library'],
-  // no docs page of their own yet: the nearest existing page
-  ['/firmware', 'library-pcbas'],
-  ['/inventory', 'library'],
+  ['/firmware', 'firmware'],
+  ['/inventory', 'inventory'],
   ['/projects', 'overview'],
   ['/cables', 'designs'],
   ['/resolver', 'resolver'],
   ['/explore', 'resolver'],
   ['/products', 'products'],
   ['/history', 'history'],
+  ['/changes', 'changes'],
   ['/jobs', 'jobs'],
   ['/part-numbers', 'part-numbers'],
   ['/settings/people', 'people'],
   ['/settings', 'settings'],
-  ['/modules', 'modules'],
+  ['/modules', 'extensions'],
   ['/m', 'modules'],
   ['/account/tokens', 'tokens'],
   ['/sign-in', 'sign-in'],
   ['/setup', 'setup'],
+  // the in-app reader of the docs themselves
+  ['/help', 'overview'],
 ];
 
 /** The documentation for a route's pathname, or the front page of the docs when none is more specific. */

@@ -20,6 +20,7 @@
  * Pure and deterministic like the rest of core: no IO, no clock.
  */
 
+import { spell } from './spelling.ts';
 import { LAY_ARRANGEMENT_RING_COUNT } from './model.ts';
 import type {
   ConductorElement,
@@ -30,6 +31,7 @@ import type {
   ShieldElement,
   WireBondedSet,
   WireDefinition,
+  WireJacketMarking,
   WireLayOrder,
   WireProfile,
   WireVendorDoc,
@@ -247,14 +249,14 @@ export interface RecipePerformance {
 }
 
 /**
- * The web of a `figure-8` stock: the moulding that joins the two legs'
+ * The web of a `figure-8` stock: the molding that joins the two legs'
  * jackets side by side. Geometry only — the legs' own jackets are their
  * `sheath` layer.
  */
 export interface RecipeWeb {
   material: string;
   color?: string;
-  /** clear gap between the two legs' jackets, mm (0 = moulded touching) */
+  /** clear gap between the two legs' jackets, mm (0 = molded touching) */
   gapMm?: number;
   /** thickness of the neck joining them, mm — absent: 0.6 × leg Ø, INFERRED */
   thicknessMm?: number;
@@ -279,6 +281,8 @@ export interface WireRecipe {
   vendorDocs?: WireVendorDoc[];
   /** the colour → signal code the cores' default signal words come from */
   colourCode?: string;
+  /** the legend on the jacket (`WireDefinition.jacketMarking`) */
+  jacketMarking?: WireJacketMarking;
   /** one line for the spec sheet's description */
   description?: string;
   /** the root group's label ("WIR-00101 cable") */
@@ -708,7 +712,7 @@ export function compileWire(recipe: WireRecipe, library: readonly WirePart[]): C
     const legOds = lay.ring.map((id) => coreOds.get(id));
     const web = recipe.web;
     if (web === undefined) {
-      issues.push(issue('wire-figure8-web', 'a figure-8 stock needs its web (the moulding that joins the two legs)', `${where}/web`, 'warning'));
+      issues.push(issue('wire-figure8-web', spell('a figure-8 stock needs its web (the molding that joins the two legs)'), `${where}/web`, 'warning'));
     }
     if (recipe.jacket !== undefined) {
       issues.push(issue('wire-figure8-jacket', 'a figure-8 stock has no overall jacket — each leg carries its own (its sheath)', `${where}/jacket`, 'warning'));
@@ -753,7 +757,7 @@ export function compileWire(recipe: WireRecipe, library: readonly WirePart[]): C
       const element: InsulationElement = {
         kind: 'insulation',
         id: 'web',
-        label: 'Moulded web joining the two legs',
+        label: spell('Molded web joining the two legs'),
         material: web.material,
       };
       if (web.color !== undefined) element.color = web.color;
@@ -894,6 +898,7 @@ export function compileWire(recipe: WireRecipe, library: readonly WirePart[]): C
       : { vendorDocs: recipe.vendorDocs.map((doc) => ({ ...doc })) }),
     ...(profile !== undefined ? { odMm: profile.widthMm } : jacketPart === undefined ? {} : { odMm: jacketPart.odMm }),
     ...(profile === undefined ? {} : { profile }),
+    ...(recipe.jacketMarking === undefined || recipe.jacketMarking.text.trim() === '' ? {} : { jacketMarking: { ...recipe.jacketMarking } }),
     src: recipe.src,
     structure: root,
   };

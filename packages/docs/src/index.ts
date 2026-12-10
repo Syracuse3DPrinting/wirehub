@@ -78,8 +78,10 @@ export { benchSheetBody } from './bench/render.ts';
 export { suppliedEnds, type SuppliedEnd } from './supplied.ts';
 export { breakoutSection } from './bench/breakouts.ts';
 export { costLineOf, deriveCost, formatMoney } from './cost.ts';
-export type { CostLine, CostOptions, CostSummary } from './cost.ts';
+export type { CostLine, CostOptions, CostPricing, CostSummary } from './cost.ts';
 export { BOM_SECTIONS, bomSheetBody, bomSheetMarkdown, deriveBomSheet } from './bom-sheet.ts';
+export { itemBomSheet, renderItemBomMarkdown, renderItemBomSheet } from './item-bom.ts';
+export type { ItemBomInput, ItemBomLine } from './item-bom.ts';
 export type { BomSection, BomSheet, BomSheetLine, BomSheetOptions } from './bom-sheet.ts';
 export type { BuildSheetOptions, DocumentIdentity, SheetOptions } from './build-sheet.ts';
 export {
@@ -119,7 +121,7 @@ export type {
   FormboardJoined,
   FormboardLayout,
   FormboardMarker,
-  FormboardMould,
+  FormboardMold,
   FormboardOptions,
   FormboardPeg,
   FormboardRun,

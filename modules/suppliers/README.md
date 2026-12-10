@@ -1,27 +1,10 @@
-# Optional supplier connections
+# Supplier connections
 
 This MIT module adds manual Mouser, DigiKey and LCSC lookups, a Library offers
-panel, a Suppliers page and procurement CSV downloads. It is absent from the
-default Studio module list. Each provider starts disabled, and requires an
-approved API account and its credentials, which an owner enters in Settings.
-
-## Install
-
-Build a signed runtime bundle from the repository root:
-
-```sh
-pnpm --filter studio wirehub-module build modules/suppliers \
-  --export suppliers --out /tmp/wirehub-modules --zip \
-  --key /path/to/publisher-private-key.pem \
-  --publisher-id your-publisher --publisher-name 'Your publisher'
-```
-
-An owner pins the publisher's public key in Settings, then uploads the signed ZIP
-and reviews its code permissions. Runtime code must be enabled on the host. A
-bundle records the module API version of the checkout it was built from
-(`MODULE_API_VERSION` in `@wirehub/modules`) and runs on a hub whose module API
-has the same major version and the same or a newer minor. This version declares
-its settings, which needs module API 1.5 or newer.
+panel, a Suppliers page and procurement CSV downloads. It is built into the
+default image and does nothing until configured: each provider starts disabled,
+and requires an approved API account and its credentials, which an owner enters
+in Settings. An owner can switch the module off in Extensions › Installed.
 
 ## Configuration
 

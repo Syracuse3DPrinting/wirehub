@@ -130,7 +130,7 @@ number, turn `immutable` off for the correction.
 
 ## What uses it
 
-- **Proposals**: Suggest in the part, cable and drawing forms; the unmapped lines of the BOM and
+- **Proposals**: Suggest in the part, cable and drawing forms (also New connector and the wire stock builder); the unmapped lines of the BOM and
   build sheet; the **Part numbers** page's "would be numbered" column. All read the scheme's
   `suggest`, with every number already in use (catalog, designs, drawings). For a cable whose
   current drawing number (or `productRef` when the drawing has none) the scheme recognises,
@@ -142,8 +142,18 @@ number, turn `immutable` off for the correction.
   compared by (`1c-000001-00` and `1C-000001-00` are one number); numbers the scheme objects to
   (`pn-malformed`, `pn-wrong-kind`, `pn-out-of-range`) are listed, as warnings. Numbers from before
   a switch are kept, listed, and never rewritten.
+- **Likely duplicate items**: the same manufacturer + maker part number (or the same customer's
+  number) on two different parts is listed on the Part numbers page and warned by validation; it is
+  a hint, never a refusal.
 - **Save guards**: a save that gives a second part a number already in use is refused; with
-  `immutable`, a save that changes an existing number is refused.
+  `immutable`, a save that changes an existing number is refused. The check and the commit of a
+  write run together under the server's write lock, so two requests cannot both take one number
+  while one app process writes. (The Postgres `catalog_head` lock orders commits across processes
+  but the check runs before it: more than one writing app process is not supported.)
+- **Shared on purpose**: the Part numbers page lists, apart from "Numbers used twice", a number on
+  several records that is not a clash: a body and the connectors (pinouts) built on it carry one
+  number, and a board's revisions share its number. Names are shown, not internal paths (the path
+  is on hover).
 - **Products** (`docs/products.md`): a product family's number and its variants' numbers count as
   taken; a family pattern (`CBL-00090-XX`) stands for its variants, and **Next number** on a family
   asks `suggest` for the next variant (`variantOf` the family's number) — a variant segment fills it.

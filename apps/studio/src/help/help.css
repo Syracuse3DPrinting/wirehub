@@ -1,0 +1,42 @@
+/* The in-app docs reader (`routes/HelpRoute.tsx`): the site's article rules (site/src/docs.css), on the app's tokens. */
+.cs-help { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 0; flex: 1; }
+.cs-help-nav { overflow: auto; padding: var(--space-sm) var(--space-sm) var(--space-lg); border-right: 1px solid var(--line); font-size: var(--fs-sm); }
+.cs-help-nav h2 { margin: var(--space-md) var(--space-sm) var(--space-2xs); font-family: var(--font-mono); font-size: var(--fs-2xs); font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
+.cs-help-nav ul { margin: 0; padding: 0; list-style: none; }
+.cs-help-nav a { display: block; padding: var(--space-2xs) var(--space-sm); border-radius: var(--r-sm); color: var(--dim); text-decoration: none; }
+.cs-help-nav a:hover { color: var(--ink); background: var(--hover); }
+.cs-help-nav a[aria-current="page"] { color: var(--ink); background: var(--selected); box-shadow: inset 2px 0 0 var(--accent); }
+.cs-help-main { min-width: 0; overflow: auto; padding: var(--space-md) var(--space-xl) var(--space-xl); }
+.cs-help-doc { max-width: 780px; font-size: var(--fs-md); line-height: 1.55; color: var(--ink); }
+.cs-help-doc h1 { font-size: var(--fs-xl); margin: var(--space-xs) 0 var(--space-sm); font-weight: 600; }
+.cs-help-doc h2 { font-size: var(--fs-lg); margin: var(--space-xl) 0 var(--space-xs); font-weight: 600; }
+.cs-help-doc h3 { font-size: var(--fs-md); margin: var(--space-lg) 0 var(--space-2xs); font-weight: 600; }
+.cs-help-doc h4 { font-size: var(--fs-sm); margin: var(--space-md) 0 var(--space-2xs); font-weight: 600; }
+.cs-help-doc .anchor { margin-left: var(--space-xs); color: var(--faint); text-decoration: none; opacity: 0; font-weight: 400; }
+.cs-help-doc :is(h2, h3, h4):hover .anchor { opacity: 1; }
+.cs-help-doc p, .cs-help-doc ul, .cs-help-doc ol { margin: var(--space-sm) 0; }
+.cs-help-doc li { margin: var(--space-2xs) 0; }
+.cs-help-doc a { color: var(--accent); }
+.cs-help-doc .lede { color: var(--dim); }
+.cs-help-doc code { padding: 0 var(--space-2xs); font-family: var(--font-mono); font-size: 0.9em; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-xs); overflow-wrap: anywhere; }
+.cs-help-doc pre { padding: var(--space-sm) var(--space-md); overflow-x: auto; font-size: var(--fs-sm); line-height: 1.5; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-md); }
+.cs-help-doc pre code { padding: 0; background: none; border: 0; overflow-wrap: normal; }
+.cs-help-doc blockquote { margin: var(--space-md) 0; padding: var(--space-xs) var(--space-md); background: var(--info-soft); border-left: 3px solid var(--info); }
+.cs-help-doc .table-wrap { margin: var(--space-md) 0; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-md); }
+.cs-help-doc table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.cs-help-doc th { text-align: left; font-size: var(--fs-xs); background: var(--raised); }
+.cs-help-doc th, .cs-help-doc td { padding: var(--space-xs) var(--space-sm); border-bottom: 1px solid var(--line); vertical-align: top; }
+.cs-help-doc img { max-width: 100%; height: auto; }
+.cs-help-doc .source-note { font-size: var(--fs-xs); color: var(--faint); }
+.cs-help-doc .placeholder { display: block; margin: var(--space-sm) 0; padding: var(--space-sm); color: var(--faint); border: 1px dashed var(--line-field); border-radius: var(--r-md); }
+.cs-help-doc .placeholder-kind { display: block; font-size: var(--fs-2xs); text-transform: uppercase; }
+.cs-help-doc .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-sm); padding: 0; list-style: none; }
+.cs-help-doc .cards a { display: block; height: 100%; padding: var(--space-sm) var(--space-md); color: var(--ink); text-decoration: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); }
+.cs-help-doc .cards a:hover { background: var(--hover); }
+.cs-help-doc .cards strong { display: block; }
+.cs-help-doc .cards span { display: block; color: var(--dim); font-size: var(--fs-sm); }
+@media (max-width: 760px) {
+  .cs-help { grid-template-columns: minmax(0, 1fr); }
+  .cs-help-nav { display: none; }
+  .cs-help-main { padding: var(--space-sm) var(--space-md); }
+}

@@ -5,12 +5,15 @@
 
 import type { LiveModuleRegistry, WireHubModule } from '@wirehub/modules';
 
+import { switchableModules } from '../../modules.config.ts';
 import type { WorkbenchDeps } from '../api.ts';
 import { createCodeModuleHost, type CodeModuleHost } from './host.ts';
 import { depsCodeModuleSource } from './sources.ts';
 
 export interface AttachOptions {
   builtins: readonly WireHubModule[];
+  /** built-ins an owner may switch off (default: the manifest's `switchableModules`) */
+  switchable?: readonly string[];
   live: LiveModuleRegistry;
   /** the file backend's directories (its code lives in the pack layers); absent: the blob store by sha256 */
   files?: { dataDir: string; packsDir?: string };
@@ -33,6 +36,7 @@ export interface AttachOptions {
 export function attachCodeModules(deps: WorkbenchDeps, options: AttachOptions): { host: CodeModuleHost; stop: () => void } {
   const host = createCodeModuleHost({
     builtins: options.builtins,
+    switchable: options.switchable ?? switchableModules,
     live: options.live,
     source: depsCodeModuleSource(() => deps, options.files === undefined ? {} : { files: options.files }),
     ...(options.env === undefined ? {} : { env: options.env }),

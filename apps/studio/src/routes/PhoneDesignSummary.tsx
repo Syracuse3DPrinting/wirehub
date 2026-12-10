@@ -5,7 +5,8 @@
  */
 
 import { Link } from '@tanstack/react-router';
-import { findComponent, findConnector, findMechanical, findPcba, instanceName, terminalName, wireDisplayName } from '@wirehub/model';
+import { findComponent, findConnector, findMechanical, findPcba, instanceName, lifecycleOf, pinBondsOf, terminalName, wireDisplayName } from '@wirehub/model';
+import { LifecycleChip } from '@wirehub/editor-react';
 import type { CableDesign, Db } from '@wirehub/model';
 import type { JSX, ReactNode } from 'react';
 
@@ -83,7 +84,7 @@ export function PhoneDesignSummary({ design, db, id }: { design: CableDesign; db
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-dim">
           {design.productRef === undefined ? null : <span className="font-mono">{design.productRef}</span>}
 
-          <span>{design.status ?? 'active'}</span>
+          <LifecycleChip lifecycle={lifecycleOf(design)} />
         </div>
         <p role="note" data-testid="phone-edit-note" className="m-0 mt-2 text-xs text-warn">
           Open on a desktop to edit.
@@ -136,6 +137,22 @@ export function PhoneDesignSummary({ design, db, id }: { design: CableDesign; db
           </ul>
         )}
       </Section>
+      {pinBondsOf(design).length === 0 ? null : (
+        <Section title="Bonds" count={pinBondsOf(design).length}>
+          <ul className="m-0 flex list-none flex-col p-0" data-testid="phone-bonds">
+            {pinBondsOf(design).map((b) => (
+              <li key={`${b.instance}-${b.index}`} className="flex flex-col gap-0.5 border-b border-line py-1.5 text-sm last:border-b-0">
+                <span className="break-words">
+                  {instanceName(b)}
+                  {b.bond.label === undefined ? '' : ` · ${b.bond.label}`}
+                </span>
+                <span className="break-words text-dim">pins {b.bond.pins.join(', ')} in common</span>
+                {b.bond.note === undefined ? null : <span className="break-words text-xs text-faint">{b.bond.note}</span>}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
       {(design.notes ?? []).length === 0 ? null : (
         <Section title="Notes" count={design.notes?.length ?? 0}>
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-sm" data-testid="phone-notes">

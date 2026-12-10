@@ -39,6 +39,7 @@ import { fileVersionStore } from './versions.ts';
 import { localStudioUser } from './me.ts';
 import { memoryLockStore } from './locks/lock-store.ts';
 import { fileInventoryStore } from './inventory/store.ts';
+import { fileChangeStore } from './changes/store.ts';
 import { fileUnitTestStore } from './units/store.ts';
 import { fileOfferStore } from './sourcing/offers.ts';
 import { filePrefsStore } from './user-prefs.ts';
@@ -198,6 +199,8 @@ export function defaultWorkbenchDeps(options: DefaultDepsOptions = {}): Workbenc
     inventory: fileInventoryStore(dataPath('.inventory')),
     unitTests: fileUnitTestStore(dataPath('.inventory')),
     offers: fileOfferStore(dataPath('.inventory')),
+    // change orders and deviations: beside the catalog, never part of it
+    changes: fileChangeStore(dataPath('.changes')),
     // what changed, for GET /api/events: this process is the only writer
     events: memoryEventHub(),
     // the deployment's modules (modules.config.ts), and the derived records they keep

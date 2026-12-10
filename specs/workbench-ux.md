@@ -9,7 +9,9 @@ them stuck. Where a rule is a mechanism, the file that holds it is named.
 
 | Surface | What it is |
 | --- | --- |
-| **Rail** (left, 48 px) | section icons (Cables, Library, and the modules' sections) with tooltips, the signed-in person's initials at the bottom |
+| **Rail** (left, 48 px) | section icons (Home first, then Designs, Library and the modules' sections) with tooltips, the signed-in person's initials at the bottom |
+| **Home** (`/`) | the hub's worklist: one row per next action, each a link to the page that fixes it — designs with errors, working copies changed since their version, boards with setup left, part-number problems, open builds short of stock, failed jobs of the last week, other people's changes of the last week; on a new hub the first steps that apply (organisation, numbering, a domain module). A section with nothing in it is not drawn. `GET /api/home` answers the parts that need one check per record (design errors, board setup); the rest reads existing endpoints |
+| **Help** (`/help/<page>`) | the documentation, shipped with the app (`docs-pages.json`, from `node site/build.mjs docs-pages`) and read in the app, so help works offline; a page it does not carry opens on the public site. Every `(?)`, "Learn more" and palette Docs result points here unless the hub sets `WIREHUB_DOCS_URL` |
 | **Top bar** | breadcrumb, quick open (Ctrl+K), the cable menu and unsaved marker on a cable's page, the backup indicator, the theme toggle |
 | **Cables** | the list of designs (label, destination, wire, boards, parts, joints, product number, status, release state), with a text filter over those fields and every part number a cable answers to |
 | **A cable** | the editor with views **Canvas**, **Schematic**, **Documents** and **Artwork**; a status bar with error and warning counts, part and joint counts, and the unsaved state |
@@ -23,8 +25,11 @@ remain separately labelled; the Source filter and Destination column retain thei
 endpoint meanings. Pigtails, board adapters and designs built from subassemblies
 are cable designs too, and their existing model-derived feature chips describe them.
 
-Selection is in the URL (`/cables/:id`, `/library/:kind/:id`), so every screen is linkable and
-the browser's back button is the app's. Light and dark themes follow the system until a person
+Selection is in the URL (`/cables/:id`, `/library/:kind/:id`), and so is every page's tab
+(`?tab=` on Inventory, Products, Find a design and Extensions, `?kind=enclose` on Combinations,
+`?section=` on Settings, `?view=` on a design), so every screen is linkable and the browser's back
+button is the app's. Records are named by part number or label on screen; an internal id appears
+only in a tooltip. Light and dark themes follow the system until a person
 picks one; the choice is theirs alone.
 
 ## 2. The rules
@@ -79,7 +84,18 @@ picks one; the choice is theirs alone.
     `423` naming the holder. The `If-Match` check stays as the backstop for scripts.
 15. **Keyboard.** Ctrl+K quick open (works while a text field has focus); in quick open a
     leading `>` lists commands only and Ctrl+Enter opens in a new tab; the Schematic view pans
-    with the arrows, zooms with + and -, fits with 0; Ctrl+B folds the Library list.
+    with the arrows, zooms with + and -, fits with 0; Ctrl+B folds the Library list. `?` opens
+    the shortcuts and glossary sheet (`help/HelpSheet.tsx`, keys listed in `help/shortcuts.ts`).
+16. **One glossary.** WireHub's own words (joint, segment, bond, recipe, lineup, working copy …)
+    are explained once, in `packages/editor-react/src/glossary.ts`: the `?` sheet lists them,
+    quick open finds them ("What is: …"), and a label that uses one shows its entry on hover
+    (`Term`, `glossaryTip`). Pages carry no explanatory text for them.
+17. **One list pattern.** Every list page (Designs, Projects, Firmware, Jobs, History, Inventory,
+    Library) has the same toolbar: a `SearchBox` and `FilterChip`s (a checklist per facet; History's
+    When chip has presets plus **Custom…**, a from/to date range). Versions are named by their label
+    (`useRevName`: `Rev 3`, `Rev 4-PT1`), never a bare number. The canvas stays legible: below zoom
+    0.9 it draws part cards, and a design too wide to fit as pins opens as cards refitted at no less
+    than 0.85 (`lod.ts`). Every focusable control shows the one focus ring (`--focus`).
 
 ## 3. The API's side of the rules
 

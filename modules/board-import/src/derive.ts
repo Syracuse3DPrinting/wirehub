@@ -434,7 +434,7 @@ export function deriveBoard(file: BoardSource, options: DeriveOptions, db?: Pick
     internalLinks: links,
     netlist,
     // a board read from its files is not released until someone releases it
-    status: 'development',
+    lifecycle: 'draft',
     // one line: the file and its hash; terminals and links are inferred from it
     src: `${source.fileName} (KiCad ${source.format === 'kicad-pcb' ? 'board file' : 'netlist'}, sha256 ${options.sha256.slice(0, 16)}…), terminals and links inferred`,
   };

@@ -8,11 +8,13 @@
  */
 
 import { Hono } from 'hono';
+import { getPath } from 'hono/utils/url';
 
 import type { WorkbenchDeps } from './api.ts';
 import type { DeepHealth } from './health.ts';
 import { mountAuth } from './auth/gate.ts';
 import type { StudioAuth } from './auth/studio-auth.ts';
+import { apiAwareGetPath } from './canonical-path.ts';
 import { BACKUP_DISABLED } from './backup/status.ts';
 import type { StudioBackup } from './backup/backup.ts';
 import { defaultWorkbenchDeps } from './default-deps.ts';
@@ -44,7 +46,8 @@ export interface StandaloneAppOptions {
 }
 
 export function createStandaloneApp(options: StandaloneAppOptions): Hono {
-  const app = new Hono();
+  // one spelling per API route: `/api/export/` and `/api//export` are `/api/export` to the gate and the router alike
+  const app = new Hono({ getPath: apiAwareGetPath(getPath) });
   // a restart from Settings (`system.ts`): count what is in flight, refuse what comes after the drain began
   if (options.inFlight !== undefined || options.restarting !== undefined) {
     app.use('*', async (c, next) => {

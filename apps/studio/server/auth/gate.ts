@@ -20,12 +20,15 @@
 import type { Context, Hono } from 'hono';
 
 import { sessionStudioUser, type StudioUser } from '../me.ts';
-import { clientAddress } from '../env.ts';
+import { routedApiPath } from '../canonical-path.ts';
+import { clientAddress, requestHost } from '../env.ts';
 import { crossSiteRefusal } from '../request-guard.ts';
 import type { Notifier } from '../notify.ts';
 import { renderEmbeddedAccountPage, renderNotFoundPage, renderInvitePage, renderPeoplePage, renderSignInPage, renderTokensPage } from './sign-in-page.ts';
 import { ROLES, type PeopleStore, type Person, type Role } from './people.ts';
-import { DRAFT_SCOPE, isDraftWrite, isFreeWrite, MAX_WRITE_BUDGET, parseToken, READ_LIMITS, scopeFor, TOKEN_DAYS, TOKEN_HOURS, TOKEN_SCOPES, WRITE_LIMITS, type TokenEnv, type TokenStore } from './tokens.ts';
+import { DRAFT_SCOPE, isFreeWrite, MAX_WRITE_BUDGET, parseToken, READ_LIMITS, scopeFor, TOKEN_DAYS, TOKEN_HOURS, TOKEN_SCOPES, WRITE_LIMITS, type TokenEnv, type TokenStore } from './tokens.ts';
+import { narrowGrantAllows, TOOLS_SCOPE } from './tool-grant.ts';
+import { tokenHasScope } from './imports-grant.ts';
 import { AUTH_BASE_PATH, EMAIL_NOT_ALLOWED, SIGN_IN_PATH, type StudioAuth } from './studio-auth.ts';
 
 export const USER_HEADER = 'x-studio-user';
@@ -40,15 +43,43 @@ export function signedInUser(request: Request): StudioUser | undefined {
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+/**
+ * The request's path as the API router acts on it: an `/api` path with its
+ * segments decoded (the router decodes each segment once more after Hono's own
+ * decoding) and canonical (no trailing or doubled slash, no dot segments), so
+ * an exact-match or prefix rule here can never be stepped around by spelling
+ * the path differently (`/api/export/`, `/api//export`, `/api/./export`).
+ */
+function pathOf(c: Context): string {
+  const routed = routedApiPath(c.req.path);
+  return routed === '/api' || routed.startsWith('/api/') ? routed : c.req.path;
+}
+
 function isApiPath(path: string): boolean {
   return path === '/api' || path.startsWith('/api/');
 }
 
-/** Only same-site, non-auth paths are valid post-sign-in destinations. */
+/**
+ * Only same-site, non-auth paths are valid post-sign-in destinations. A
+ * browser drops tab and newline characters from a URL and reads `\` as `/`,
+ * so `/\t/evil.example` would become `//evil.example`: any control character
+ * or backslash refuses the value, and what is left must parse as a path of
+ * this origin.
+ */
 export function safeNext(value: string | undefined): string {
-  if (value === undefined || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/';
-  if (value.startsWith(SIGN_IN_PATH) || value.startsWith(AUTH_BASE_PATH)) return '/';
-  return value;
+  if (value === undefined || !value.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(value)) return '/';
+  if (value.startsWith('//')) return '/';
+  const base = 'http://next.invalid';
+  let parsed: URL;
+  try {
+    parsed = new URL(value, base);
+  } catch {
+    return '/';
+  }
+  if (parsed.origin !== base) return '/';
+  const path = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  if (path.startsWith('//') || path.startsWith(SIGN_IN_PATH) || path.startsWith(AUTH_BASE_PATH)) return '/';
+  return path;
 }
 
 function json(status: number, body: unknown): Response {
@@ -79,7 +110,7 @@ function signInRedirect(c: Context, extra?: Record<string, string>): Response {
 
 /** Public app route shapes only; no catalog ids or account data are exposed. */
 export function isStudioPage(path: string): boolean {
-  return /^\/(?:$|setup\/?$|cables(?:\/[^/]+)?\/?$|library(?:\/store|\/[^/]+(?:\/[^/]+)?)?\/?$|extensions\/?$|modules\/?$|m\/[^/]+(?:\/.*)?$|jobs\/?$|settings(?:\/people)?\/?$|part-numbers\/?$|history\/?$|resolver\/?$|products(?:\/[^/]+)?\/?$|account\/tokens\/?$|dev\/ui\/?$)/.test(path);
+  return /^\/(?:$|setup\/?$|cables(?:\/[^/]+)?\/?$|library(?:\/store|\/[^/]+(?:\/[^/]+)?)?\/?$|extensions\/?$|modules\/?$|m\/[^/]+(?:\/.*)?$|jobs\/?$|settings(?:\/people)?\/?$|part-numbers\/?$|history\/?$|resolver\/?$|products(?:\/[^/]+)?\/?$|account\/tokens\/?$|help(?:\/.*)?$|dev\/ui\/?$)/.test(path);
 }
 
 export const INVITE_PATH = '/invite';
@@ -88,7 +119,7 @@ export const INVITATIONS_PATH = '/api/invitations';
 /** `/api/invitations` — owners only, with a session (never a token, plan §4.5). */
 async function invitationsRoute(c: Context, people: PeopleStore, person: Person | undefined, baseURL: string): Promise<Response> {
   if (person?.role !== 'owner') return json(403, { error: 'Only an owner can invite people.', hint: 'Ask an owner of this hub.' });
-  const id = c.req.path.slice(INVITATIONS_PATH.length + 1);
+  const id = pathOf(c).slice(INVITATIONS_PATH.length + 1);
   if (id === '') {
     if (c.req.method === 'GET') return json(200, { invitations: await people.listInvitations() });
     if (c.req.method === 'POST') {
@@ -110,12 +141,14 @@ async function invitationsRoute(c: Context, people: PeopleStore, person: Person 
 }
 
 export const PEOPLE_PATH = '/api/people';
+/** `GET /api/people/directory`: the hub's members who have access (name, email, role), for any member: the reviewer picker. */
+export const PEOPLE_DIRECTORY_PATH = '/api/people/directory';
 export const PEOPLE_PAGE = '/settings/people';
 
 /** `/api/people` — owners only, with a session: who is in the hub, their roles, revoking access. */
 async function peopleRoute(c: Context, people: PeopleStore, person: Person | undefined): Promise<Response> {
   if (person?.role !== 'owner') return json(403, { error: 'Only an owner manages the people of this hub.' });
-  const rest = c.req.path.slice(PEOPLE_PATH.length + 1);
+  const rest = pathOf(c).slice(PEOPLE_PATH.length + 1);
   if (rest === '') {
     if (c.req.method !== 'GET') return json(405, { error: `${c.req.method} is not something this address accepts.`, hint: 'It answers GET.' });
     return json(200, { people: await people.listPeople(), invitations: await people.listInvitations() });
@@ -155,7 +188,7 @@ function tokenRefused(): Response {
 
 /** The client's address, for the failed-attempt budget. */
 function addressOf(c: Context): string {
-  // behind a trusted reverse proxy (WIREHUB_TRUST_PROXY) the client is X-Forwarded-For's first entry
+  // behind a trusted reverse proxy (WIREHUB_TRUST_PROXY) the client is X-Forwarded-For's right-most untrusted hop
   return clientAddress(c.req.raw.headers, (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress);
 }
 
@@ -172,8 +205,8 @@ function refusedToken(auth: StudioAuth, address: string): void {
 
 /** How many writes a budgeted request spends: a batch spends one per request in it, a dry run nothing. */
 async function writesOf(c: Context): Promise<number> {
-  if (isFreeWrite(c.req.method, `${c.req.path}${new URL(c.req.url).search}`)) return 0;
-  if (c.req.path !== '/api/batch') return 1;
+  if (isFreeWrite(c.req.method, `${pathOf(c)}${new URL(c.req.url).search}`)) return 0;
+  if (pathOf(c) !== '/api/batch') return 1;
   const body = (await c.req.raw.clone().json().catch(() => ({}))) as { dryRun?: unknown; requests?: unknown };
   if (body.dryRun === true) return 0;
   return Array.isArray(body.requests) ? Math.max(1, body.requests.length) : 1;
@@ -204,17 +237,17 @@ async function bearer(c: Context, auth: StudioAuth, people: PeopleStore | undefi
     refusedToken(auth, address);
     return tokenRefused();
   }
-  const scope = scopeFor(c.req.method, c.req.path);
+  const scope = scopeFor(c.req.method, pathOf(c));
   if (scope === undefined) return json(403, { error: 'That needs a signed-in session, not a token.' });
-  // a draft-work grant: creating and editing drafts, nothing that deletes, releases or publishes
-  const drafts = scope === 'catalog:write' && !holder.token.scopes.includes(scope) && holder.token.scopes.includes(DRAFT_SCOPE);
-  if (drafts && !isDraftWrite(c.req.method, c.req.path)) {
-    return json(403, { error: `The token lacks scope ${scope}.`, hint: 'A draft-work grant (drafts:write) creates and edits designs and library items; it never deletes, renames, saves or releases versions, publishes, or changes settings.' });
+  // a draft-work or tool-run grant: creating and editing drafts, or starting tool runs; nothing that deletes, releases or publishes
+  const drafts = scope === 'catalog:write' && !holder.token.scopes.includes(scope) && (holder.token.scopes.includes(DRAFT_SCOPE) || holder.token.scopes.includes(TOOLS_SCOPE));
+  if (drafts && !narrowGrantAllows(holder.token.scopes, c.req.method, pathOf(c))) {
+    return json(403, { error: `The token lacks scope ${scope}.`, hint: 'A draft-work grant (drafts:write) creates and edits designs and library items; a tool-run grant (tools:run) starts board outputs, enclosure generation, firmware compiles, print slicing and device exports. Neither deletes, renames, saves or releases versions, publishes, or changes settings.' });
   }
-  if (!drafts && !holder.token.scopes.includes(scope)) return json(403, { error: `The token lacks scope ${scope}.` });
+  if (!drafts && !tokenHasScope(holder.token.scopes, scope)) return json(403, { error: `The token lacks scope ${scope}.` });
   // the person's current role still applies: a viewer's token only reads
   if (holder.person.role === 'viewer' && scope !== 'read') return json(403, { error: 'The token lacks scope catalog:write.' });
-  if (holder.person.role === 'viewer' && c.req.path === '/api/export') return json(403, { error: 'The catalog export is for owners and editors.' });
+  if (holder.person.role === 'viewer' && pathOf(c) === '/api/export') return json(403, { error: 'The catalog export is for owners and editors.' });
   const limits = auth.limits?.() ?? { read: READ_LIMITS, write: WRITE_LIMITS };
   const budget = limiter.take(`token:${holder.token.id}`, scope === 'read' ? limits.read : limits.write);
   if (budget > 0) return retryLater(budget);
@@ -264,7 +297,7 @@ function retryLater(seconds: number): Response {
 /** `/api/account/tokens` — a person's own tokens (an owner also sees and revokes everyone's); session only. */
 async function tokensRoute(c: Context, tokens: TokenStore, person: Person | undefined, env: TokenEnv, notifier?: Notifier): Promise<Response> {
   if (person === undefined) return json(403, { error: 'Only a person of this hub has tokens.' });
-  const id = c.req.path.slice(TOKENS_PATH.length + 1);
+  const id = pathOf(c).slice(TOKENS_PATH.length + 1);
   if (id === '') {
     if (c.req.method === 'GET') {
       const all = c.req.query('all') === '1' && person.role === 'owner';
@@ -323,9 +356,17 @@ export function mountAuth(app: Hono, auth: StudioAuth, options: { spaAccountPage
       method: c.req.method,
       origin: c.req.header('origin'),
       secFetchSite: c.req.header('sec-fetch-site'),
-      host: c.req.header('x-forwarded-host') ?? c.req.header('host') ?? new URL(c.req.url).host,
+      host: requestHost(c.req.header('x-forwarded-host'), c.req.header('host')) ?? new URL(c.req.url).host,
     });
     if (crossSite !== undefined) return json(crossSite.status, crossSite.body);
+    // Better Auth throttles by X-Forwarded-For and trusts only a single entry: hand it the one address
+    // this gate resolved (the right-most untrusted hop, or the socket), so a client can neither pose as
+    // another address nor dodge the throttle by sending a header of its own
+    try {
+      c.req.raw.headers.set('x-forwarded-for', addressOf(c));
+    } catch {
+      // immutable headers (never on the node server): Better Auth reads what came in
+    }
     return throttledAuthResponse(await auth.handler(c.req.raw));
   });
 
@@ -369,7 +410,7 @@ export function mountAuth(app: Hono, auth: StudioAuth, options: { spaAccountPage
   }
 
   app.use('*', async (c, next) => {
-    const path = c.req.path;
+    const path = pathOf(c);
     // first-run setup (database backend, no organisation yet): no account exists to sign in with;
     // the app answers 503 to everything but /api/setup and serves the setup page
     if (auth.setupMode?.() === true) return next();
@@ -428,15 +469,22 @@ export function mountAuth(app: Hono, auth: StudioAuth, options: { spaAccountPage
       const own = path === PEOPLE_PATH || path.startsWith(`${PEOPLE_PATH}/`) || path === INVITATIONS_PATH || path.startsWith(`${INVITATIONS_PATH}/`) || path === TOKENS_PATH || path.startsWith(`${TOKENS_PATH}/`);
       if (own) {
         // these routes answer here, ahead of the API's own guards: the same cross-site rule
-        const crossSite = crossSiteRefusal({ method: c.req.method, origin: c.req.header('origin'), secFetchSite: c.req.header('sec-fetch-site'), host: c.req.header('x-forwarded-host') ?? c.req.header('host') ?? new URL(c.req.url).host });
+        const crossSite = crossSiteRefusal({ method: c.req.method, origin: c.req.header('origin'), secFetchSite: c.req.header('sec-fetch-site'), host: requestHost(c.req.header('x-forwarded-host'), c.req.header('host')) ?? new URL(c.req.url).host });
         if (crossSite !== undefined) return json(crossSite.status, crossSite.body);
       }
-      if (path === PEOPLE_PATH || path.startsWith(`${PEOPLE_PATH}/`)) return peopleRoute(c, people, person);
+      if (path !== PEOPLE_DIRECTORY_PATH && (path === PEOPLE_PATH || path.startsWith(`${PEOPLE_PATH}/`))) return peopleRoute(c, people, person);
       if (person?.disabledAt !== undefined && person.disabledAt !== null) return json(403, { error: `${user.email} no longer has access to this hub.`, hint: 'Ask an owner.' });
+      // every member may see who else is in the hub, to name a reviewer: names, emails and roles only
+      if (path === PEOPLE_DIRECTORY_PATH && person !== undefined) {
+        if (c.req.method !== 'GET') return json(405, { error: `${c.req.method} is not something this address accepts.`, hint: 'It answers GET.' });
+        const active = (await people.listPeople()).filter((p) => p.disabledAt === undefined || p.disabledAt === null);
+        return json(200, { people: active.map((p) => ({ name: p.name, email: p.email, role: p.role })) });
+      }
       // the whole catalog in one answer is for owners and editors (plan §7.6)
       if (person?.role === 'viewer' && path === '/api/export') return json(403, { error: 'The catalog export is for owners and editors.', hint: 'Ask an owner for the editor role.' });
-      // a viewer reads; every write needs an editor or an owner (plan §4.5)
-      if (person?.role === 'viewer' && WRITE_METHODS.has(c.req.method) && !path.startsWith('/api/locks') && path !== '/api/me/prefs' && !path.startsWith(TOKENS_PATH)) {
+      // a viewer reads; every write needs an editor or an owner (plan §4.5) — edit locks too: a viewer
+      // who could acquire or take over a lease would shut an editor out of a record it cannot edit itself
+      if (person?.role === 'viewer' && WRITE_METHODS.has(c.req.method) && path !== '/api/me/prefs' && path !== TOKENS_PATH && !path.startsWith(`${TOKENS_PATH}/`)) {
         return json(403, { error: `${user.email} can view this hub but not change it.`, hint: 'Nothing was changed. Ask an owner for the editor role.' });
       }
       if (path === INVITATIONS_PATH || path.startsWith(`${INVITATIONS_PATH}/`)) return invitationsRoute(c, people, person, config().baseURL);

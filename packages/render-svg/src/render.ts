@@ -15,6 +15,7 @@
  * colour says, a label also says.
  */
 
+import { spell } from '@wirehub/model';
 import type { CableDesign, Db } from '@wirehub/model';
 import {
   catalogDepictions,
@@ -29,18 +30,18 @@ import {
   type DiagramBlock,
   type DiagramBreakout,
   type DiagramComponent,
-  type DiagramMouldJack,
+  type DiagramMoldJack,
   type DiagramPort,
   type DiagramTrack,
 } from '@wirehub/layout';
 
 import { renderBoardParts } from './board-parts.ts';
-import { renderConnectorArt, renderMouldJack } from './connector-art.ts';
+import { renderConnectorArt, renderMoldJack } from './connector-art.ts';
 import { renderCrossSectionPanel } from './cross-section.ts';
 import { inlineVectorAsset, usesXlink } from './depiction.ts';
 import { esc, fmt, leaf, node, pathData, text, tooltip, type Pt } from './svg.ts';
 import {
-  BREAKOUT_STYLESHEET,
+  breakoutStylesheet,
   CONNECTOR_ART_STYLESHEET,
   DEPICTION_STYLESHEET,
   INK,
@@ -145,7 +146,7 @@ export function renderDiagram(diagram: Diagram, options: RenderOptions = {}): st
   };
 
   const depicted = diagram.blocks.some((block) => block.depiction !== undefined);
-  const housedArt = (diagram.breakouts ?? []).some((mould) => mould.jacks.some((jack) => jack.connectorArt !== undefined));
+  const housedArt = (diagram.breakouts ?? []).some((mold) => mold.jacks.some((jack) => jack.connectorArt !== undefined));
   const drawnConnectors = housedArt || diagram.blocks.some((block) => block.connectorArt !== undefined);
   const artSource = depicted ? depictionSourceFor(options) : undefined;
   /** a profile's grip band takes the colour of the conductor on its terminal */
@@ -167,7 +168,7 @@ export function renderDiagram(diagram: Diagram, options: RenderOptions = {}): st
     // middle of a board has to read as one unbroken run across it
     renderArtwork(diagram, artSource, partLabels),
     drawnConnectors ? renderConnectorArtLayer(diagram, bandPaint) : '',
-    renderMoulds(diagram),
+    renderMolds(diagram),
     renderEdges(diagram, trackFor),
     renderBands(diagram),
     renderBreakoutWires(diagram),
@@ -197,7 +198,7 @@ export function renderDiagram(diagram: Diagram, options: RenderOptions = {}): st
       {},
       (depicted || drawnConnectors ? STYLESHEET + DEPICTION_STYLESHEET : STYLESHEET) +
         (drawnConnectors ? CONNECTOR_ART_STYLESHEET : '') +
-        ((diagram.breakouts ?? []).length > 0 ? BREAKOUT_STYLESHEET : ''),
+        ((diagram.breakouts ?? []).length > 0 ? breakoutStylesheet() : ''),
     ),
     body,
     '</svg>',
@@ -461,20 +462,20 @@ function renderEdges(
 }
 
 /* ------------------------------------------------------------------ *
- * Breakout moulds
+ * Breakout molds
  * ------------------------------------------------------------------ */
 
 /**
  * A jack's own grip band takes the colour of whatever it terminates
  * — the same rule a block's profile follows
- * (`bandPaint` above), read off the mould's own rows and the jack's leads
+ * (`bandPaint` above), read off the mold's own rows and the jack's leads
  * rather than `diagram.edges` (the joint never routes: it is drawn here).
  */
-function jackBandPaint(mould: DiagramBreakout, jack: DiagramMouldJack) {
+function jackBandPaint(mold: DiagramBreakout, jack: DiagramMoldJack) {
   return (terminal: string): string | undefined => {
     const lead = jack.leads.find((item) => item.terminal === terminal);
     if (lead === undefined) return undefined;
-    const row = mould.rows.find((item) => item.key === lead.from);
+    const row = mold.rows.find((item) => item.key === lead.from);
     if (row === undefined || row.role === 'shield' || row.role === 'overall-shield') return undefined;
     const look = { role: row.role, bare: row.bare, ...(row.colorName === undefined ? {} : { colorName: row.colorName }) } as DiagramTrack;
     return trackStyle(look).stroke;
@@ -482,22 +483,22 @@ function jackBandPaint(mould: DiagramBreakout, jack: DiagramMouldJack) {
 }
 
 /**
- * The mould outline and its label, under the wiring: the trunk's end sits
+ * The mold outline and its label, under the wiring: the trunk's end sits
  * inside it, and so does any connector it houses —
  * drawn as itself, its opening facing the way the legs run, never as a block
  * on a lead.
  */
-function renderMoulds(diagram: Diagram): string {
-  const parts = (diagram.breakouts ?? []).map((mould) =>
+function renderMolds(diagram: Diagram): string {
+  const parts = (diagram.breakouts ?? []).map((mold) =>
     node(
       'g',
-      { class: 'breakout', 'data-breakout': mould.id },
-      leaf('rect', { class: 'mould', x: mould.rect.x, y: mould.rect.y, width: mould.rect.w, height: mould.rect.h, rx: 3 }) +
-        text(mould.label, { class: 'mould-label', x: mould.rect.x, y: mould.rect.y - 1.2 }) +
-        (mould.sublabelLines ?? []).map((line, index) =>
-          text(line, { class: 'mould-sub', x: mould.rect.x, y: mould.rect.y + mould.rect.h + (index + 1) * M.mouldSubLineHeight }),
+      { class: 'breakout', 'data-breakout': mold.id },
+      leaf('rect', { class: spell('mold'), x: mold.rect.x, y: mold.rect.y, width: mold.rect.w, height: mold.rect.h, rx: 3 }) +
+        text(mold.label, { class: spell('mold-label'), x: mold.rect.x, y: mold.rect.y - 1.2 }) +
+        (mold.sublabelLines ?? []).map((line, index) =>
+          text(line, { class: spell('mold-sub'), x: mold.rect.x, y: mold.rect.y + mold.rect.h + (index + 1) * M.moldSubLineHeight }),
         ).join('') +
-        mould.jacks.map((jack) => renderMouldJack(jack, jackBandPaint(mould, jack))).join(''),
+        mold.jacks.map((jack) => renderMoldJack(jack, jackBandPaint(mold, jack))).join(''),
     ),
   );
   return parts.length === 0 ? '' : node('g', { class: 'breakouts' }, parts.join(''));
@@ -505,14 +506,14 @@ function renderMoulds(diagram: Diagram): string {
 
 /**
  * Over the bands: a conductor passing through uncut is one unbroken line
- * across the mould and on to its leg; a terminated one ends inside it (its
+ * across the mold and on to its leg; a terminated one ends inside it (its
  * solder dot is the joint's); an NC one is cut back in it, marked NC.
  */
 function renderBreakoutWires(diagram: Diagram): string {
   const parts: string[] = [];
-  for (const mould of diagram.breakouts ?? []) {
-    const outer = mould.dir === 1 ? mould.rect.x + mould.rect.w : mould.rect.x;
-    for (const row of mould.rows) {
+  for (const mold of diagram.breakouts ?? []) {
+    const outer = mold.dir === 1 ? mold.rect.x + mold.rect.w : mold.rect.x;
+    for (const row of mold.rows) {
       const look = { role: row.role, bare: row.bare, ...(row.colorName === undefined ? {} : { colorName: row.colorName }) } as DiagramTrack;
       const style = trackStyle(look);
       if (row.fate === 'through') {
@@ -522,7 +523,7 @@ function renderBreakoutWires(diagram: Diagram): string {
             { class: 'breakout-row breakout-through', 'data-row': row.key, 'data-net': row.net },
             leaf('line', {
               class: 'track-line',
-              x1: mould.edgeX,
+              x1: mold.edgeX,
               y1: row.y,
               x2: outer,
               y2: row.y,
@@ -539,16 +540,16 @@ function renderBreakoutWires(diagram: Diagram): string {
             { class: 'breakout-row breakout-nc', 'data-row': row.key },
             tooltip(row.reason) +
               text('NC', {
-                class: 'mould-nc',
-                x: (row.x ?? mould.edgeX) + (row.dir ?? mould.dir) * 2.2,
+                class: spell('mold-nc'),
+                x: (row.x ?? mold.edgeX) + (row.dir ?? mold.dir) * 2.2,
                 y: row.y + 0.6,
-                ...((row.dir ?? mould.dir) === -1 ? { 'text-anchor': 'end' } : {}),
+                ...((row.dir ?? mold.dir) === -1 ? { 'text-anchor': 'end' } : {}),
               }),
           ),
         );
       }
     }
-    for (const run of mould.throughs) {
+    for (const run of mold.throughs) {
       const look = { role: run.role, bare: run.bare, ...(run.colorName === undefined ? {} : { colorName: run.colorName }) } as DiagramTrack;
       const style = trackStyle(look);
       const d = pathData(run.points, SCHEMATIC_LEAD_FILLET_MM);
@@ -567,12 +568,12 @@ function renderBreakoutWires(diagram: Diagram): string {
         ),
       );
     }
-    // a connector this mould houses: a short stub from
+    // a connector this mold houses: a short stub from
     // each terminated row's dot to the jack's own pin, entirely inside the
-    // mould — never a lead reaching outside it
-    for (const jack of mould.jacks) {
+    // mold — never a lead reaching outside it
+    for (const jack of mold.jacks) {
       for (const lead of jack.leads) {
-        const row = mould.rows.find((item) => item.key === lead.from);
+        const row = mold.rows.find((item) => item.key === lead.from);
         const look = (row === undefined
           ? { role: 'shield', bare: false }
           : { role: row.role, bare: row.bare, ...(row.colorName === undefined ? {} : { colorName: row.colorName }) }) as DiagramTrack;

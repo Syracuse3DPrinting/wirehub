@@ -13,33 +13,20 @@
  * the scheme describes intent, a person decides.
  */
 
+import { BUILT_IN_NUMBERING_KINDS, type BuiltInNumberingKind } from './item-types.ts';
 import { declarativePartNumberScheme, isDeclarativeSchemeConfig, parseDeclarativeSchemeConfig } from './pn-declarative.ts';
 
-/** The catalog kinds a PN is checked or suggested for. */
-export type PnKind =
-  | 'connector'
-  | 'component'
-  | 'wire'
-  | 'pcba'
-  | 'bare-pcb'
-  | 'shell'
-  | 'fastener'
-  | 'mechanical-other'
-  | 'kit'
-  | 'design';
+/**
+ * The catalog kinds a PN is checked or suggested for: every built-in item type's numbering kinds
+ * (`item-types.ts`), or the `numbering` a custom item type names (any kebab-case kind).
+ */
+export type PnKind = BuiltInNumberingKind | (string & {});
 
-export const PN_KINDS: readonly PnKind[] = [
-  'connector',
-  'component',
-  'wire',
-  'pcba',
-  'bare-pcb',
-  'shell',
-  'fastener',
-  'mechanical-other',
-  'kit',
-  'design',
-];
+const KIND = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** Whether `value` can be a part-number kind: a built-in one, or a custom type's kebab-case kind. */
+export const isPnKind = (value: unknown): value is PnKind => typeof value === 'string' && KIND.test(value);
+
+export const PN_KINDS: readonly PnKind[] = BUILT_IN_NUMBERING_KINDS;
 
 export type PnIssueCode = 'pn-malformed' | 'pn-wrong-kind' | 'pn-unknown-prefix' | (string & {});
 
@@ -147,7 +134,7 @@ export function parsePrefixSchemeConfig(json: unknown): PrefixSchemeConfig {
   if (typeof prefixes !== 'object' || prefixes === null) throw new Error('part-numbers.json: prefixes must be an object');
   const out: Partial<Record<PnKind, string>> = {};
   for (const [k, v] of Object.entries(prefixes as Record<string, unknown>)) {
-    if (!(PN_KINDS as readonly string[]).includes(k)) throw new Error(`part-numbers.json: '${k}' is not a part-number kind`);
+    if (!isPnKind(k)) throw new Error(`part-numbers.json: '${k}' is not a part-number kind`);
     if (typeof v !== 'string' || !/^[A-Z0-9]{1,8}$/.test(v)) throw new Error(`part-numbers.json: prefix for '${k}' must be 1–8 capitals/digits`);
     out[k as PnKind] = v;
   }
@@ -273,6 +260,8 @@ export function knownPartNumbers(
     pcbas: readonly { id: string; label: string; partNumber?: string }[];
     mechanicals?: readonly { id: string; label: string; partNumber?: string; kind: string }[];
     kits?: readonly { id?: string; sku: string; label: string }[];
+    items?: readonly { id: string; label: string; partNumber?: string; type: string }[];
+    itemTypes?: readonly { id: string; numbering?: string }[];
     products?: readonly { id: string; label: string; partNumber?: string; variants: readonly { id: string; label?: string; partNumber?: string }[] }[];
   },
   designs: readonly { id: string; label: string; productRef?: string }[] = [],
@@ -290,6 +279,7 @@ export function knownPartNumbers(
     add(m.partNumber, m.kind === 'shell' ? 'shell' : m.kind === 'fastener' ? 'fastener' : 'mechanical-other', m.label, `mechanicals.json ${m.id}`);
   }
   for (const k of db.kits ?? []) add(k.sku, 'kit', k.label, `kits.json ${k.sku}`);
+  for (const i of db.items ?? []) add(i.partNumber, db.itemTypes?.find((t) => t.id === i.type)?.numbering ?? i.type, i.label, `items.json ${i.id}`);
   for (const d of designs) add(d.productRef, 'design', d.label, `designs/${d.id}.json`);
   for (const p of db.products ?? []) {
     if (p.partNumber !== undefined && !/X/.test(p.partNumber)) add(p.partNumber, 'design', p.label, `products/${p.id}`);

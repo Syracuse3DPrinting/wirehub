@@ -13,7 +13,16 @@
 
 import { zstdDecompressSync } from 'node:zlib';
 
+import { MAX_MODEL_BYTES, ModelRefusal } from './convert.ts';
 import { atom, child, children, head, numbers, parseSExpr, type SExpr } from './sexpr.ts';
+
+/**
+ * The most one embedded file may unpack to. Decompression stops here, so a
+ * small zstd frame in an uploaded board cannot expand into gigabytes. Well
+ * above the largest model conversion takes (`MAX_MODEL_BYTES`), so a real but
+ * heavy model still gets conversion's own size message.
+ */
+export const MAX_EMBEDDED_FILE_BYTES = Math.max(64 * 1024 * 1024, MAX_MODEL_BYTES * 2);
 
 export interface Vec3 {
   x: number;
@@ -237,25 +246,63 @@ export function polygonArea(loop: readonly OutlinePoint[]): number {
   return area / 2;
 }
 
-/** Joins polylines end to end into closed loops, largest first; open chains are dropped. */
+/**
+ * Joins polylines end to end into closed loops, largest first; open chains are dropped. Each
+ * chain grows by the earliest unused polyline that starts or ends at its tail (as a scan of the
+ * pool in order would find it), looked up in a grid of endpoints one EPS wide — near-linear in
+ * the number of segments rather than quadratic.
+ */
 export function chainLoops(polylines: readonly Polyline[]): OutlinePoint[][] {
   const pool = polylines.filter((p) => p.length >= 2).map((p) => [...p]);
-  const loops: OutlinePoint[][] = [];
-  while (pool.length > 0) {
-    const chain = pool.shift()!;
-    let grew = true;
-    while (!same(chain[0]!, chain[chain.length - 1]!) && grew) {
-      grew = false;
-      const tail = chain[chain.length - 1]!;
-      for (let k = 0; k < pool.length; k++) {
-        const next = pool[k]!;
-        if (same(next[0]!, tail)) chain.push(...next.slice(1));
-        else if (same(next[next.length - 1]!, tail)) chain.push(...[...next].reverse().slice(1));
-        else continue;
-        pool.splice(k, 1);
-        grew = true;
-        break;
+  const used = new Uint8Array(pool.length);
+  const cellOf = (v: number): number => Math.floor(v / EPS);
+  const grid = new Map<string, number[]>();
+  const index = (p: OutlinePoint, k: number): void => {
+    const key = `${cellOf(p.x)},${cellOf(p.y)}`;
+    const list = grid.get(key);
+    if (list === undefined) grid.set(key, [k]);
+    else if (list[list.length - 1] !== k) list.push(k);
+  };
+  pool.forEach((line, k) => {
+    index(line[0]!, k);
+    index(line[line.length - 1]!, k);
+  });
+  /** the earliest unused polyline with an end within EPS of `tail` */
+  const nextAt = (tail: OutlinePoint): number | undefined => {
+    const cx = cellOf(tail.x);
+    const cy = cellOf(tail.y);
+    let best: number | undefined;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const list = grid.get(`${cx + dx},${cy + dy}`);
+        if (list === undefined) continue;
+        let w = 0;
+        for (const k of list) {
+          if (used[k] === 1) continue;
+          list[w++] = k;
+          const line = pool[k]!;
+          if ((best === undefined || k < best) && (same(line[0]!, tail) || same(line[line.length - 1]!, tail))) best = k;
+        }
+        list.length = w;
       }
+    }
+    return best;
+  };
+  const loops: OutlinePoint[][] = [];
+  let first = 0;
+  for (;;) {
+    while (first < pool.length && used[first] === 1) first++;
+    if (first >= pool.length) break;
+    const chain = pool[first]!;
+    used[first] = 1;
+    while (!same(chain[0]!, chain[chain.length - 1]!)) {
+      const tail = chain[chain.length - 1]!;
+      const k = nextAt(tail);
+      if (k === undefined) break;
+      const next = pool[k]!;
+      used[k] = 1;
+      if (same(next[0]!, tail)) for (let i = 1; i < next.length; i++) chain.push(next[i]!);
+      else for (let i = next.length - 2; i >= 0; i--) chain.push(next[i]!);
     }
     if (chain.length >= 4 && same(chain[0]!, chain[chain.length - 1]!)) {
       const loop = chain.slice(0, -1).filter((p, i, all) => i === 0 || !same(p, all[i - 1]!));
@@ -291,7 +338,16 @@ export function embeddedFile(board: { tree: SExpr[] }, name: string): EmbeddedFi
     if (data === undefined) return undefined;
     const packed = Buffer.from(data.replace(/\s+/g, ''), 'base64');
     const zstd = packed.length >= 4 && packed[0] === 0x28 && packed[1] === 0xb5 && packed[2] === 0x2f && packed[3] === 0xfd;
-    return { name, type: atom(child(file, 'type')) ?? 'other', bytes: new Uint8Array(zstd ? zstdDecompressSync(packed) : packed) };
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(zstd ? zstdDecompressSync(packed, { maxOutputLength: MAX_EMBEDDED_FILE_BYTES }) : packed);
+    } catch (error) {
+      if (error instanceof RangeError || (error as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') {
+        throw new ModelRefusal(`The board's embedded file ${name} unpacks to more than ${MAX_EMBEDDED_FILE_BYTES / 1048576} MB.`, 'Embed a lighter model, or link it from a library instead.');
+      }
+      throw error;
+    }
+    return { name, type: atom(child(file, 'type')) ?? 'other', bytes };
   }
   return undefined;
 }

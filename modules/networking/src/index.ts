@@ -28,5 +28,5 @@ export const networking = defineModule({
     kind: 'domain',
     description: 'Ethernet: RJ45 T568A/B plugs and an unshielded PCB jack, detailed generic artwork, MDI pair signals, patch and crossover examples.',
   },
-  catalogPacks: [{ id: 'networking', label: 'Networking', version: '0.3.0', root: NETWORKING_PACK, license: 'CC0-1.0' }],
+  catalogPacks: [{ id: 'networking', label: 'Networking', version: '0.3.1', root: NETWORKING_PACK, license: 'CC0-1.0' }],
 });

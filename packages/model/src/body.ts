@@ -15,7 +15,7 @@
  * Everything here is pure: no rules, no catalog.
  */
 
-import { CURRENT_SCHEMA_VERSION, SUBASSEMBLY_SCHEMA_VERSION } from './model.ts';
+import { CURRENT_SCHEMA_VERSION, PIN_BOND_SCHEMA_VERSION, REMOVED_PIN_SCHEMA_VERSION, SUBASSEMBLY_SCHEMA_VERSION } from './model.ts';
 import type {
   BreakoutInstance,
   CableDesign,
@@ -80,15 +80,27 @@ export interface DesignBody {
 
 /**
  * The schema version to write a body at: `CURRENT_SCHEMA_VERSION`, or
- * `SUBASSEMBLY_SCHEMA_VERSION` when it places sub-assemblies (an older reader
- * must refuse it rather than drop them). The second argument is kept so
+ * `SUBASSEMBLY_SCHEMA_VERSION` when it places sub-assemblies,
+ * `PIN_BOND_SCHEMA_VERSION` when a connector bonds pins,
+ * `REMOVED_PIN_SCHEMA_VERSION` when a connector or a board's own connector
+ * has pins pulled (an older reader must refuse it rather than drop them). The second argument is kept so
  * every writer still says what it is writing.
  */
 export function schemaVersionFor(
   body: { instances: DesignInstances },
   _base?: 2 | 3,
-): typeof CURRENT_SCHEMA_VERSION | typeof SUBASSEMBLY_SCHEMA_VERSION {
+): typeof CURRENT_SCHEMA_VERSION | typeof SUBASSEMBLY_SCHEMA_VERSION | typeof PIN_BOND_SCHEMA_VERSION | typeof REMOVED_PIN_SCHEMA_VERSION {
+  if (hasRemovedPins(body.instances)) return REMOVED_PIN_SCHEMA_VERSION;
+  if (body.instances.connectors.some((c) => (c.bonds ?? []).length > 0)) return PIN_BOND_SCHEMA_VERSION;
   return (body.instances.subassemblies ?? []).length > 0 ? SUBASSEMBLY_SCHEMA_VERSION : CURRENT_SCHEMA_VERSION;
+}
+
+/** Whether any connector, or any board's own connector, has pins pulled (`removedPins`). */
+export function hasRemovedPins(instances: Pick<DesignInstances, 'connectors' | 'pcbas'>): boolean {
+  return (
+    instances.connectors.some((c) => Array.isArray(c.removedPins) && c.removedPins.length > 0) ||
+    instances.pcbas.some((b) => b.removedPins !== undefined && b.removedPins !== null && Object.values(b.removedPins).some((pins) => Array.isArray(pins) && pins.length > 0))
+  );
 }
 
 /* ------------------------------------------------------------------ *
@@ -128,11 +140,11 @@ const OPTIONAL_LISTS: ReadonlySet<InstanceListKey> = new Set(['mechanical', 'bre
 
 /** The physical fields of each instance kind (everything else is prose). */
 const PHYSICAL: Readonly<Record<InstanceListKey, readonly string[]>> = {
-  connectors: ['id', 'def'],
+  connectors: ['id', 'def', 'bonds', 'removedPins', 'ncPins', 'ringColor'],
   segments: ['id', 'def', 'lengthMm', 'scope', 'pigtails'],
   components: ['id', 'def', 'location'],
-  pcbas: ['id', 'def'],
-  mechanical: ['id', 'def', 'qty', 'attachedTo'],
+  pcbas: ['id', 'def', 'removedPins'],
+  mechanical: ['id', 'def', 'qty', 'attachedTo', 'ringColor'],
   breakouts: ['id', 'mould', 'trunk', 'legs', 'housed', 'conductors'],
 };
 

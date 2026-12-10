@@ -15,9 +15,15 @@ import type { DeclaredProcess, ProcessDefinition } from './processes.ts';
 import type { BenchStepRule } from './bench-types.ts';
 import type { KitDefinition } from './kits.ts';
 import type { RecordMeta } from './provenance.ts';
+import type { ItemTypeDef } from './item-types.ts';
+import type { GenericItem } from './generic-items.ts';
+import { ownStatus, type LifecycleState } from './items.ts';
 import type { RecordMass, RecordMassPerLength } from './mass.ts';
 import type { CavityAssignment, HousingSpec, TerminationSpec } from './crimp.ts';
 import type { EnclosureSpec } from './enclosure.ts';
+import type { MoldSpec } from './mold.ts';
+import type { LayerRole, WireBendRadius, WireLayPitch } from './stock-facts.ts';
+import type { ConnectorEnvelope, ConnectorMating } from './connector-geometry.ts';
 import type { DeviceLayout } from './device.ts';
 import type { AssemblyLibrary } from './subassemblies.ts';
 import type { ConditioningRecipe, DeviceProfile, HazardRule, ResolverPolicy } from './devices.ts';
@@ -79,6 +85,13 @@ export interface InsulationElement {
   kind: 'insulation';
   id: string;
   label?: string;
+  /**
+   * A non-electrical layer that is not a dielectric, sheath or jacket (`stock-facts.ts`): `filler`
+   * (strings or a molded filling that rounds the lay up), `binder` (a thread or tape holding the
+   * lay together), `tape` (a separator or wrap). It closes the stack-up between the cores and what
+   * is over them, at `odMm`. Absent: an ordinary insulation, sheath or jacket.
+   */
+  role?: LayerRole;
   material?: string;
   odMm?: number;
   color?: string;
@@ -133,7 +146,7 @@ export interface WireLayOrder {
    * a second `pair-in-shield` value would duplicate information the
    * structure already carries.
    *
-   * `figure-8` (siamese / zip cord) = two separately jacketed legs moulded
+   * `figure-8` (siamese / zip cord) = two separately jacketed legs molded
    * side by side, joined by a web (the 2×RCA lead). Ring of
    * 2, laid **left then right** looking into the `viewedFrom` face — the
    * cross-section is two joined circles, not one round jacket; its overall
@@ -232,7 +245,31 @@ export interface WireDefinition extends RecordMeta {
    * white→audio-l, red→audio-r), which is where each core's lane comes from.
    */
   colourCode?: string;
+  /** what is printed or pressed on the jacket, repeating along it; absent = nothing (drawings print no marking) */
+  jacketMarking?: WireJacketMarking;
+  /** the smallest radius the stock may be bent to (`stock-facts.ts`); absent = not known */
+  bendRadius?: WireBendRadius;
+  /**
+   * The twist pitch of the lay-up: the length one core takes to go once round, and the hand
+   * (`stock-facts.ts`). Not `layOrder`, which is where each core sits on the cut face.
+   */
+  layPitch?: WireLayPitch;
   src: string;
+}
+
+/** The legend on a stock's jacket: the words, how they are applied and how often they repeat. */
+export interface WireJacketMarking {
+  /** the words, exactly as on the jacket */
+  text: string;
+  /** `printed` (ink, the default) or `pressed` (hot-stamped into the jacket) */
+  method?: 'printed' | 'pressed';
+  /** the distance from one marking to the next along the cable, mm */
+  spacingMm?: number;
+  /**
+   * The typeface the drawing prints the words in: the id (sha256) of a font the hub holds
+   * (`GET /api/settings/branding/fonts`). Absent, or a font the hub no longer holds: the sheet's own face.
+   */
+  font?: string;
 }
 
 /**
@@ -299,7 +336,7 @@ export interface ConnectorDefinition extends RecordMeta {
   partNumber?: string;
   /**
    * How it is terminated — a vocab `connector-constructions` id
-   * (`solder-cup`, `pcb-mount-th`, `pcb-mount-smd`, `crimp`, `moulded` …).
+   * (`solder-cup`, `pcb-mount-th`, `pcb-mount-smd`, `crimp`, `molded` …).
    * Two connectors with the same body pinout but a
    * different construction are different parts (a DIN-8 270° PCB-mount plug
    * vs the in-line solder-cup one). Absent when
@@ -340,6 +377,10 @@ export interface ConnectorDefinition extends RecordMeta {
    * PCB connector has none); falls back to the body's.
    */
   housing?: HousingSpec;
+  /** the body's outside and the zone behind it a backshell or mold takes, in its 3D model's frame (`connector-geometry.ts`) */
+  envelope?: ConnectorEnvelope;
+  /** which face of its 3D model mates, and the clearance the mating part needs (`connector-geometry.ts`) */
+  mating?: ConnectorMating;
 }
 
 /* ------------------------------------------------------------------ *
@@ -485,12 +526,32 @@ export interface PcbaPad {
 }
 
 /**
- * A PCBA sold pre-soldered to its connector exposes that connector's mating
- * pins as terminals with ids '<prefix>.<pin>' (e.g. 'scart.15').
+ * A PCBA with a connector footprint exposes that connector's mating pins as
+ * terminals with ids '<prefix>.<pin>' (e.g. 'scart.15').
  */
 export interface IntegratedConnector {
   connectorDefId: string;
   terminalPrefix: string;
+  /**
+   * Who fits the connector. `on-board` (or absent): the board arrives with it
+   * already soldered, so it is part of the populated board and never a line of
+   * its own. `separately`: the board arrives without it and the connector is
+   * bought and fitted when the cable is built, so every list of parts (BOM,
+   * drawing sheet, build sheet) carries it as its own line, one per board
+   * occurrence.
+   */
+  fitted?: IntegratedConnectorFitting;
+}
+
+/** See `IntegratedConnector.fitted`. */
+export type IntegratedConnectorFitting = 'on-board' | 'separately';
+
+/** Every `IntegratedConnector.fitted` value, for validators and editors. */
+export const INTEGRATED_CONNECTOR_FITTINGS: readonly IntegratedConnectorFitting[] = ['on-board', 'separately'];
+
+/** True when the connector is bought and fitted with the cable, not shipped on the board. */
+export function fittedSeparately(entry: Pick<IntegratedConnector, 'fitted'>): boolean {
+  return entry.fitted === 'separately';
 }
 
 /** What kind of part sits in a board link's path. */
@@ -595,6 +656,15 @@ export interface PcbaDefinition extends RecordMeta {
   revision: string;
   /** 'CPL Basic' etc. */
   build?: string;
+  /**
+   * Reference designators left off on this build (`["U3", "R12", "C7"]`):
+   * a board revision built two ways is two records with one board file, and
+   * this is what tells their 3D models apart (`unfitted` footprints are left
+   * out of a model built from the `.kicad_pcb`, and out of the native 3D
+   * output; a model converted from a STEP is shown as the file has it).
+   * Unique, natural order. Absent: every footprint fitted.
+   */
+  unfitted?: string[];
   /** reference string only — no parsing in Phase 1 */
   kicadProject?: string;
   terminals: PcbaTerminal[];
@@ -663,6 +733,12 @@ export interface MechanicalDefinition extends RecordMeta {
    * (`enclosure.ts`). The solids are tool-pack outputs, not part of the record.
    */
   enclosure?: EnclosureSpec;
+  /**
+   * A molded part (an overmold's inner or outer body) published from CAD (`mold.ts`,
+   * `docs/cad-publish.md`): its body, its pair, its material and its cable exits. Stored as
+   * `mould`, the field's name from before the shop spelled it mold (`docs/document-manifest.md`).
+   */
+  mould?: MoldSpec;
   src: string;
 }
 
@@ -747,6 +823,10 @@ export interface Db {
   resolverPolicy?: ResolverPolicy;
   /** product families (`products.ts`, the catalog's `products.json`): the designs a shop sells, grouped, with their variants */
   products?: ProductFamily[];
+  /** the hub's item types over the built-ins (`item-types.ts`): label/attribute/lifecycle changes and custom types; absent = the built-ins */
+  itemTypes?: ItemTypeDef[];
+  /** records of the custom item types (`generic-items.ts`, the catalog's `items.json`); absent means none */
+  items?: GenericItem[];
 }
 
 /** The shape of `drawing-art.json`; the values are `DrawingArt`'s (`@wirehub/docs`), which the model does not know. */
@@ -754,9 +834,17 @@ export interface DrawingArtData {
   src?: string;
   faces?: Record<string, unknown>;
   plugs?: Record<string, unknown>;
+  /** side views at true scale for the assembly illustration (`@wirehub/docs` `ProfileArt`), by mold, shell, connector or body id */
+  profiles?: Record<string, unknown>;
   cutaways?: Record<string, unknown>;
   /** tape label templates by id (`@wirehub/docs` `LabelTemplate`): the shop's own layouts for P-touch tape labels */
   labelTemplates?: Record<string, unknown>;
+  /**
+   * Storage only, in a hub's own `drawing-art.json`: profiles kept as documents of their own,
+   * `drawing-art/profiles/<sha256>.json`, by id. The catalog reads them into `profiles` when it
+   * loads, so a loaded `Db.drawingArt` never carries this.
+   */
+  profileRefs?: Record<string, string>;
 }
 
 /* ------------------------------------------------------------------ *
@@ -868,6 +956,47 @@ export interface ConnectorInstance {
   cavities?: CavityAssignment[];
   /** the text the wire labels use for this connector ("at J1") instead of its id in capitals */
   label?: string;
+  /**
+   * Pins of this connector that are simply common — usually its ground
+   * returns, bonded in the hood (`pin-bonds.ts`). Each bond is one electrical
+   * node, with no order: the nets are those of joints between every pair, but
+   * how the pins are joined (a bus wire, solder bridges, a strap) is the
+   * builder's choice. A pin is in at most one bond. Absent = none (schema v6).
+   */
+  bonds?: PinBond[];
+  /**
+   * Pins physically pulled out of this connector before it is built
+   * (`removed-pins.ts`): a console plug whose unused contacts would short or
+   * foul something are taken out, not merely left unconnected. Nothing may be
+   * joined to a removed pin. Pin ids of the connector, each once, in natural
+   * order. Absent = none (schema v7).
+   */
+  removedPins?: string[];
+  /**
+   * Pins left in the plug but marked not connected (`removed-pins.ts`): the drawing crosses them
+   * out and says "X = Not connected" — no pin is pulled, so no build step. Nothing may be joined to
+   * one, and a pin is not both removed and not connected. Pin ids, each once. Absent = none.
+   */
+  ncPins?: string[];
+  /**
+   * The coloured ring this plug carries (the white and the red RCA of a pair), a `colours`
+   * vocabulary id (`ring-color.ts`). Absent = none recorded.
+   */
+  ringColor?: string;
+}
+
+/**
+ * Pins of one connector bonded together as one node: "bond 4, 5, 9, 13, 14,
+ * 17, 18, 21 together (GND)". Not a wiring order — the documents say what is
+ * common, never how to join it.
+ */
+export interface PinBond {
+  /** pin ids of the connector, two or more, each once (kept in natural order) */
+  pins: string[];
+  /** the name of the node on the drawings and the build sheet (`GND`) */
+  label?: string;
+  /** a builder's note on the bond ("bridge on the hood's ground tab") */
+  note?: string;
 }
 
 export interface SegmentInstance {
@@ -890,7 +1019,7 @@ export interface SegmentInstance {
   pigtails?: Pigtail[];
   /**
    * The elements of the stock this run carries, when it is not all of them:
-   * a breakout leg that is part of its trunk continuing out of the mould (the
+   * a breakout leg that is part of its trunk continuing out of the mold (the
    * red mini-coax line to its BNC — `["core-red"]`). Element paths (a group
    * covers its children); terminals outside it do not exist on this segment.
    * Absent = the whole stock.
@@ -949,6 +1078,13 @@ export interface PcbaInstance {
    */
   partStates?: Record<string, PartState>;
   note?: string;
+  /**
+   * Pins pulled out of a connector the board carries as its own
+   * (`PcbaDefinition.integratedConnectors`), by that connector's terminal
+   * prefix (`{ j1: ['3', '6', '7'] }`): as `ConnectorInstance.removedPins`,
+   * for a plug with no instance of its own. Absent = none (schema v7).
+   */
+  removedPins?: Record<string, string[]>;
 }
 
 /**
@@ -968,18 +1104,20 @@ export interface MechanicalInstance {
   /** instance id (usually a connector) this part is physically attached to/around */
   attachedTo?: string;
   note?: string;
+  /** a ring molded into this mold or hood, a `colours` vocabulary id (`ring-color.ts`); absent = none */
+  ringColor?: string;
 }
 
 /**
  * What becomes of one conductor (or screen) of a segment where it enters a
  * breakout:
  *
- * - `through` — it passes through the mould **uncut** and continues on the
+ * - `through` — it passes through the mold **uncut** and continues on the
  *   leg `leg` as the same physical conductor (same element path, same stock):
  *   continuous copper, no joint;
- * - `terminated` — it ends in the mould, soldered there (a joint at this end:
- *   to a jack housed in the mould, or spliced onto a leg's conductor);
- * - `nc` — cut back in the mould and connected to nothing, for `reason`.
+ * - `terminated` — it ends in the mold, soldered there (a joint at this end:
+ *   to a jack housed in the mold, or spliced onto a leg's conductor);
+ * - `nc` — cut back in the mold and connected to nothing, for `reason`.
  */
 export type BreakoutFate = 'through' | 'terminated' | 'nc';
 
@@ -999,22 +1137,22 @@ export interface BreakoutConductor {
 }
 
 /**
- * A breakout: a point along the cable — a mould or overmould — where one
+ * A breakout: a point along the cable — a mold or overmold — where one
  * segment end (the trunk) meets the ends of one or more legs. Each conductor of
  * every participating end is accounted for (`conductors`): passed through
- * uncut, terminated in the mould, or NC with a reason. No terminals of its own
+ * uncut, terminated in the mold, or NC with a reason. No terminals of its own
  * (like a mechanical part): the solder facts stay joints, and a pass-through is
  * continuous copper the nets and traces follow.
  */
 export interface BreakoutInstance {
   id: string;
-  /** the mould part: a `mechanical` instance id (on the BOM once, like any shell) */
+  /** the mold part: a `mechanical` instance id (on the BOM once, like any shell); stored as `mould`, its name from before the shop spelled it mold (`docs/document-manifest.md`) */
   mould?: string;
   /** the segment end entering the breakout */
   trunk: { segment: string; end: 'a' | 'b' };
   /** segment ends leaving it */
   legs: { segment: string; end: 'a' | 'b' }[];
-  /** instances housed inside the mould (a jack inset in it) */
+  /** instances housed inside the mold (a jack inset in it) */
   housed?: string[];
   conductors: BreakoutConductor[];
   role?: string;
@@ -1125,26 +1263,32 @@ export function designKind(design: { kind?: DesignKind }): DesignKind {
   return design.kind ?? 'cable';
 }
 
-/** A design's status, with an absent `status` read as `active`. */
-export function designStatus(design: { status?: DesignStatus }): DesignStatus {
-  return design.status ?? 'active';
+/**
+ * A record's status in the old vocabulary: its `lifecycle` mapped back when it has one, else its
+ * `status`, else `active` (`items.ts` holds the mapping). For code not yet moved to `lifecycleOf`.
+ */
+export function designStatus(design: { status?: DesignStatus | undefined; lifecycle?: LifecycleState | undefined }): DesignStatus {
+  return ownStatus(design) ?? 'active';
 }
 
 /**
  * Design schema versions. v2 added segment pigtails, bonded stocks and pad
  * qualifiers (shield bonding); v3 the optional `recipe`
- * (data model v2 §4.1); v4 breakouts; v5 sub-assemblies.
+ * (data model v2 §4.1); v4 breakouts; v5 sub-assemblies; v6 connector pin
+ * bonds (`ConnectorInstance.bonds`); v7 removed pins (`removedPins` on a
+ * connector or a board instance).
  * Each version only *added* optional structure, so every older document is a
  * valid v4 document with a smaller number.
  *
  * **One version on disk** (storage seams): every stored
  * design is at `CURRENT_SCHEMA_VERSION`, or — placing sub-assemblies — at
- * `SUBASSEMBLY_SCHEMA_VERSION` (`schemaVersionFor`). Documents at 1–3 exist only as input
+ * `SUBASSEMBLY_SCHEMA_VERSION`, or — bonding pins — at `PIN_BOND_SCHEMA_VERSION`
+ * (`schemaVersionFor`). Documents at 1–3 exist only as input
  * to `upgradeDesignSchema` (`migrate-schema.ts`) — the one-shot catalog
  * migration and the API's body reader — which is the only code that knows
  * the older numbers.
  */
-export type SchemaVersion = 1 | 2 | 3 | 4 | 5;
+export type SchemaVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 /**
  * The schema version a design carrying breakouts (`instances.breakouts`,
@@ -1161,8 +1305,24 @@ export const BREAKOUT_SCHEMA_VERSION = 4 as const;
  */
 export const SUBASSEMBLY_SCHEMA_VERSION = 5 as const;
 
+/**
+ * The schema version a design with connector pin bonds
+ * (`ConnectorInstance.bonds`) is written at, so an older reader refuses it
+ * rather than dropping the bonded pins off their nets. Above sub-assemblies:
+ * a design with both is at 6.
+ */
+export const PIN_BOND_SCHEMA_VERSION = 6 as const;
+
+/**
+ * The schema version a design with removed pins (`removedPins` on a connector
+ * or a board instance) is written at, so an older reader refuses it rather
+ * than dropping the instruction to pull them. Above pin bonds: a design with
+ * both is at 7.
+ */
+export const REMOVED_PIN_SCHEMA_VERSION = 7 as const;
+
 /** The highest design schema version this code reads. */
-export const MAX_SCHEMA_VERSION = 5 as const;
+export const MAX_SCHEMA_VERSION = 7 as const;
 
 /**
  * The version every written design without sub-assemblies carries (one with
@@ -1176,8 +1336,10 @@ export interface CableDesign {
   label: string;
   /** store slug / SKU this documents */
   productRef?: string;
-  /** production status; absent = 'active' */
+  /** production status, the old shape of `lifecycle` (read through `lifecycleOf`); absent = 'active' */
   status?: DesignStatus;
+  /** where the design stands (`items.ts`); written in place of `status`, absent = its `status`, else Released */
+  lifecycle?: LifecycleState;
   /** a finished cable or a sub-assembly that is finished into one (`DesignKind`); absent = 'cable' */
   kind?: DesignKind;
   /** free tags (`mil-spec`, `export`) the declarative validation rules can select designs by; absent = none */
@@ -1318,5 +1480,5 @@ export function composePcbas(files: {
     out.push(p);
   }
   const status = new Map((files.status ?? []).map((s) => [s.id, s.status]));
-  return status.size === 0 ? out : out.map((p) => (status.has(p.id) && p.status === undefined ? { ...p, status: status.get(p.id)! } : p));
+  return status.size === 0 ? out : out.map((p) => (status.has(p.id) && p.status === undefined && p.lifecycle === undefined ? { ...p, status: status.get(p.id)! } : p));
 }

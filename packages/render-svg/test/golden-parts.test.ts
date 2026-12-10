@@ -12,7 +12,7 @@ import { renderCrossSection, renderSchematic } from '../src/index.ts';
  * - the cross-section cutaway of every wire stock, as its own document;
  * - the structure of every design's diagram (blocks, bands, tracks, joints),
  *   as a digest, so a structural move shows without a page of coordinates;
- * - the breakout mould fragments of the starter's breakout design.
+ * - the breakout mold fragments of the starter's breakout design.
  */
 const fixture = fixtureCatalog();
 const db = fixture.loadDb();
@@ -73,13 +73,13 @@ describe('golden structure', () => {
 describe('golden breakouts', () => {
   for (const id of fixture.listDesignIds().filter((d) => layoutSchematic(fixture.loadDesign(d), db, { depictions: false }).breakouts !== undefined)) {
     for (const [name, depictions] of [['plain', false], ['depicted', art]] as const) {
-      it(`${id} matches its ${name} breakout mould and wiring`, () => {
+      it(`${id} matches its ${name} breakout mold and wiring`, () => {
         const svg = renderSchematic(fixture.loadDesign(id), db, { depictions, crossSection: false });
-        const mould = groupOf(svg, 'breakouts');
+        const mold = groupOf(svg, 'breakouts');
         const wiring = groupOf(svg, 'breakout-wiring');
-        expect(mould).not.toBe('');
+        expect(mold).not.toBe('');
         expect(wiring).not.toBe('');
-        expect(pretty(mould + wiring)).toMatchSnapshot();
+        expect(pretty(mold + wiring)).toMatchSnapshot();
       });
     }
   }

@@ -15,8 +15,9 @@
 
 import {
   DEFAULT_PREFIX_SCHEME_CONFIG,
-  PN_KINDS,
   declarativeSchemeProblems,
+  isPnKind,
+  numberingKinds,
   isDeclarativeSchemeConfig,
   knownPartNumbers,
   partNumberReport,
@@ -66,7 +67,8 @@ async function view(deps: WorkbenchDeps, stored: unknown): Promise<Record<string
     effective: describe(inForce, moduleScheme !== undefined ? 'module' : stored === undefined ? 'default' : isDeclarativeSchemeConfig(stored) ? 'declarative' : 'prefix'),
     ...(moduleScheme === undefined ? {} : { overriddenByModule: true }),
     defaults: DEFAULT_PREFIX_SCHEME_CONFIG,
-    kinds: PN_KINDS,
+    // the built-in kinds and every custom item type's `numbering` (Settings › Item types)
+    kinds: numberingKinds(await deps.loadDb()),
     offers,
   };
 }
@@ -95,7 +97,7 @@ async function preview(body: unknown, deps: WorkbenchDeps): Promise<ApiResponse>
   const samples = (Array.isArray(input.samples) ? input.samples : []).slice(0, 50).flatMap((s) => {
     const o = (typeof s === 'string' ? { pn: s } : s) as { pn?: unknown; kind?: unknown };
     if (typeof o?.pn !== 'string') return [];
-    const kind = (PN_KINDS as readonly unknown[]).includes(o.kind) ? (o.kind as PnKind) : undefined;
+    const kind = isPnKind(o.kind) ? o.kind : undefined;
     return [{ pn: o.pn, canonical: scheme.parse(o.pn) ?? null, issues: scheme.check(o.pn, kind) }];
   });
   const db = await deps.loadDb();
@@ -103,7 +105,7 @@ async function preview(body: unknown, deps: WorkbenchDeps): Promise<ApiResponse>
   const known = knownPartNumbers(db, designs.map((d) => ({ id: d.id, label: d.label, ...(d.productRef === undefined ? {} : { productRef: d.productRef }) })));
   const suggestions = (Array.isArray(input.suggest) ? input.suggest : []).slice(0, 20).flatMap((s) => {
     const o = s as { kind?: unknown; variantOf?: unknown };
-    if (!(PN_KINDS as readonly unknown[]).includes(o?.kind)) return [];
+    if (!isPnKind(o?.kind)) return [];
     const kind = o.kind as PnKind;
     const got = scheme.suggest({ kind, label: 'new part', ...(typeof o.variantOf === 'string' ? { variantOf: o.variantOf } : {}) }, known);
     return [{ kind, suggestion: got ?? null }];

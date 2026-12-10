@@ -34,6 +34,8 @@ import type {
   HazardRule,
   ResolverPolicy,
   ProductFamily,
+  GenericItem,
+  ItemTypeDef,
   CostingRules,
   ElectricalRules,
   Db,
@@ -189,6 +191,22 @@ export function createCatalog(source: CatalogSource) {
     const costing = settings?.costing;
     return electrical === undefined && costing === undefined ? undefined : { ...(electrical === undefined ? {} : { electrical }), ...(costing === undefined ? {} : { costing }) };
   };
+  /**
+   * The art with the profiles it names by ref (`profileRefs: { id: sha256 }`, each kept as
+   * `drawing-art/profiles/<sha256>.json`) read in among its inline ones, a ref over an inline one of
+   * the same id; `profileRefs` itself left out. A file with no refs is returned as it is.
+   */
+  function withProfileRefs(art: DrawingArtData | undefined): DrawingArtData | undefined {
+    if (typeof art !== 'object' || art === null || Array.isArray(art) || art.profileRefs === undefined) return art;
+    const { profileRefs, ...rest } = art;
+    const profiles: Record<string, unknown> = { ...(rest.profiles ?? {}) };
+    for (const [id, sha] of Object.entries(profileRefs ?? {})) {
+      if (typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) continue;
+      const profile = readOptional<unknown>(`drawing-art/profiles/${sha}.json`);
+      if (profile !== undefined) profiles[id] = profile;
+    }
+    return Object.keys(profiles).length === 0 ? rest : { ...rest, profiles };
+  }
   function loadDb(): Db {
     const pcbas = loadPcbas();
     const boardParts = loadBoardPartsFile();
@@ -200,7 +218,7 @@ export function createCatalog(source: CatalogSource) {
     // the required-process vocabulary (`processes.json`, an array of records; a pack may ship it)
     const processes = readOptional<ProcessDefinition[]>('processes.json');
     // drawing art as data (`drawing-art.json`: faces, plugs and cutaways by definition id; a pack may ship it)
-    const drawingArt = readOptional<DrawingArtData>('drawing-art.json');
+    const drawingArt = withProfileRefs(readOptional<DrawingArtData>('drawing-art.json'));
     // the device resolver's library (`devices.json`, `conditioning-recipes.json`, `hazards.json`, `resolver-policy.json`; packs ship them)
     const devices = readOptional<DeviceProfile[]>('devices.json');
     const conditioningRecipes = readOptional<ConditioningRecipe[]>('conditioning-recipes.json');
@@ -208,7 +226,12 @@ export function createCatalog(source: CatalogSource) {
     const resolverPolicy = readOptional<ResolverPolicy>('resolver-policy.json');
     // product families (`products.json`): the designs a shop sells, grouped, with their variants
     const products = readOptional<ProductFamily[]>('products.json');
+    // the hub's item types (`item-types.json`) and the records of its custom types (`items.json`)
+    const itemTypes = readOptional<ItemTypeDef[]>('item-types.json');
+    const items = readOptional<GenericItem[]>('items.json');
     return {
+      ...(Array.isArray(itemTypes) && itemTypes.length > 0 ? { itemTypes } : {}),
+      ...(Array.isArray(items) && items.length > 0 ? { items } : {}),
       ...(Array.isArray(products) && products.length > 0 ? { products } : {}),
       ...(Array.isArray(devices) && devices.length > 0 ? { devices } : {}),
       ...(Array.isArray(conditioningRecipes) && conditioningRecipes.length > 0 ? { conditioningRecipes } : {}),
@@ -218,7 +241,7 @@ export function createCatalog(source: CatalogSource) {
       ...(Array.isArray(validationRules) && validationRules.length > 0 ? { validationRules } : {}),
       ...(Array.isArray(benchRules) && benchRules.length > 0 ? { benchRules } : {}),
       ...(Array.isArray(processes) && processes.length > 0 ? { processes } : {}),
-      ...(typeof drawingArt === 'object' && drawingArt !== null && !Array.isArray(drawingArt) && (drawingArt.faces !== undefined || drawingArt.plugs !== undefined || drawingArt.cutaways !== undefined || drawingArt.labelTemplates !== undefined) ? { drawingArt } : {}),
+      ...(typeof drawingArt === 'object' && drawingArt !== null && !Array.isArray(drawingArt) && (drawingArt.faces !== undefined || drawingArt.plugs !== undefined || drawingArt.profiles !== undefined || drawingArt.cutaways !== undefined || drawingArt.labelTemplates !== undefined) ? { drawingArt } : {}),
       connectors: loadConnectors(),
       wires: loadWires(),
       components: loadComponents(),

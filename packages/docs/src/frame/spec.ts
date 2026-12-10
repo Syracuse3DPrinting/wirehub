@@ -2,13 +2,14 @@
  * The frame spec a sheet is drawn with, from what the sheet knows. One place
  * decides the defaults every sheet shares: the paper (the sheet's own, else
  * the organisation's, else A4), the title-block layout (the sheet's own, else
- * the organisation's, else the paper's convention), the issuing organisation
- * and its logo.
+ * the studio block when the organisation switched it on, else the
+ * organisation's standard, else the paper's convention), the issuing
+ * organisation, its logo, rights line and website.
  */
 
 import { registeredLogo, registeredTitleBlock } from '../drawing/assets.ts';
 import type { FrameExtras, FrameLogo, RevisionRow, SheetFrameSpec } from './layout.ts';
-import { PAPERS, isPaperId, isTitleBlockStandard, type Orientation, type PaperId, type TitleBlockStandard } from './paper.ts';
+import { PAPERS, isPaperId, isTitleBlockLayout, isTitleBlockStandard, type Orientation, type PaperId, type TitleBlockLayoutId } from './paper.ts';
 
 export interface FrameInput {
   kind: string;
@@ -16,7 +17,7 @@ export interface FrameInput {
   orientation: Orientation;
   variant?: 'full' | 'strip';
   paper?: PaperId;
-  standard?: TitleBlockStandard;
+  standard?: TitleBlockLayoutId;
   org?: string;
   pn?: string;
   rev?: string;
@@ -27,6 +28,10 @@ export interface FrameInput {
   sheet?: string;
   revisions?: readonly RevisionRow[];
   extras?: FrameExtras;
+  /** a slightly lower title block (`SheetFrameSpec.compact`) */
+  compact?: boolean;
+  /** the title fitted for any face of its stack (`SheetFrameSpec.titleFit`) */
+  titleFit?: 'stack';
 }
 
 /** The paper a sheet prints on: asked for, else the organisation's setting, else A4. */
@@ -36,9 +41,11 @@ export function effectivePaper(asked?: PaperId): PaperId {
   return set !== undefined && isPaperId(set) ? set : 'A4';
 }
 
-export function effectiveStandard(paper: PaperId, asked?: TitleBlockStandard): TitleBlockStandard {
-  if (asked !== undefined && isTitleBlockStandard(asked)) return asked;
-  const set = registeredTitleBlock().titleBlock;
+export function effectiveStandard(paper: PaperId, asked?: TitleBlockLayoutId): TitleBlockLayoutId {
+  if (asked !== undefined && isTitleBlockLayout(asked)) return asked;
+  const registered = registeredTitleBlock();
+  if (registered.studioBlock === true) return 'studio';
+  const set = registered.titleBlock;
   return set !== undefined && isTitleBlockStandard(set) ? set : PAPERS[paper].standard;
 }
 
@@ -53,6 +60,7 @@ export function frameSpecFor(input: FrameInput): SheetFrameSpec {
   const paper = effectivePaper(input.paper);
   const org = input.org ?? registeredTitleBlock().organisation;
   const logo = registeredFrameLogo();
+  const { rights, website } = registeredTitleBlock();
   return {
     paper,
     orientation: input.orientation,
@@ -61,6 +69,8 @@ export function frameSpecFor(input: FrameInput): SheetFrameSpec {
     kind: input.kind,
     ...(org === undefined || org === '' ? {} : { org }),
     ...(logo === undefined ? {} : { logo }),
+    ...(rights === undefined || rights === '' ? {} : { rights }),
+    ...(website === undefined || website === '' ? {} : { website }),
     title: input.title,
     ...(input.pn === undefined || input.pn === '' ? {} : { pn: input.pn }),
     ...(input.rev === undefined || input.rev === '' ? {} : { rev: input.rev }),
@@ -71,5 +81,7 @@ export function frameSpecFor(input: FrameInput): SheetFrameSpec {
     ...(input.sheet === undefined ? {} : { sheet: input.sheet }),
     ...(input.revisions === undefined ? {} : { revisions: input.revisions }),
     ...(input.extras === undefined ? {} : { extras: input.extras }),
+    ...(input.compact === true ? { compact: true } : {}),
+    ...(input.titleFit === 'stack' ? { titleFit: 'stack' as const } : {}),
   };
 }

@@ -1,0 +1,18 @@
+(kicad_pcb
+	(version 20241229)
+	(generator "pcbnew")
+	(general (thickness 1.6))
+	(paper "A4")
+	(layers
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(1 "F.Mask" user)
+		(3 "B.Mask" user)
+		(5 "F.SilkS" user)
+		(7 "B.SilkS" user)
+		(25 "Edge.Cuts" user)
+	)
+	(net 0 "")
+	(gr_rect (start 100 100) (end 120 110) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts"))
+	(gr_rect (start 109 99) (end 111 111) (stroke (width 0) (type solid)) (fill yes) (layer "B.Mask"))
+)

@@ -18,10 +18,25 @@ export interface RecordMass {
   src?: string;
 }
 
-/** A wire stock's mass per length: grams per metre, and where the figure came from. */
+/** How a stock's grams per metre were found: weighed, worked out from the construction, or a floor. */
+export const MASS_PER_LENGTH_BASES = ['measured', 'calculated', 'lower-bound'] as const;
+export type MassPerLengthBasis = (typeof MASS_PER_LENGTH_BASES)[number];
+
+/**
+ * A wire stock's mass per length: grams per metre, how it was found and where the figure came from.
+ * `basis: 'lower-bound'` is a floor (something was left out of the sum): it is shown as `≥` and a
+ * mass derived from it is a floor too. Absent basis: not said.
+ */
 export interface RecordMassPerLength {
   gPerM: number;
+  basis?: MassPerLengthBasis;
   src?: string;
+}
+
+/** A stock's grams per metre for people: `58.4 g/m`, `≥ 58.4 g/m` for a lower bound. */
+export function formatMassPerLength(value: RecordMassPerLength): string {
+  const trim = (n: number): string => n.toFixed(n >= 10 ? 1 : 3).replace(/\.?0+$/, '');
+  return `${value.basis === 'lower-bound' ? '≥ ' : ''}${trim(value.gPerM)} g/m`;
 }
 
 /** How a derived mass is bounded: `floor` = at least `g` (something is missing), `unknown` = `g` is null. */
@@ -34,7 +49,8 @@ export interface MassValue {
 
 /** One input a derived mass is missing; every one is listed, never counted as zero. */
 export interface MassMissing {
-  reason: 'no-mass' | 'no-length' | 'no-definition' | 'subassembly';
+  /** `lower-bound`: a stock whose grams per metre are a floor (`massPerLength.basis`) */
+  reason: 'no-mass' | 'no-length' | 'no-definition' | 'subassembly' | 'lower-bound';
   /** `pcbas/x`, `wires/x`, `designs/x@2` (`designs/x` = the working copy) */
   record: string;
   /** instances, cavities (`j2:1`) or runs (`w3`) */
@@ -126,9 +142,10 @@ export function massIssues(record: object, where: string): Issue[] {
   const perLength = r['massPerLength'];
   if (perLength !== undefined) {
     if (kind !== undefined && (PIECE_KINDS.includes(kind) || UNWEIGHED_KINDS.includes(kind))) bad('only a wire stock carries massPerLength; a part is weighed per piece: mass { g }');
-    else if (!isObject(perLength) || Object.keys(perLength).some((k) => k !== 'gPerM' && k !== 'src')) bad('massPerLength must be { gPerM, src? }');
+    else if (!isObject(perLength) || Object.keys(perLength).some((k) => k !== 'gPerM' && k !== 'src' && k !== 'basis')) bad('massPerLength must be { gPerM, basis?, src? }');
     else {
       if (!figure(perLength['gPerM'])) bad('massPerLength.gPerM must be a number of grams per metre, 0 to 1e9');
+      if (perLength['basis'] !== undefined && !(MASS_PER_LENGTH_BASES as readonly unknown[]).includes(perLength['basis'])) bad(`massPerLength.basis must be ${MASS_PER_LENGTH_BASES.join(', ')}`);
       if (perLength['src'] !== undefined && typeof perLength['src'] !== 'string') bad('massPerLength.src must be text');
     }
   }
@@ -163,9 +180,9 @@ export function effectivePieceMass(db: Db, kind: PieceKind, id: string): { g: nu
   return g === undefined ? undefined : { g, from: `${kind}/${id}` };
 }
 
-/** A wire stock's grams per metre, and the record. */
-export function wireMassPerMetre(db: Db, id: string): { gPerM: number; from: string } | undefined {
+/** A wire stock's grams per metre, and the record; `lowerBound` when the figure is a floor. */
+export function wireMassPerMetre(db: Db, id: string): { gPerM: number; from: string; lowerBound?: true } | undefined {
   const wire = db.wires.find((w) => w.id === id);
   const v = wire?.massPerLength;
-  return v === undefined || !figure(v.gPerM) ? undefined : { gPerM: v.gPerM, from: `wires/${id}` };
+  return v === undefined || !figure(v.gPerM) ? undefined : { gPerM: v.gPerM, from: `wires/${id}`, ...(v.basis === 'lower-bound' ? { lowerBound: true as const } : {}) };
 }

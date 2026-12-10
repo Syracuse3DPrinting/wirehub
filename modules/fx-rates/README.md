@@ -1,24 +1,16 @@
-# Optional FX reference rates
+# FX reference rates
 
 This MIT module provides an explicit manual ECB refresh, a saved design snapshot
-and a CSV cost estimate. It is absent from the default Studio module list and
-requires no API key. Installing the module opts into the manual network route;
-loading a design, opening a revision and exporting never fetches rates.
+and a CSV cost estimate. It is built into the default image and requires no API
+key; an owner can switch it off in Extensions › Installed. It fetches only when
+a person asks: loading a design, opening a revision and exporting never fetches
+rates.
 
-## Install and use
+## Use
 
-Build a signed runtime bundle from the repository root with the standard module CLI:
-
-```sh
-pnpm --filter studio wirehub-module build modules/fx-rates \
-  --export fxRates --out /tmp/wirehub-modules --zip \
-  --key /path/to/publisher-private-key.pem \
-  --publisher-id your-publisher --publisher-name 'Your publisher'
-```
-
-An owner reviews the permissions and installs the signed ZIP with a pinned
-publisher public key on a compatible host. This checkout's editable panel API
-requires module API 1.4; the released v0.4.0 image does not provide it.
+Through the module API's cost conversion (`costing`, API 1.8) it also gives the
+build view one converted total, from the design's saved snapshot; the base reads
+no rates of its own.
 
 The cable's Documents panel fetches only when the user requests it. Preview the rates,
 choose a target currency and explicitly save to the working design. The snapshot

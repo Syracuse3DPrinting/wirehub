@@ -9,6 +9,9 @@
  */
 
 import {
+  connectionJoints,
+  jointsOfBond,
+  pinBondsOf,
   breakoutFates,
   inScope,
   elementPaths,
@@ -62,7 +65,7 @@ import {
   type ConnectorArtLayout,
   denseFace,
 } from './connector-art.ts';
-import { canvasView, mouldIds, mouldNodes, MOULD_KIND, rankView, type CanvasView, type MouldHoused, type MouldNodeData } from './moulds.ts';
+import { canvasView, moldIds, moldNodes, MOLD_KIND, rankView, type CanvasView, type MoldHoused, type MoldNodeData } from './molds.ts';
 import {
   anchorOf,
   inversions,
@@ -389,11 +392,11 @@ export type EditorNodeData =
   | SegmentNodeData
   | ComponentNodeData
   | PcbaNodeData
-  | MouldNodeData
+  | MoldNodeData
   | SubassemblyNodeData;
 
-/** What a canvas node is: an instance of the design, or a breakout mould (`moulds.ts`). */
-export type EditorNodeKind = InstanceKind | typeof MOULD_KIND;
+/** What a canvas node is: an instance of the design, or a breakout mold (`molds.ts`). */
+export type EditorNodeKind = InstanceKind | typeof MOLD_KIND;
 
 export type EditorNode = Node<EditorNodeData, EditorNodeKind>;
 
@@ -447,10 +450,10 @@ export type EditorEdgeData = {
   /** a docked connector's pin straight to its board pad (`Link.stub`) */
   stub?: boolean;
   /**
-   * A conductor's run into or out of a breakout mould (`moulds.ts`): not a
+   * A conductor's run into or out of a breakout mold (`molds.ts`): not a
    * solder joint — nothing to select or delete; `joints` is empty.
    */
-  mould?: 'in' | 'through';
+  mold?: 'in' | 'through';
   /**
    * The joint is a docked connector's own solder joint on its board (or a
    * strap between two of its pins): kept in the design and the inspector,
@@ -460,8 +463,8 @@ export type EditorEdgeData = {
   /**
    * The joint is a breakout's own solder joint onto a connector it houses
    * (`BreakoutInstance.housed` — a jack inset in the
-   * mould, say): kept in the design and the inspector, not drawn — the jack
-   * is drawn as part of the mould itself, with no lead reaching it.
+   * mold, say): kept in the design and the inspector, not drawn — the jack
+   * is drawn as part of the mold itself, with no lead reaching it.
    */
   housed?: boolean;
   /**
@@ -524,8 +527,8 @@ type Graph = Ranks;
  * board's column.
  */
 function graphOf(design: CableDesign, db: Db, alias: ReadonlyMap<string, string> = new Map()): Graph {
-  // a breakout mould takes a column of its own between its trunk and its legs
-  return designRanks(rankView(canvasView(design, db)), alias, mouldIds(design));
+  // a breakout mold takes a column of its own between its trunk and its legs
+  return designRanks(rankView(canvasView(design, db)), alias, moldIds(design));
 }
 
 /**
@@ -676,17 +679,17 @@ function nodeDataOf(
 ): NodeEntry[] {
   const entries: NodeEntry[] = [];
   const flips = segmentFlips(design, columns);
-  // moulds next: a connector a breakout houses is drawn
-  // inside its mould's own box, which only exists once the mould's data does
-  const mouldEntries: NodeEntry[] = mouldNodes(design, db).map((mould) => ({
-    id: mould.id,
-    kind: MOULD_KIND,
-    data: mould.data,
+  // molds next: a connector a breakout houses is drawn
+  // inside its mold's own box, which only exists once the mold's data does
+  const moldEntries: NodeEntry[] = moldNodes(design, db).map((mold) => ({
+    id: mold.id,
+    kind: MOLD_KIND,
+    data: mold.data,
   }));
-  const housedIndex = new Map<string, { mouldId: string; mouldData: MouldNodeData; item: MouldHoused }>();
-  for (const entry of mouldEntries) {
+  const housedIndex = new Map<string, { moldId: string; moldData: MoldNodeData; item: MoldHoused }>();
+  for (const entry of moldEntries) {
     if (entry.data.kind !== 'breakout') continue;
-    for (const item of entry.data.housed) housedIndex.set(item.instanceId, { mouldId: entry.id, mouldData: entry.data, item });
+    for (const item of entry.data.housed) housedIndex.set(item.instanceId, { moldId: entry.id, moldData: entry.data, item });
   }
   // boards: a connector mounted on one is drawn in its dock bay, which only
   // exists once the board's art does
@@ -709,8 +712,8 @@ function nodeDataOf(
     const board = docked.get(instance.id);
     const boardData = board?.data.kind === 'pcba' ? board.data : undefined;
     const housedBy = housedIndex.get(instance.id);
-    // housed in a mould: its opening faces the same way the legs run
-    // (outward) — the mould already drew its art facing
+    // housed in a mold: its opening faces the same way the legs run
+    // (outward) — the mold already drew its art facing
     // that way, so it is reused rather than drawn again
     const facing: Facing = housedBy !== undefined ? 'right' : (boardData?.cableFacing ?? side);
     const title = def?.label ?? instance.def;
@@ -744,16 +747,17 @@ function nodeDataOf(
     for (const row of data.rows) if (row.used) artKeys.push(row.key);
     const dock =
       housedBy !== undefined
-        ? mouldDockOf(housedBy.mouldId, housedBy.mouldData, housedBy.item)
+        ? moldDockOf(housedBy.moldId, housedBy.moldData, housedBy.item)
         : board === undefined || boardData?.board === undefined
           ? undefined
           : dockOf(instance.id, board.id, boardData, boardData.board, mounts.get(instance.id)?.prefixes);
     // shown as its face: the drawing, enlarged where its pins are too close for 16 px targets
     const asFace = dock === undefined && context.faces?.has(instance.id) === true;
     const layout = dock === undefined ? connectorArtLayout(instance.id, title, asFace ? denseFace(art) : art) : undefined;
-    // a free face fans its wired pins out to their own exit slots
+    // a free face fans its wired pins out to their own exit slots — only when
+    // the face is drawn: a pin list's rows already sit one per height
     const fan =
-      layout === undefined
+      layout === undefined || !asFace
         ? undefined
         : connectorFan(
             layout,
@@ -818,7 +822,7 @@ function nodeDataOf(
       ...(instance.lengthMm === undefined ? {} : { lengthMm: instance.lengthMm }),
       ...(flipped ? { flipped } : {}),
     };
-    // a run out of a mould draws as its rows: the stock's cut face is the whole trunk's
+    // a run out of a mold draws as its rows: the stock's cut face is the whole trunk's
     const art = instance.scope === undefined ? wireArtOf(instance.id, data, def) : undefined;
     entries.push({
       id: instance.id,
@@ -864,9 +868,9 @@ function nodeDataOf(
       }
     }
   }
-  // breakout moulds before `tail`: a housed connector's
+  // breakout molds before `tail`: a housed connector's
   // `parentId` (below) must name a node already in the array
-  entries.push(...boards, ...mouldEntries, ...tail);
+  entries.push(...boards, ...moldEntries, ...tail);
   return withBridges(design, paintThrough(design, db, paintPins(entries, pinColours(design, db, artKeys))), context.selectedJoints);
 }
 
@@ -955,6 +959,21 @@ function withBridges(design: CableDesign, entries: NodeEntry[], selected: Readon
     });
     byPart.set(joint.a.instance, list);
   });
+  // a pin bond: the star of pairs that stands for it, drawn as one labelled bus
+  for (const ref of pinBondsOf(design)) {
+    const list = byPart.get(ref.instance) ?? [];
+    for (const joint of jointsOfBond(ref.instance, ref.bond)) {
+      list.push({
+        a: terminalKey(joint.a),
+        b: terminalKey(joint.b),
+        index: -1,
+        selected: false,
+        bond: { index: ref.index, ...(ref.bond.label === undefined ? {} : { label: ref.bond.label }) },
+        ...(ref.bond.note === undefined ? {} : { note: ref.bond.note }),
+      });
+    }
+    if (list.length > 0) byPart.set(ref.instance, list);
+  }
   if (byPart.size === 0) return entries;
   return entries.map((entry) => {
     const bridges = byPart.get(entry.id);
@@ -1377,24 +1396,24 @@ function dockOf(
 }
 
 /**
- * A housed connector's place inside its breakout mould:
- * stacked under the mould's own rows and leg notes, centred in the mould's
- * width — `layout-size.ts`'s `mouldBody` reserves exactly this room. Every
- * one of its joints is the mould's own (the trunk conductors it terminates),
+ * A housed connector's place inside its breakout mold:
+ * stacked under the mold's own rows and leg notes, centred in the mold's
+ * width — `layout-size.ts`'s `moldBody` reserves exactly this room. Every
+ * one of its joints is the mold's own (the trunk conductors it terminates),
  * so — unlike a board-mounted connector — nothing else ever reaches it: the
  * dock-bay geometry below is never exercised, only supplied so the type is
  * whole.
  */
-function mouldDockOf(mouldId: string, mouldData: MouldNodeData, item: MouldHoused): ConnectorDock | undefined {
+function moldDockOf(moldId: string, moldData: MoldNodeData, item: MoldHoused): ConnectorDock | undefined {
   if (item.art === undefined || item.layout === undefined) return undefined;
-  const size = estimateNodeSize(mouldData);
-  const before = mouldData.housed.slice(0, mouldData.housed.indexOf(item));
+  const size = estimateNodeSize(moldData);
+  const before = moldData.housed.slice(0, moldData.housed.indexOf(item));
   const priorHeight = before.reduce((sum, h) => sum + (h.layout === undefined ? 0 : h.layout.height + BOX.bodyPadY), 0);
   const top =
-    rowsTop(mouldData) + mouldData.rows.length * BOX.row + mouldData.legNotes.length * BOX.lineSmall + priorHeight;
+    rowsTop(moldData) + moldData.rows.length * BOX.row + moldData.legNotes.length * BOX.lineSmall + priorHeight;
   const x = Math.round(((size.width - item.layout.width) / 2) * 100) / 100;
   return {
-    board: mouldId,
+    board: moldId,
     offset: { x, y: Math.round(top * 100) / 100 },
     facing: 'right',
     entryDx: x + item.layout.width,
@@ -1456,14 +1475,15 @@ function rowContextOf(design: CableDesign, db: Db, options: DeriveOptions): RowC
   // even after folds it off the canvas as a track/port,
   // its own literal cut/used fact stays what it always was (matching
   // render-svg's own schematic, which draws the same way).
-  const used = jointedKeys(design.joints);
+  // a bonded pin is used: the bond is its joints (`connectionJoints`)
+  const used = jointedKeys(connectionJoints(design));
   const screens = screenTerminations(design, db);
   for (const [key, how] of screens) if (how === 'pigtail') used.add(key);
-  // a conductor passing through or ending in a breakout mould is taken there
+  // a conductor passing through or ending in a breakout mold is taken there
   for (const [key, fate] of breakoutFates(design, db)) if (fate.fate !== 'nc') used.add(key);
   const external = jointedKeys(design.joints.filter((joint) => joint.a.instance !== joint.b.instance));
   const bridgedOnly = new Set(
-    [...jointedKeys(design.joints.filter((joint) => joint.a.instance === joint.b.instance))].filter(
+    [...jointedKeys(connectionJoints(design).filter((joint) => joint.a.instance === joint.b.instance))].filter(
       (key) => !external.has(key) && !screens.has(key),
     ),
   );
@@ -1528,10 +1548,10 @@ function withDocks(entries: readonly NodeEntry[], positions: Record<string, XY>)
  */
 function elkGraphOf(original: CableDesign, db: Db, entries: readonly NodeEntry[]): { graph: ElkGraphSpec; order: string[] } {
   const alias = dockAliases(entries);
-  // the canvas view: moulds wired in as parts of their own (`moulds.ts`)
+  // the canvas view: molds wired in as parts of their own (`molds.ts`)
   const view = canvasView(original, db);
   const design = view.design;
-  const ranks = designRanks(rankView(view), alias, mouldIds(original));
+  const ranks = designRanks(rankView(view), alias, moldIds(original));
   const own = (id: string): string => alias.get(id) ?? id;
   const sizes = sizesOf(entries);
   // each node at the origin: handles relative to its own corner, a docked
@@ -1697,7 +1717,7 @@ interface Plan {
   entries: NodeEntry[];
   positions: Record<string, XY>;
   breakout: BreakoutPlan;
-  /** the design as the canvas draws it (`moulds.ts`) */
+  /** the design as the canvas draws it (`molds.ts`) */
   view: CanvasView;
 }
 
@@ -1711,7 +1731,7 @@ function planOf(design: CableDesign, db: Db, options: DeriveOptions): Plan {
   const graph = graphOf(design, db);
   const columns = { ...graph.columns, ...(options.columns ?? {}) };
   const flat = nodeDataOf(design, db, columns, rowContextOf(design, db, options));
-  // the design as the canvas draws it: moulds wired in (`moulds.ts`)
+  // the design as the canvas draws it: molds wired in (`molds.ts`)
   const view = canvasView(design, db);
   const positions = withDocks(flat, {
     ...packed(design, db, flat),
@@ -1874,7 +1894,7 @@ function edgeOf(
   const firstIndex = link.joints[0];
   const first = firstIndex === undefined ? undefined : design.joints[firstIndex];
   if (first === undefined || firstIndex === undefined) return undefined;
-  // a mould handle stands for the trunk terminal it carries (`moulds.ts`)
+  // a mold handle stands for the trunk terminal it carries (`molds.ts`)
   const real = (ref: TerminalRef): TerminalRef => view?.origin.get(terminalKey(ref)) ?? ref;
   const element = elementOf(design, db, real(first.a)) ?? elementOf(design, db, real(first.b));
   const virtual = view !== undefined && link.joints.every((index) => index >= view.virtualFrom);
@@ -1919,7 +1939,7 @@ function edgeOf(
   const data: EditorEdgeData = {
     jointIndex: virtual ? -1 : firstIndex,
     joints: view === undefined ? link.joints : link.joints.filter((index) => index < view.virtualFrom),
-    ...(virtual ? { mould: first.b.terminal.startsWith('in:') ? ('in' as const) : ('through' as const) } : {}),
+    ...(virtual ? { mold: first.b.terminal.startsWith('in:') ? ('in' as const) : ('through' as const) } : {}),
     kind,
     count,
     ...(first.note === undefined || bundle ? {} : { note: first.note }),
@@ -1961,7 +1981,7 @@ function edgeOf(
   const over =
     port !== undefined || boards.has(link.source.instance) || boards.has(link.target.instance);
   return {
-    id: virtual ? `mould:${id}` : id,
+    id: virtual ? `mold:${id}` : id,
     source: link.source.instance,
     sourceHandle: link.source.handle,
     target: link.target.instance,
@@ -1978,7 +1998,7 @@ function edgeOf(
 /**
  * Every joint that is a breakout's own solder joint onto a connector it
  * houses — only once that connector is actually drawn
- * inside the mould (`data.dock`), the same rule `mounts` below applies to a
+ * inside the mold (`data.dock`), the same rule `mounts` below applies to a
  * board-mounted connector's own joints.
  */
 function housedJointIndices(design: CableDesign, entries: readonly NodeEntry[]): ReadonlySet<number> {

@@ -211,7 +211,7 @@ function Face({
       {face.outline === undefined ? (
         <circle className="cs-face-jacket" cx={face.cx} cy={face.cy} r={face.jacket.r} />
       ) : (
-        // a figure-8: two jacketed legs moulded together, not one round jacket
+        // a figure-8: two jacketed legs molded together, not one round jacket
         <path className="cs-face-jacket is-figure8" d={face.outline} />
       )}
       {shield === undefined ? null : (

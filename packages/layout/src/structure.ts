@@ -42,7 +42,7 @@ export interface BranchInfo {
   hostZone: 'source' | 'dest';
   /** connector/PCBA instances reachable only through the branch's far end */
   blockIds: string[];
-  /** the breakout whose leg this is, when its near end sits in the trunk's mould */
+  /** the breakout whose leg this is, when its near end sits in the trunk's mold */
   breakout?: string;
 }
 
@@ -292,16 +292,16 @@ export function analyzeTopology(design: CableDesign, db: Db): Topology {
         hostVotes[zone] += 1;
       }
     }
-    // a leg of a breakout on the trunk: its near end is the one in the mould,
-    // and it hangs off the trunk end the mould is on
-    const mould = (design.instances.breakouts ?? []).find(
+    // a leg of a breakout on the trunk: its near end is the one in the mold,
+    // and it hangs off the trunk end the mold is on
+    const mold = (design.instances.breakouts ?? []).find(
       (b) => b.trunk.segment === trunkId && b.legs.some((l) => l.segment === segment.id),
     );
-    const mouldEnd = mould?.legs.find((l) => l.segment === segment.id)?.end;
-    const nearEnd: 'a' | 'b' = mouldEnd ?? (tally.b > tally.a ? 'b' : 'a');
+    const moldEnd = mold?.legs.find((l) => l.segment === segment.id)?.end;
+    const nearEnd: 'a' | 'b' = moldEnd ?? (tally.b > tally.a ? 'b' : 'a');
     const farEnd: 'a' | 'b' = nearEnd === 'a' ? 'b' : 'a';
     const hostZone: 'source' | 'dest' =
-      mould !== undefined ? (mould.trunk.end === 'b' ? 'dest' : 'source') : hostVotes.dest > hostVotes.source ? 'dest' : 'source';
+      mold !== undefined ? (mold.trunk.end === 'b' ? 'dest' : 'source') : hostVotes.dest > hostVotes.source ? 'dest' : 'source';
 
     // everything reachable only through the far end belongs to the branch
     const blockIds: string[] = [];
@@ -339,7 +339,7 @@ export function analyzeTopology(design: CableDesign, db: Db): Topology {
       }
     }
     zoneOf.set(segment.id, 'branch');
-    branches.push({ segmentId: segment.id, nearEnd, farEnd, hostZone, blockIds, ...(mould === undefined ? {} : { breakout: mould.id }) });
+    branches.push({ segmentId: segment.id, nearEnd, farEnd, hostZone, blockIds, ...(mold === undefined ? {} : { breakout: mold.id }) });
   }
 
   /* --- block columns, in declaration order --- */
@@ -350,7 +350,7 @@ export function analyzeTopology(design: CableDesign, db: Db): Topology {
     ...design.instances.pcbas.map((instance) => instance.id),
   ];
   // a connector a breakout houses draws inside its
-  // mould's own outline, never as a block on a lead — see `layout.ts` §8b
+  // mold's own outline, never as a block on a lead — see `layout.ts` §8b
   const housedIds = new Set((design.instances.breakouts ?? []).flatMap((b) => b.housed ?? []));
   for (const id of blockInstances) {
     if (zoneOf.get(id) === 'branch') continue;

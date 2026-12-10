@@ -115,6 +115,13 @@ export interface ConnectorArt {
   facing?: Facing;
   /** pin positions follow the family's general shape, not a drawing */
   approximate: boolean;
+  /** the drawing sheet's quarter turns of the front view (a record's `sheetTurn`), degrees clockwise */
+  sheetTurn?: number;
+  /**
+   * The gender whose mating face this art shows, when it is not the connector's own: a
+   * pack record drawn for one gender draws both on the canvas, and the sheet mirrors it.
+   */
+  depicts?: 'male' | 'female';
 }
 
 export interface ConnectorArtInput {
@@ -268,6 +275,12 @@ function artShape(shape: ConnectorArtRecord['shapes'][number], has: ReadonlySet<
   return terminal === undefined ? plain : { ...plain, band: terminal };
 }
 
+/** The gender a face record was drawn as: its own, else the one its bodies name, else male. */
+function recordGender(record: ConnectorArtRecord): 'male' | 'female' {
+  const bodies = record.bodies ?? [];
+  return bodies.length > 0 && bodies.every((id) => /(^|-)female($|-)/.test(id)) ? 'female' : 'male';
+}
+
 function artOfRecord(def: ConnectorDefinition, record: ConnectorArtRecord, facing: Facing): ConnectorArt | undefined {
   const has = new Set(def.pins.map((pin) => pin.id));
   const pins: ConnectorPinArt[] = record.pins
@@ -287,6 +300,8 @@ function artOfRecord(def: ConnectorDefinition, record: ConnectorArtRecord, facin
     labels: record.labels.map((item) => ({ ...item })),
     ...(profile ? { facing } : {}),
     approximate: record.approximate,
+    ...(record.sheetTurn === undefined || record.sheetTurn === 0 ? {} : { sheetTurn: record.sheetTurn }),
+    ...(profile ? {} : { depicts: record.gender ?? recordGender(record) }),
   };
   if (profile && facing === 'right') mirrored(art, record.width);
   return art;

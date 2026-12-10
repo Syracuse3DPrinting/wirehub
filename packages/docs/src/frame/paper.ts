@@ -15,6 +15,16 @@ export type PaperId = (typeof PAPER_IDS)[number];
 export const TITLE_BLOCK_STANDARDS = ['ansi', 'iso'] as const;
 export type TitleBlockStandard = (typeof TITLE_BLOCK_STANDARDS)[number];
 
+/**
+ * Every title-block layout the frame can draw: the two standards, and the
+ * studio block (a classic three-row block across the bottom: title, part
+ * number, revision and material over the logo, rights, units, tolerances and
+ * the sheet's small facts). The studio block is not a paper's convention: it is
+ * switched on in Settings › Documents (`studioBlock`), over the standard.
+ */
+export const TITLE_BLOCK_LAYOUTS = [...TITLE_BLOCK_STANDARDS, 'studio'] as const;
+export type TitleBlockLayoutId = (typeof TITLE_BLOCK_LAYOUTS)[number];
+
 export type Orientation = 'portrait' | 'landscape';
 
 export interface PaperInfo {
@@ -50,6 +60,30 @@ export function isTitleBlockStandard(value: unknown): value is TitleBlockStandar
   return typeof value === 'string' && (TITLE_BLOCK_STANDARDS as readonly string[]).includes(value);
 }
 
+export function isTitleBlockLayout(value: unknown): value is TitleBlockLayoutId {
+  return typeof value === 'string' && (TITLE_BLOCK_LAYOUTS as readonly string[]).includes(value);
+}
+
+/** The drawing-size letter a SIZE cell carries: `A` for Letter, `B` for Tabloid, the ANSI letters, the A sizes as themselves. */
+export function paperSizeCode(paper: PaperId): string {
+  switch (paper) {
+    case 'letter':
+      return 'A';
+    case 'tabloid':
+      return 'B';
+    case 'ansi-c':
+      return 'C';
+    case 'ansi-d':
+      return 'D';
+    case 'ansi-e':
+      return 'E';
+    case 'legal':
+      return 'LEGAL';
+    default:
+      return paper;
+  }
+}
+
 /** The sheet's size in millimetres for an orientation. */
 export function paperSize(paper: PaperId, orientation: Orientation = 'portrait'): { width: number; height: number } {
   const p = PAPERS[paper];
@@ -76,4 +110,27 @@ export function parsePaper(value: unknown): PaperId | undefined {
   if (typeof value !== 'string') return undefined;
   const v = value.trim().toLowerCase();
   return PAPER_IDS.find((id) => id.toLowerCase() === v);
+}
+
+/**
+ * What one render may ask for (a sheet's preview, `?titleBlock=` on a document
+ * request): a layout for this render only, or `default`, the hub's setting.
+ * Nothing is saved by the choice.
+ */
+export const TITLE_BLOCK_CHOICES = ['default', ...TITLE_BLOCK_LAYOUTS] as const;
+export type TitleBlockChoice = (typeof TITLE_BLOCK_CHOICES)[number];
+
+/** How a person names each layout. */
+export const TITLE_BLOCK_LABELS: Readonly<Record<TitleBlockLayoutId, string>> = { studio: 'Studio', ansi: 'ANSI', iso: 'ISO' };
+
+/** Read a choice out of free input (case-insensitively); `undefined` when it is none. */
+export function parseTitleBlockChoice(value: unknown): TitleBlockChoice | undefined {
+  if (typeof value !== 'string') return undefined;
+  const v = value.trim().toLowerCase();
+  return (TITLE_BLOCK_CHOICES as readonly string[]).includes(v) ? (v as TitleBlockChoice) : undefined;
+}
+
+/** The layout a choice asks the frame for; `undefined` for `default` (the hub's setting decides). */
+export function titleBlockOverride(choice: TitleBlockChoice | undefined): TitleBlockLayoutId | undefined {
+  return choice === undefined || choice === 'default' ? undefined : choice;
 }

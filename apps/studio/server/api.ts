@@ -22,6 +22,7 @@
  * list, which the GUI renders in plain language. Nothing here ever dead-ends.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { isDesignId, type DesignId, type InstalledPacks } from '@wirehub/catalog';
 import { designChangeLines, integrityIssues, isReadableSchemaVersion, savedWithFindings, MAX_SCHEMA_VERSION, subassemblyParents, upgradeDesignSchema, validateDesign, type CableDesign, type Db, type Issue } from '@wirehub/model';
 import type { ModuleRegistry } from '@wirehub/modules';
@@ -37,21 +38,27 @@ import { cachedModelFile, handleModelRequest, isModelPath, modelDepsOf, MODEL_RO
 import { BUILDS_ROUTES, handleBuildsRequest, type BuildsStore } from './builds.ts';
 import type { DefinitionStore } from './definition-store.ts';
 import { DEFINITION_ROUTES, handleDefinitionRequest } from './definitions.ts';
+import { handleStructureRequest, isStructurePath, type StructureSource } from './structure.ts';
+import type { AttributeFilter } from '@wirehub/model';
 import { readDrawingMeta, readPhoto, type DrawingStore } from './drawings.ts';
 import type { DesignStore } from './designs.ts';
 import { handleWireLibraryRequest, WIRE_LIBRARY_ROUTES, type WireLibraryStore } from './wire-library.ts';
 import { checkIfMatch, contentETag, staleWriteResponse } from './etag.ts';
 import { refuseTakenDesignNumber } from './part-number-guard.ts';
+import { refuseLifecycleMove } from './lifecycle-guard.ts';
 import { WEBHOOK_ROUTES, handleWebhooksRequest, isWebhooksPath } from './webhooks/api.ts';
-import { clip, packEventOf, pnAssignedEvent } from './webhooks/derive.ts';
+import { clip, lifecycleEvent, packEventOf, pnAssignedEvent } from './webhooks/derive.ts';
 import type { DomainEvent } from './webhooks/events.ts';
+import { integrationEvents } from './webhooks/integration.ts';
 import type { WebhookEmitter } from './webhooks/emitter.ts';
 import { RULES_ROUTES, handleRulesRequest, isRulesPath } from './rules-settings.ts';
 import { PROCESSES_ROUTES, handleProcessesRequest, isProcessesPath } from './processes-settings.ts';
+import { ITEM_ROUTES, handleItemsRequest, isItemsPath } from './items-api.ts';
 import { RESOLVER_ROUTES, handleResolverRequest, isResolverPath } from './resolver.ts';
 import { PRODUCT_ROUTES, handleProductsRequest, isProductsPath } from './products.ts';
 import { REVISION_ROUTES, handleRevisionsRequest, isRevisionsPath } from './revisions.ts';
 import { ADOPT_ROUTES, handleAdoptRequest, isAdoptPath } from './adopt.ts';
+import { PINNED_ROUTES, handlePinnedRequest, handleRegroup, isPinnedPath, isRegroupPath } from './pinned-items.ts';
 import { DESIGN_TAG_ROUTES, handleDesignTagsRequest, isDesignTagsPath } from './design-tags.ts';
 import { PROPOSAL_ROUTES, handleProposalsRequest, isProposalsPath } from './proposals.ts';
 import { EXPLORE_ROUTES, handleExploreRequest, isExplorePath } from './explore.ts';
@@ -74,8 +81,12 @@ import { VERSION_ROUTES, handleVersionRequest, workingStatus, type VersionStore 
 import { LOCAL_FALLBACK, ME_ROUTES, type StudioUser } from './me.ts';
 import { PREFS_ROUTES, parsePrefsPatch, prefsUserKey, type UserPrefsStore } from './user-prefs.ts';
 import { INVENTORY_ROUTES, handleInventoryRequest, isInventoryPath } from './inventory/api.ts';
+import { designRenamesOf, followDesignRenames, inventoryRecordsOf } from './inventory/design-ids.ts';
 import type { InventoryStore } from './inventory/store.ts';
 import { UNIT_ROUTES, handleUnitsRequest, isUnitsPath } from './units/api.ts';
+import { HOME_ROUTES, handleHomeRequest } from './home.ts';
+import { CHANGE_ROUTES, handleChangesRequest, isChangesPath } from './changes/api.ts';
+import type { ChangeStore } from './changes/types.ts';
 import type { UnitTestStore } from './units/store.ts';
 import type { OfferStore } from './sourcing/offers.ts';
 import { BACKUP_DISABLED, type BackupControl } from './backup/status.ts';
@@ -85,6 +96,7 @@ import type { LockStore } from './locks/lock-store.ts';
 import type { DerivedStore } from './derived.ts';
 import { CommitRefusedError, ReadOnlyBackendError, StaleRecordError, type Awaitable, type ChangeSet, type CommitResult, type DerivedKind } from './storage/change-set.ts';
 import { UnitOfWork } from './storage/unit-of-work.ts';
+import { memoised } from './storage/read-memo.ts';
 import { commitUnit, publishCatalog } from './catalog-commit.ts';
 
 // moved out of this file so feature modules need no runtime import of the router; kept importable from here
@@ -99,16 +111,23 @@ import type { SystemControl } from './system.ts';
 import { STORE_ROUTES, handleStoreRequest, isStorePath, storeIndexesFromEnv, type StoreDeps } from './store.ts';
 import { isWriteMethod } from './request-guard.ts';
 import type { CatalogExport } from './pg/export.ts';
-import type { DepictionDeps, DepictionStore } from './depictions.ts';
+import { DEPICTION_ROUTES, type DepictionDeps, type DepictionStore } from './depictions.ts';
+import { matchRoute, openApiDocument, routeTable, type RouteSpec } from './api-routes.ts';
+import { pageListResponse } from './pagination.ts';
+import { handleSearchRequest, type SearchIndex } from './search.ts';
+import { withIdempotency, type IdempotencyStore } from './idempotency.ts';
 import { isDocPath, type CatalogFileStore, type DocStore } from './storage/doc-store.ts';
 import { moduleJobsFor } from './jobs/module-queues.ts';
 import { deriveContinuityExport, type TestParameters } from '@wirehub/docs';
 import { handleDocumentRequest, DOCUMENT_ROUTES } from './documents.ts';
+import { CUTAWAY_ROUTES, handleCutawayRequest } from './cutaway-art.ts';
 import type { DocumentCache } from './document-cache.ts';
 import { handleDocumentManifest } from './document-manifest.ts';
 import type { PdfEngine } from './render/browser-pdf.ts';
 import { ImportExtrasRefused, parseModuleIoPath, proposalOf, runExporter, runImporter, stageImportExtras, type ModuleIoPath } from './module-io.ts';
-import { batchItemRequest, dryRunAnswer, isDryRun, readBatch } from './batch.ts';
+import { batchItemRequest, dryRunAnswer, isDryRun, readBatch, type BatchRequestItem } from './batch.ts';
+import { routedApiPath, withoutApiVersion } from './canonical-path.ts';
+import { honoursDryRun, isDryRunAnswer } from './dry-run-routes.ts';
 import type { JobService } from './jobs/types.ts';
 import { handleJobRequest, isJobPath, JOB_ROUTES, startImportJob } from './jobs/api.ts';
 import { BOARD_OUTPUT_ROUTES, handleToolOutputsRequest, isToolOutputsPath } from './jobs/board-outputs.ts';
@@ -118,6 +137,8 @@ import type { EventHub } from './events.ts';
 import { handleHistoryRequest, HISTORY_ROUTES } from './history/api.ts';
 import { ASSEMBLY_ROUTES, designUse, handleAssemblyRequest, usedAsSubassemblyRefusal, withDesignLibrary } from './assemblies.ts';
 import { DRAFT_SCOPE, isDraftWrite } from './auth/draft-grant.ts';
+import { CAD_PUBLISH_ROUTES, handleCadPublish, isCadPublishPath } from './cad-publish.ts';
+import { FIT_CONTEXT_ROUTES, handleFitRequest, isFitPath } from './fit-context.ts';
 import type { HistorySource } from './history/source.ts';
 
 /* ------------------------------------------------------------------ *
@@ -186,6 +207,30 @@ export interface WorkbenchDeps {
    * loads its own.
    */
   catalogVersion?: () => Awaitable<string | undefined>;
+  /**
+   * A token that changes whenever anything the catalog holds changes (every record, document and
+   * saved version). Given one, derived list results are kept per token (`storage/read-memo.ts`).
+   */
+  snapshotVersion?: () => Promise<string>;
+  /**
+   * The structure lines the backend keeps (Postgres: `structure_line`, `pg/structure.ts`): where
+   * used, and a parent's stored lines. Each answers undefined while the lines are not current;
+   * absent (the file backend), every read asks the model.
+   */
+  structure?: StructureSource;
+  /**
+   * The attribute index the backend keeps (Postgres: `item_attr`, `pg/item-attrs.ts`): the records
+   * (`<entity kind>\0<slug>`) passing every filter, undefined while the index is not current;
+   * absent (the file backend), `/api/items` filters from the records.
+   */
+  itemAttrs?: { match(filters: readonly AttributeFilter[]): Promise<Set<string> | undefined> };
+  /**
+   * Server search over the backend's indexes (Postgres: `pg/search.ts`), for `GET /api/search`;
+   * absent (the file backend), that route answers 501 and the app filters what it holds.
+   */
+  search?: SearchIndex;
+  /** Stored answers of POSTs sent with an `Idempotency-Key` (Postgres: `pg/idempotency.ts`); absent, the header is ignored. */
+  idempotency?: IdempotencyStore;
   /**
    * Bytes by content address (`GET /api/blobs/:sha`, plan §5.3): any blob the
    * catalog names — uploads, saved artwork, depiction files. Absent → 501.
@@ -311,6 +356,10 @@ export interface WorkbenchDeps {
   unitTests?: UnitTestStore;
   /** dated supplier offers (`/api/inventory/offers`, `sourcing/offers.ts`); absent → those routes answer 501 */
   offers?: OfferStore;
+  /** change orders and deviations (`/api/changes/…`, `changes/`); absent → the routes answer 501 */
+  changes?: ChangeStore;
+  /** set only inside a change order's release (`changes/release.ts`): the release steps record it and accept it for an approval */
+  changeRelease?: { number: string };
   /** now, epoch ms, for lease times (injected by tests) */
   lockClock?: () => number;
   /** what changed, for `GET /api/events` (`events.ts`); absent → no stream */
@@ -611,6 +660,10 @@ function readMoveBody(
  * second, richer listing shape for one caller.
  */
 async function getDesigns(deps: WorkbenchDeps): Promise<ApiResponse> {
+  return memoised(deps, 'designs', () => designList(deps));
+}
+
+async function designList(deps: WorkbenchDeps): Promise<ApiResponse> {
   const db = await deps.loadDb();
   let wireVendors: Record<string, string> | undefined;
   try {
@@ -678,6 +731,9 @@ async function getDesigns(deps: WorkbenchDeps): Promise<ApiResponse> {
     return {
       ...entry,
       ...(release.basedOnRev === undefined ? {} : { rev: release.basedOnRev }),
+      ...(release.basedOnLabel === undefined ? {} : { revLabel: release.basedOnLabel }),
+      ...(release.basedOnReleased === undefined ? {} : { revReleased: release.basedOnReleased }),
+      ...(release.releasedLabel === undefined ? {} : { releasedLabel: release.releasedLabel }),
       unreleased: release.unreleased,
     };
   }
@@ -697,7 +753,7 @@ async function getDesign(deps: WorkbenchDeps, id: DesignId): Promise<ApiResponse
  * anything, and refuse with 409 the moment it disagrees. A caller that sends
  * nothing is refused with 428: it cannot know what it would overwrite.
  */
-async function putDesign(deps: WorkbenchDeps, id: DesignId, body: unknown, ifMatch: string | undefined): Promise<ApiResponse> {
+async function putDesign(deps: WorkbenchDeps, id: DesignId, body: unknown, ifMatch: string | undefined, user?: StudioUser): Promise<ApiResponse> {
   // a design a pack ships is the pack's: fork (duplicate) to edit
   const origin = await packOwnerOf(deps, `designs/${id}.json`, id);
   if (origin !== undefined) return packRecordRefusal('design', id, origin, `POST /api/designs/${id}/duplicate copies it under a new id of your own.`);
@@ -714,6 +770,8 @@ async function putDesign(deps: WorkbenchDeps, id: DesignId, body: unknown, ifMat
   if (current === undefined) return notFound(id);
   const guard = checkIfMatch(ifMatch, contentETag(current), 'design', id);
   if (guard !== undefined) return guard;
+  const move = refuseLifecycleMove(`The design '${id}'`, current, parsed.design, user);
+  if (move !== undefined) return move;
 
   const checked = await validated(deps, parsed.design);
   if ('refusal' in checked) return checked.refusal;
@@ -726,10 +784,11 @@ async function putDesign(deps: WorkbenchDeps, id: DesignId, body: unknown, ifMat
   const saved = stored ?? parsed.design;
   const subject = { kind: 'design', id, label: saved.label };
   const pn = pnAssignedEvent(subject, 'productRef', current.productRef, saved.productRef);
+  const moved = lifecycleEvent(subject, current, saved);
   return {
     ...ok(stored, 200, stored === undefined ? undefined : { ETag: contentETag(stored), ...findingsHeader(checked.findings) }),
     ...(changes.length === 0 ? {} : { changes }),
-    events: [{ type: 'design.saved', subject, summary: { action: 'updated', changes: clip(changes), instances: instanceCounts(saved), joints: saved.joints.length } }, ...(pn === undefined ? [] : [pn])],
+    events: [{ type: 'design.saved', subject, summary: { action: 'updated', changes: clip(changes), instances: instanceCounts(saved), joints: saved.joints.length } }, ...(pn === undefined ? [] : [pn]), ...(moved === undefined ? [] : [moved])],
   };
 }
 
@@ -812,6 +871,9 @@ async function renameDesign(deps: WorkbenchDeps, id: DesignId, body: unknown, if
   if (move.newId !== id && ((await deps.versions?.revisions(move.newId))?.length ?? 0) > 0) {
     return fail(409, `'${move.newId}' still has saved versions from an earlier design.`, 'Choose a different id.');
   }
+  // the inventory follows the rename once it has committed (`inventory/design-ids.ts`); it never merges two designs' stock
+  const held = move.newId === id ? undefined : await inventoryRecordsOf(deps, move.newId);
+  if (held !== undefined) return fail(409, `The inventory still has ${held} under '${move.newId}' from an earlier design.`, 'Choose a different id.');
   await deps.designs.write(move.newId, renamed);
   if (move.newId !== id) {
     await deps.designs.remove(id);
@@ -854,6 +916,9 @@ async function deleteDesign(deps: WorkbenchDeps, id: DesignId, body: unknown): P
       "Released revisions are kept for good. Set the cable's status to Retired instead.",
     );
   }
+  // stock, builds and batches name the design for good, like its saved revisions
+  const stocked = await inventoryRecordsOf(deps, id);
+  if (stocked !== undefined) return fail(409, `'${id}' has ${stocked} in the inventory, so it cannot be deleted.`, "Inventory records are kept for good. Set the cable's status to Retired instead.");
   await deps.designs.remove(id);
   await deps.drawings?.remove(id);
   return { ...ok({ deleted: id }), events: [{ type: 'design.deleted', subject: { kind: 'design', id }, summary: {} }] };
@@ -1014,8 +1079,14 @@ async function getAssetFile(deps: WorkbenchDeps, id: string): Promise<ApiRespons
  * The router
  * ------------------------------------------------------------------ */
 
-/** Every route, for the `/api` index and for the 404's hint. */
-const ROUTES = [
+/**
+ * Every route, for the `/api` index, the 404's hint and the route table (`api-routes.ts`: the
+ * OpenAPI document, pages, idempotent retries). A new route goes into its module's `*_ROUTES`;
+ * `api-routes.server.test.ts` fails on a route a handler documents but this index leaves out.
+ */
+export const ROUTES = [
+  'GET    /api/openapi.json',
+  'GET    /api/search?q=&type=&lifecycle=&limit=&cursor=',
   'GET    /api/designs',
   'GET    /api/designs/:id',
   'GET    /api/designs/:id/issues',
@@ -1027,6 +1098,8 @@ const ROUTES = [
   ...DESIGN_TAG_ROUTES,
   ...ASSEMBLY_ROUTES,
   'GET    /api/db',
+  'GET    /api/structure/:type/:id',
+  'GET    /api/structure/:type/:id/compare',
   'GET    /api/export',
   'GET    /api/blobs/:sha',
   'POST   /api/batch',
@@ -1034,7 +1107,10 @@ const ROUTES = [
   'PUT    /api/docs/*path',
   'DELETE /api/docs/*path',
   'GET    /api/part-numbers',
+  ...HOME_ROUTES,
+  ...CHANGE_ROUTES,
   ...DOCUMENT_ROUTES,
+  ...CUTAWAY_ROUTES,
   'GET    /api/drawings',
   'GET    /api/drawings/:id',
   'PUT    /api/drawings/:id',
@@ -1048,10 +1124,12 @@ const ROUTES = [
   ...PN_SETTINGS_ROUTES,
   ...RULES_ROUTES,
   ...PROCESSES_ROUTES,
+  ...ITEM_ROUTES,
   ...RESOLVER_ROUTES,
   ...PRODUCT_ROUTES,
   ...REVISION_ROUTES,
   ...ADOPT_ROUTES,
+  ...PINNED_ROUTES,
   ...PROPOSAL_ROUTES,
   ...EXPLORE_ROUTES,
   ...REPRESENTATION_ROUTES,
@@ -1076,6 +1154,8 @@ const ROUTES = [
   ...JOB_ROUTES,
   ...BOARD_OUTPUT_ROUTES,
   ...REPRO_ROUTES,
+  ...CAD_PUBLISH_ROUTES,
+  ...FIT_CONTEXT_ROUTES,
   'ANY    /api/modules/:module/…',
   'POST   /api/modules/:module/_import/:importer',
   'GET    /api/modules/:module/_export/:exporter',
@@ -1086,6 +1166,20 @@ const ROUTES = [
   ...STORE_ROUTES,
   ...VERSION_ROUTES,
   ...LOCK_ROUTES,
+  // answered ahead of this router (hono-adapter.ts, auth/gate.ts) or by a handler without its own list
+  ...DEPICTION_ROUTES,
+  'GET    /api/events',
+  'GET    /api/people/directory',
+  'GET    /api/settings/stores/preview?url=&key=',
+  'GET    /api/settings/stores/key?url=',
+  'GET    /api/settings/stores/check?url=',
+  'GET    /api/settings/branding/fonts',
+  'POST   /api/settings/branding/fonts',
+  'GET    /api/structure/:type/:id/where-used',
+  'GET    /api/structure/:type/:id/rollup?rev=',
+  'GET    /api/structure/:type/:id/bom?rev=&format=',
+  'PUT    /api/modules/:module/_import/:importer?fileName=',
+  'PUT    /api/revisions/:kind/:id',
 ] as const;
 
 /**
@@ -1213,13 +1307,55 @@ export function storeDepsOf(deps: WorkbenchDeps): StoreDeps {
  * This is the thin adapter every host calls; request guards (auth, locks)
  * belong in front of `routeWorkbenchRequest`, here.
  */
-export async function handleWorkbenchRequest(request: ApiRequest, deps: WorkbenchDeps): Promise<ApiResponse> {
-  const response = await dispatchWorkbenchRequest(request, deps);
-  // outbound webhooks: what the request did, once its change set has committed (never fails the request)
-  if (deps.webhooks !== undefined && response.status < 400 && isWriteMethod(request.method) && !isDryRun(request.path)) {
+let table: RouteSpec[] | undefined;
+/** The route table (`api-routes.ts`), built once from the index. */
+export function apiRouteTable(): RouteSpec[] {
+  return (table ??= routeTable(ROUTES));
+}
+
+export async function handleWorkbenchRequest(asked: ApiRequest, deps: WorkbenchDeps): Promise<ApiResponse> {
+  // `/api/v1/…` is `/api/…` (canonical-path.ts): one spelling for every rule below
+  const request = asked.path.startsWith('/api/v1') ? { ...asked, path: withoutApiVersion(asked.path) } : asked;
+  // a POST with an Idempotency-Key: a retry answers the first answer (idempotency.ts)
+  if (request.method.toUpperCase() === 'POST' && request.headers?.['idempotency-key'] !== undefined && !isDryRun(request.path)) {
+    return withIdempotency(request, deps, () => answerWorkbenchRequest(request, deps));
+  }
+  return answerWorkbenchRequest(request, deps);
+}
+
+async function answerWorkbenchRequest(request: ApiRequest, deps: WorkbenchDeps): Promise<ApiResponse> {
+  // `?dryRun=1` on a write that cannot preview: refused, never silently written (dry-run-routes.ts)
+  const askedDryRun = isWriteMethod(request.method) && isDryRun(request.path);
+  if (askedDryRun && !honoursDryRun(request.method, request.path)) {
+    return fail(400, `${request.method.toUpperCase()} ${request.path.split('?')[0] ?? ''} cannot be dry-run.`, 'Nothing was written. Send it without dryRun=1.');
+  }
+  let response = await dispatchWorkbenchRequest(request, deps);
+  // a list asked for a page (`?limit=&cursor=`, pagination.ts); without either it answers whole
+  if (request.method.toUpperCase() === 'GET' && /[?&](limit|cursor)=/.test(request.path)) {
+    const list = matchRoute(apiRouteTable(), 'GET', request.path)?.list;
+    const [rawPath = '', query = ''] = request.path.split('?');
+    if (list !== undefined && !['/api/items', '/api/search'].includes(routedApiPath(rawPath))) response = pageListResponse(response, list, new URLSearchParams(query));
+  }
+  const previewed = askedDryRun && isDryRunAnswer(response.body);
+  if (askedDryRun && !previewed && response.status < 400) console.error(`dry-run-routes.ts lists ${request.method} ${request.path} but it answered as a real write`);
+  // a committed design rename: the inventory's records follow the new id (its own store, so after the commit)
+  if (response.status < 400 && isWriteMethod(request.method) && !previewed && designRenamesOf(response.events).length > 0) {
+    const user = request.user ?? deps.localUser ?? LOCAL_FALLBACK;
+    try {
+      await followDesignRenames(deps, response.events, user.email ?? user.name);
+    } catch (error) {
+      // the catalog has committed: say so, and that the inventory still names the old id
+      console.error('inventory did not follow a design rename', error);
+      response = { ...response, headers: { ...(response.headers ?? {}), 'x-wirehub-warning': 'The design was renamed, but its inventory records still name the old id.' } };
+    }
+  }
+  // outbound webhooks: what the request did, once its change set has committed (never fails the request);
+  // a dry run's answer sends none (a listed route that wrote anyway is announced)
+  if (deps.webhooks !== undefined && response.status < 400 && isWriteMethod(request.method) && !previewed) {
     const path = request.path.split('?')[0] ?? '';
     const pack = isPacksPath(path) || isStorePath(path, request.method) ? packEventOf(request.method.toUpperCase(), path, response.body) : undefined;
-    const events = [...(response.events ?? []), ...(pack === undefined ? [] : [pack])];
+    // items named by type and part number, and structure.changed on a structured release (webhooks/integration.ts)
+    const events = await integrationEvents([...(response.events ?? []), ...(pack === undefined ? [] : [pack])], deps, routeWorkbenchRequest);
     if (events.length > 0) await deps.webhooks.emit(events, { user: request.user ?? deps.localUser ?? LOCAL_FALLBACK }).catch(() => undefined);
   }
   return response;
@@ -1247,15 +1383,23 @@ async function dispatchWorkbenchRequest(request: ApiRequest, deps: WorkbenchDeps
   }
   // a person's own UI preferences: not catalog data, so no unit of work, no history, and every role may write them
   if ((request.path.split('?')[0] ?? '').replace(/\/+$/, '') === '/api/me/prefs') return handlePrefsRequest(request, deps);
+  // the hub's member list for the reviewer picker: with sign-in the gate answers it (auth/gate.ts); a hub without sign-in has none
+  if ((request.path.split('?')[0] ?? '').replace(/\/+$/, '') === '/api/people/directory') {
+    return request.method === 'GET' ? { status: 200, body: { people: [] } } : { status: 405, body: { error: `${request.method} is not something this address accepts.`, hint: 'It answers GET.' } };
+  }
   // workshop inventory: its own transactions, not catalog data (no unit of work, no change set)
   if (isInventoryPath(request.path)) return handleInventoryRequest(request, deps, request.user ?? deps.localUser ?? LOCAL_FALLBACK);
   if (isUnitsPath(request.path)) return handleUnitsRequest(request, deps, request.user ?? deps.localUser ?? LOCAL_FALLBACK);
+  // change orders and deviations: their own rows; a release runs its revisions' release steps in one unit of work (changes/release.ts)
+  if (isChangesPath(request.path)) return handleChangesRequest(request, deps, routeWorkbenchRequest);
   // jobs: a job's state, an import's plan published (§7.5)
   if (isJobPath(request.path)) return handleJobRequest(request, deps);
   // native tool outputs of a board: the run pins the source and enqueues a job (docs/jobs-and-tool-packs.md)
   if (isToolOutputsPath(request.path)) return handleToolOutputsRequest(request, deps);
   // re-run and compare a tool run; portable packages with an offline verifier (repro/api.ts)
   if (isReproPath(request.path)) return handleReproRequest(request, deps);
+  // a CAD publish: each item its own unit of work, under the write lock (cad-publish.ts)
+  if (isCadPublishPath(request.path)) return handleCadPublish(request, deps, routeWorkbenchRequest);
   const io = parseModuleIoPath(request.path);
   if (io !== undefined) return handleModuleIo(request, io, deps);
   const moduleRoute = findModuleRoute(request, deps.modules, deps.jobs, () => deps.runtimeSettings);
@@ -1367,6 +1511,13 @@ async function dispatchWorkbenchRequest(request: ApiRequest, deps: WorkbenchDeps
     const { handlePhotoRewriteCommitted } = await import('./photo-metadata-rewrite.ts');
     return handlePhotoRewriteCommitted(request, deps);
   }
+  // old library revision histories onto the revision engine: one change set, under its own write lock
+  if ((request.path.split('?')[0] ?? '') === '/api/admin/convert-revisions') {
+    const { handleConvertRevisions } = await import('./item-revisions.ts');
+    return handleConvertRevisions(request, deps);
+  }
+  // boards regrouped into items with revisions: dry run, apply, undo, confirm — one change set, under its own write lock
+  if (isRegroupPath(request.path)) return handleRegroup(request, deps);
   // a firmware compile writes its build record in units of work of its own (it finishes later)
   if (isFirmwareCompilePath(request.path, request.method)) return handleFirmwareCompile(request, deps);
   const run = async (): Promise<ApiResponse> => {
@@ -1379,10 +1530,66 @@ async function dispatchWorkbenchRequest(request: ApiRequest, deps: WorkbenchDeps
       await publishCatalog(deps);
       // a settings save applies before its answer is sent (other processes follow the notification)
       if (/^\/api\/settings\/(?:runtime|modules)\//.test(request.path.split('?')[0] ?? '')) await deps.runtimeSettings?.refresh();
+      return await withStoredVersion(request, response, deps);
     }
     return response;
   };
   return isWriteMethod(request.method) ? withWriteLock(run) : run();
+}
+
+/**
+ * A design or definition write answers with the version the next save quotes
+ * (`ETag`). The handler computed it from the record as the request staged it,
+ * but the backend may keep the same facts in another key order (the file
+ * store formats a design its own way), and a GET then reports another version
+ * — so the next save of that record would be refused as a stale write. After
+ * the commit, answer with what a GET reads now, when it holds the same facts.
+ */
+async function withStoredVersion(request: ApiRequest, response: ApiResponse, deps: WorkbenchDeps): Promise<ApiResponse> {
+  if (response.status < 300 && isDesignTagsPath(request.path.split('?')[0]?.split('/').filter((p) => p !== '') ?? [])) return await tagsWithStoredVersions(request, response, deps);
+  if (response.status >= 300 || response.headers?.['ETag'] === undefined) return response;
+  const id = (response.body as { id?: unknown } | null)?.id;
+  const where = /^\/api\/(designs|definitions\/[a-z-]+)(?:\/[^/]+(?:\/(?:duplicate|rename|fork))?)?$/.exec(request.path.split('?')[0] ?? '');
+  if (typeof id !== 'string' || where === null) return response;
+  const { body: _sent, ...rest } = request;
+  const fresh = await routeWorkbenchRequest({ ...rest, method: 'GET', path: `/api/${where[1]}/${encodeURIComponent(id)}` }, deps);
+  const etag = fresh.headers?.['ETag'];
+  if (fresh.status !== 200 || etag === undefined || !isDeepStrictEqual(fresh.body, response.body)) return response;
+  return { ...response, body: fresh.body, headers: { ...response.headers, ETag: etag } };
+}
+
+/**
+ * Bulk tagging answers each changed design's new version — computed, like a
+ * design PUT's, from the staged copy. After the commit, a design whose stored
+ * tags are the ones answered reports the version a GET reads now.
+ */
+async function tagsWithStoredVersions(request: ApiRequest, response: ApiResponse, deps: WorkbenchDeps): Promise<ApiResponse> {
+  const body = response.body as { results?: { id: string; outcome: string; tags?: string[]; etag?: string }[] } | null;
+  if (!Array.isArray(body?.results) || !body.results.some((r) => r.outcome === 'changed' && r.etag !== undefined)) return response;
+  const { body: _sent, ...rest } = request;
+  const results = await Promise.all(body.results.map(async (result) => {
+    if (result.outcome !== 'changed' || result.etag === undefined) return result;
+    const fresh = await routeWorkbenchRequest({ ...rest, method: 'GET', path: `/api/designs/${encodeURIComponent(result.id)}` }, deps);
+    const etag = fresh.headers?.['ETag'];
+    if (fresh.status !== 200 || etag === undefined || !isDeepStrictEqual((fresh.body as { tags?: string[] } | null)?.tags ?? [], result.tags ?? [])) return result;
+    return { ...result, etag };
+  }));
+  return { ...response, body: { ...body, results } };
+}
+
+/**
+ * A batch answers each write's version as its unit of work staged it; after
+ * the commit each design or definition write reports what a GET reads now
+ * (`withStoredVersion`, per item — an item a later one rewrote keeps its own).
+ */
+async function batchWithStoredVersions(batch: { requests: BatchRequestItem[] }, request: ApiRequest, results: { status: number; body: unknown; etag?: string }[], deps: WorkbenchDeps): Promise<{ status: number; body: unknown; etag?: string }[]> {
+  return Promise.all(results.map(async (result, i) => {
+    const item = batch.requests[i];
+    if (result.etag === undefined || item === undefined) return result;
+    const answer = await withStoredVersion(batchItemRequest(item, request), { status: result.status, body: result.body, headers: { ETag: result.etag } }, deps);
+    const etag = answer.headers?.['ETag'];
+    return etag === undefined || etag === result.etag ? result : { ...result, body: answer.body, etag };
+  }));
 }
 
 /**
@@ -1437,12 +1644,12 @@ async function runBatch(request: ApiRequest, deps: WorkbenchDeps): Promise<ApiRe
   const batch = readBatch(request.body);
   if (!batch.ok) return fail(400, batch.error, 'Nothing was written.');
   const scopes = request.user?.apiTokenScopes;
-  if (scopes !== undefined && !scopes.includes('imports') && batch.requests.some((r) => r.path.startsWith('/api/docs/'))) {
+  if (scopes !== undefined && !scopes.includes('imports') && batch.requests.some((r) => routedApiPath(r.path.split('?')[0] ?? '').startsWith('/api/docs/'))) {
     return fail(403, 'The token lacks scope imports.', 'Nothing was written.');
   }
   // a draft-work grant: every request in the batch must be a draft write too
   const draftOnly = scopes !== undefined && !scopes.includes('catalog:write') && scopes.includes(DRAFT_SCOPE);
-  const outside = draftOnly ? batch.requests.findIndex((r) => !isDraftWrite(r.method, r.path) || r.path.startsWith('/api/batch')) : -1;
+  const outside = draftOnly ? batch.requests.findIndex((r) => !isDraftWrite(r.method, r.path) || routedApiPath(r.path.split('?')[0] ?? '').startsWith('/api/batch')) : -1;
   if (outside >= 0) return fail(403, `Request ${outside} is not draft work, and the token is a draft-work grant (drafts:write).`, 'Nothing was written. It creates and edits designs and library items only.');
   const uow = new UnitOfWork(deps);
   const results: { status: number; body: unknown; etag?: string }[] = [];
@@ -1460,7 +1667,8 @@ async function runBatch(request: ApiRequest, deps: WorkbenchDeps): Promise<ApiRe
   const committed = await commitUnit(uow, { method: 'POST', path: '/api/batch', body: { message: batch.message ?? `Batch of ${batch.requests.length} requests` }, ...(request.user === undefined ? {} : { user: request.user }) }, { status: 200, body: { committed: true, results } });
   if (committed.status >= 400) return { status: committed.status, body: { ...(committed.body as object), committed: false, results } };
   if (uow.changes.length > 0) await publishCatalog(deps);
-  return events.length === 0 ? committed : { ...committed, events };
+  const stored = uow.changes.length === 0 ? committed : { ...committed, body: { ...(committed.body as object), results: await batchWithStoredVersions(batch, request, results, deps) } };
+  return events.length === 0 ? stored : { ...stored, events };
 }
 
 /**
@@ -1518,7 +1726,9 @@ export function blobSafetyHeaders(mediaType: string, sha256: string, filename?: 
   return { 'x-content-type-options': 'nosniff' };
 }
 
-export async function routeWorkbenchRequest(request: ApiRequest, deps: WorkbenchDeps): Promise<ApiResponse> {
+export async function routeWorkbenchRequest(asked: ApiRequest, deps: WorkbenchDeps): Promise<ApiResponse> {
+  // `/api/v1/…` is `/api/…` (canonical-path.ts): a batch's requests and in-process callers too
+  const request = asked.path.startsWith('/api/v1') ? { ...asked, path: withoutApiVersion(asked.path) } : asked;
   const method = request.method.toUpperCase();
   const path = request.path.split('?')[0] ?? '';
   const parts = path.split('/').filter((part) => part !== '').map(decodeSegment);
@@ -1532,6 +1742,11 @@ export async function routeWorkbenchRequest(request: ApiRequest, deps: Workbench
       ? ok({ workbench: 'wirehub', routes: ROUTES })
       : methodNotAllowed(method, ['GET']);
   }
+
+  if (head === 'openapi.json' && id === undefined) {
+    return method === 'GET' ? ok(openApiDocument(apiRouteTable(), (runtimeEnv(deps)['WIREHUB_VERSION'] ?? '') === '' ? {} : { version: runtimeEnv(deps)['WIREHUB_VERSION'] as string })) : methodNotAllowed(method, ['GET']);
+  }
+  if (head === 'search' && id === undefined) return method === 'GET' ? await handleSearchRequest(request, deps) : methodNotAllowed(method, ['GET']);
 
   const user = request.user ?? deps.localUser ?? LOCAL_FALLBACK;
   if (head === 'representations') return handleRepresentationRequest(request, parts, deps);
@@ -1596,6 +1811,11 @@ export async function routeWorkbenchRequest(request: ApiRequest, deps: Workbench
     return method === 'GET' ? ok(await deps.loadDb()) : methodNotAllowed(method, ['GET']);
   }
 
+  if ((head === 'designs' && action === 'cutaway') || (head === 'definitions' && id === 'wires' && parts[4] === 'cutaway')) {
+    const cutaway = await handleCutawayRequest(method, parts, new URLSearchParams(request.path.split('?')[1] ?? ''), deps);
+    if (cutaway !== undefined) return cutaway;
+  }
+
   if ((head === 'exports' && id === undefined) || (head === 'designs' && (action === 'documents' || action === 'exports')) || (head === 'definitions' && id === 'wires' && parts[4] === 'wire-spec')) {
     const documents = await handleDocumentRequest(method, parts, new URLSearchParams(request.path.split('?')[1] ?? ''), deps, request.headers);
     if (documents !== undefined) return documents;
@@ -1606,6 +1826,7 @@ export async function routeWorkbenchRequest(request: ApiRequest, deps: Workbench
     if (assemblies !== undefined) return assemblies;
   }
 
+  if (head === 'home' && id === undefined) return await handleHomeRequest(method, deps);
   if (head === 'part-numbers' && id === undefined) {
     return method === 'GET' ? await getPartNumbers(deps) : methodNotAllowed(method, ['GET']);
   }
@@ -1623,7 +1844,7 @@ export async function routeWorkbenchRequest(request: ApiRequest, deps: Workbench
 
   // the definition editors live in their own module and answer `undefined`
   // for anything that is not theirs
-  const definitions = await handleDefinitionRequest(method, parts, request.body, deps, ifMatch);
+  const definitions = await handleDefinitionRequest(method, parts, request.body, deps, ifMatch, request.user);
   if (definitions !== undefined) {
     // a new pin or a changed label changes what the tag generator proposes:
     // the commit rebuilds the table with the save (unit-of-work.ts, derivedFor)
@@ -1638,10 +1859,12 @@ export async function routeWorkbenchRequest(request: ApiRequest, deps: Workbench
   if (isWebhooksPath(parts)) return await handleWebhooksRequest(method, parts, request.path, request.body, deps, ifMatch, request.user ?? deps.localUser);
   if (isRulesPath(parts)) return await handleRulesRequest(method, parts, request.body, deps, ifMatch);
   if (isProcessesPath(parts)) return await handleProcessesRequest(method, parts, request.body, deps, ifMatch);
+  if (isItemsPath(parts)) return await handleItemsRequest(request, parts, deps, routeWorkbenchRequest);
   if (isResolverPath(parts)) return await handleResolverRequest(method, parts, request.path, request.body, deps, ifMatch);
   if (isProductsPath(parts)) return await handleProductsRequest(method, parts, request.path, request.body, deps, ifMatch);
   if (isRevisionsPath(parts)) return await handleRevisionsRequest(method, parts, request.body, deps, ifMatch, request.user);
   if (isAdoptPath(parts)) return await handleAdoptRequest(request, parts, deps, routeWorkbenchRequest);
+  if (isPinnedPath(parts)) return await handlePinnedRequest(request, parts, deps, routeWorkbenchRequest);
   if (isDesignTagsPath(parts)) return await handleDesignTagsRequest(request, deps, routeWorkbenchRequest);
   if (isProposalsPath(parts)) return await handleProposalsRequest(method, parts, request.path, request.body, deps, request.user);
   if (isExplorePath(parts)) return await handleExploreRequest(method, parts, request.path, request.body, deps, ifMatch, request.user ?? deps.localUser, routeWorkbenchRequest, request);
@@ -1659,9 +1882,13 @@ export async function routeWorkbenchRequest(request: ApiRequest, deps: Workbench
   const builds = await handleBuildsRequest(method, parts, request.body, deps, ifMatch);
   if (builds !== undefined) return builds;
 
+  // what one part has to fit, read from a saved revision, and the parts bound to its slots (fit-context.ts)
+  if (isFitPath(parts)) return await handleFitRequest(request, parts, deps, routeWorkbenchRequest);
+  // the indented BOM and compare (structure.ts)
+  if (isStructurePath(parts)) return await handleStructureRequest(method, parts, new URLSearchParams(request.path.split('?')[1] ?? ''), deps);
   // the released document manifest of a saved revision (document-manifest.ts)
   if (head === 'designs' && action === 'versions' && rest.length === 2 && rest[1] === 'documents') return await handleDocumentManifest(method, id as string, rest[0] as string, deps);
-  const versions = await handleVersionRequest(method, parts, request.body, deps, user);
+  const versions = await handleVersionRequest(method, parts, request.body, deps, user, request.headers ?? {});
   if (versions !== undefined) return versions;
 
   if (head === 'drawings' && id !== undefined) return await drawingRequest(method, id, action, rest, request.body, deps, ifMatch);
@@ -1685,7 +1912,7 @@ export async function routeWorkbenchRequest(request: ApiRequest, deps: Workbench
 
     if (action === undefined) {
       if (method === 'GET') return await getDesign(deps, id);
-      if (method === 'PUT') return await putDesign(deps, id, request.body, ifMatch);
+      if (method === 'PUT') return await putDesign(deps, id, request.body, ifMatch, request.user);
       if (method === 'DELETE') return await deleteDesign(deps, id, request.body);
       return methodNotAllowed(method, ['GET', 'PUT', 'DELETE']);
     }

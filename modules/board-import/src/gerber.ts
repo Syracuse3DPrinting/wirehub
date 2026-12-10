@@ -18,6 +18,7 @@
  */
 
 import { n } from './art.ts';
+import { ImportLimitError, MAX_LAYER_SHAPES, MAX_OUTLINE_VERTICES, MAX_POLYGON_VERTICES, MAX_STEP_REPEAT_COPIES } from './limits.ts';
 import type { Point } from './kicad.ts';
 
 /** One drawn element, already SVG: dark (adds) or clear (erases) in its layer. */
@@ -162,9 +163,16 @@ function circlePath(c: Point, r: number): string {
   return `M${n(o.x - r)} ${n(o.y)}a${n(r)} ${n(r)} 0 1 0 ${n(2 * r)} 0a${n(r)} ${n(r)} 0 1 0 ${n(-2 * r)} 0Z`;
 }
 
+/** A vertex count read from the file, held to `max` (an absurd count is refused rather than looped over). */
+function vertexCount(raw: number, max: number, what: string): number {
+  const count = Math.round(raw);
+  if (count > max) throw new ImportLimitError(`a ${what} has ${Number.isFinite(count) ? count : 'endless'} vertices; at most ${max} are read`);
+  return count;
+}
+
 function regularPolygon(c: Point, diameter: number, vertices: number, rotation: number): Point[] {
   const pts: Point[] = [];
-  const count = Math.max(3, Math.round(vertices));
+  const count = Math.max(3, vertexCount(vertices, MAX_POLYGON_VERTICES, 'polygon aperture'));
   for (let k = 0; k < count; k++) {
     const t = ((rotation + (360 * k) / count) * Math.PI) / 180;
     pts.push({ x: c.x + (diameter / 2) * Math.cos(t), y: c.y + (diameter / 2) * Math.sin(t) });
@@ -287,6 +295,12 @@ export function plotGerber(text: string): LayerPlot {
       plot.warnings.push(w);
     }
   };
+  /** refuse a layer whose macros or step-and-repeat expand past MAX_LAYER_SHAPES */
+  const budget = (adding = 0): void => {
+    if (plot.elements.length + plot.strokes.length + adding > MAX_LAYER_SHAPES) {
+      throw new ImportLimitError(`this Gerber layer expands to more than ${MAX_LAYER_SHAPES.toLocaleString('en')} shapes; it is damaged or built to exhaust memory`);
+    }
+  };
   const grow = (x: number, y: number, r = 0): void => {
     const b = plot.bounds;
     const yy = -y;
@@ -316,6 +330,7 @@ export function plotGerber(text: string): LayerPlot {
     const elements = plot.elements.slice(block.el);
     const flashes = plot.flashes.slice(block.fl);
     const strokes = plot.strokes.slice(block.st);
+    budget((block.nx * block.ny - 1) * (elements.length + strokes.length));
     for (let ix = 0; ix < block.nx; ix++) {
       for (let iy = 0; iy < block.ny; iy++) {
         if (ix === 0 && iy === 0) continue;
@@ -344,6 +359,7 @@ export function plotGerber(text: string): LayerPlot {
     return (negative ? -value : value) * scale;
   };
   const emit = (svg: string): void => {
+    budget(1);
     plot.elements.push({ dark, svg });
   };
   const flashPlain = (ap: Aperture, at: Point, polarity: boolean): void => {
@@ -415,13 +431,15 @@ export function plotGerber(text: string): LayerPlot {
         continue;
       }
       const p = statement.primitive!;
+      budget(1);
       const v = p.args.map((e) => e(vars));
+      const outline = p.code === 4 ? vertexCount(v[1] ?? 0, MAX_OUTLINE_VERTICES, 'macro outline') : 0;
       // lengths are in the file's units: millimetres from here on (rotations, vertex counts and exposure are not lengths)
       const unit = ap.unit ?? 1;
       if (unit !== 1) {
         const lengths: number[] =
           p.code === 1 ? [1, 2, 3] : p.code === 2 || p.code === 20 ? [1, 2, 3, 4, 5] : p.code === 21 || p.code === 22 ? [1, 2, 3, 4] : p.code === 5 ? [2, 3, 4] : p.code === 7 ? [0, 1, 2, 3, 4] : [];
-        if (p.code === 4) for (let k = 2; k < 2 + 2 * (Math.round(v[1] ?? 0) + 1); k++) lengths.push(k);
+        if (p.code === 4) for (let k = 2; k < 2 + 2 * (outline + 1); k++) lengths.push(k);
         for (const k of lengths) if (v[k] !== undefined) v[k] = v[k]! * unit;
       }
       // the thermal (7) has no exposure argument: it is always dark
@@ -472,7 +490,7 @@ export function plotGerber(text: string): LayerPlot {
           break;
         }
         case 4: {
-          const count = Math.round(v[1] ?? 0);
+          const count = outline;
           const pts: Point[] = [];
           for (let k = 0; k <= count; k++) pts.push({ x: v[2 + 2 * k] ?? 0, y: v[3 + 2 * k] ?? 0 });
           const rotation = v[2 + 2 * (count + 1)] ?? 0;
@@ -623,7 +641,7 @@ export function plotGerber(text: string): LayerPlot {
         else {
           const nx = Number(m[1] ?? 1);
           const ny = Number(m[2] ?? 1);
-          if (nx * ny > 100_000) warn(`step-and-repeat of ${nx} x ${ny} is too large and is not applied`);
+          if (nx * ny > MAX_STEP_REPEAT_COPIES) warn(`step-and-repeat of ${nx} x ${ny} is too large and is not applied`);
           else if (nx * ny > 1) sr = { nx, ny, dx: Number(m[3] ?? 0) * scale, dy: Number(m[4] ?? 0) * scale, el: plot.elements.length, fl: plot.flashes.length, st: plot.strokes.length };
         }
       } else if (first.startsWith('LM')) {

@@ -18,11 +18,13 @@ import { StoreBrowser } from '../modules/StoreBrowser.tsx';
 import { useModules } from '../modules/ModulesContext.tsx';
 import { ModulePanels } from '../modules/slots.tsx';
 import { effectivePlacement } from '../modules/placement.ts';
+import { useIsNarrow } from '../hooks/useIsNarrow.ts';
 import { extensionsRoute } from '../router.tsx';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
 import { useStudio } from '../studio-context.tsx';
 import type { ModuleRegistry } from '@wirehub/modules';
-import { allowedRailModules } from '../modules.browser.ts';
+import { allowedRailModules, builtinModules } from '../modules.browser.ts';
+import { codeModulesKey, fetchCodeModules, setModuleEnabled } from '../code-modules.browser.ts';
 import { CodeModulesSettings } from './CodeModulesSettings.tsx';
 import { StoreSourcesSettings } from './StoreSourcesSettings.tsx';
 import { ModuleSettings } from './ModuleSettings.tsx';
@@ -41,6 +43,20 @@ function BuiltinModules(): JSX.Element {
   const hub = useQuery({ queryKey: hubKey, queryFn: () => fetchHub(), retry: false, staleTime: Infinity });
   const owner = studio.me === undefined || studio.me.role === undefined || studio.me.role === 'owner';
   const chosen = hub.data?.railModules ?? [];
+  // the built-ins an owner may switch off (suppliers, FX rates, standard work) and which are off now
+  const code = useQuery({ queryKey: codeModulesKey, queryFn: async () => { const out = await fetchCodeModules(); return out.ok ? out.value : undefined; }, retry: false });
+  const switchable = code.data?.switchable ?? [];
+  const off = code.data?.off ?? [];
+  const setOn = async (id: string, on: boolean): Promise<void> => {
+    const out = await setModuleEnabled(id, on);
+    if (!out.ok) {
+      toast.error(out.message, out.hint === undefined ? undefined : { description: out.hint });
+      return;
+    }
+    await client.invalidateQueries({ queryKey: codeModulesKey });
+  };
+  // the modules this hub runs, and a switched-off built-in the running registry no longer holds
+  const listed = [...registry.modules, ...builtinModules.filter((b) => off.includes(b.id) && !registry.modules.some((m) => m.id === b.id))];
   const setRail = async (id: string, on: boolean): Promise<void> => {
     const next = on ? [...new Set([...chosen, id])] : chosen.filter((m) => m !== id);
     const out = await saveRailModules(next);
@@ -53,8 +69,9 @@ function BuiltinModules(): JSX.Element {
   return (
     <section className="cs-ext-section" data-testid="builtin-modules">
       <h2>Built-in modules</h2>
-      {registry.modules.length === 0 ? <p className="text-faint">No modules are built into this hub.</p> : null}
-      {registry.modules.map((m) => {
+      {listed.length === 0 ? <p className="text-faint">No modules are built into this hub.</p> : null}
+      {listed.map((m) => {
+        const isOff = off.includes(m.id);
         const panels = registry.panels('settings').filter((p) => p.module === m.id);
         const routes = registry.routes().filter((r) => r.module === m.id);
         // the pages a module declared for this list (`extensions`, `settings`; an unallowed `rail` falls back here)
@@ -62,9 +79,22 @@ function BuiltinModules(): JSX.Element {
         const wantsRail = routes.some((r) => r.placement === 'rail');
         return (
           <div key={m.id} className="border-b border-line pb-3" data-module={m.id}>
-            <h3 className="m-0 text-sm font-medium">
-              {m.label} <span className="text-faint">{m.version}{m.license === undefined ? '' : ` · ${m.license}`}</span>
-            </h3>
+            <div className="flex items-center gap-3">
+              <h3 className="m-0 text-sm font-medium">
+                {m.label} <span className="text-faint">{m.version}{m.license === undefined ? '' : ` · ${m.license}`}</span>
+              </h3>
+              {switchable.includes(m.id) ? (
+                <Switch
+                  label={isOff ? 'Off' : 'On'}
+                  checked={!isOff}
+                  disabled={!owner}
+                  onCheckedChange={(on) => void setOn(m.id, on)}
+                  aria-label={`${m.label} on`}
+                />
+              ) : null}
+            </div>
+            {isOff ? null : (
+            <>
             {pages.length === 0 ? null : (
               <nav aria-label={`${m.label} pages`} className="my-1 flex flex-wrap gap-2" data-testid={`module-pages-${m.id}`}>
                 {pages.map((page) => (
@@ -87,11 +117,13 @@ function BuiltinModules(): JSX.Element {
               </div>
             ) : null}
             {panels.length === 0 ? null : <ModulePanels registry={onlyModule(registry, m.id)} slot="settings" context={{ db: studio.db, readOnly: false }} />}
+            </>
+            )}
           </div>
         );
       })}
       {/* settings of modules that are not built in (a runtime code module) */}
-      <ModuleSettings except={registry.modules.map((m) => m.id)} quiet />
+      <ModuleSettings except={[...new Set([...registry.modules, ...builtinModules].map((m) => m.id))]} quiet />
     </section>
   );
 }
@@ -100,6 +132,9 @@ export function ExtensionsRoute(): JSX.Element {
   const search = extensionsRoute.useSearch();
   const navigate = useNavigate();
   const tab = search.tab ?? 'browse';
+  const phone = useIsNarrow();
+  /** phones never change what is installed or trusted: those tabs are read-only there */
+  const phoneNote = phone ? <p className="m-0 mb-2 text-xs text-faint" data-testid="phone-readonly">Read-only on a phone. Open WireHub on a larger screen to change this.</p> : null;
   return (
     <Page testId="extensions">
       <RouteHeader title="Extensions" />
@@ -113,12 +148,18 @@ export function ExtensionsRoute(): JSX.Element {
           <StoreBrowser {...(search.q === undefined ? {} : { initialQuery: search.q })} {...(search.pack === undefined ? {} : { openPack: search.pack })} />
         </TabPanel>
         <TabPanel value="installed" className="min-h-0 flex-1 overflow-auto p-4">
-          <PacksPanel />
-          <CodeModulesSettings />
-          <BuiltinModules />
+          {phoneNote}
+          <fieldset disabled={phone} className="m-0 min-w-0 border-0 p-0">
+            <PacksPanel />
+            <CodeModulesSettings />
+            <BuiltinModules />
+          </fieldset>
         </TabPanel>
         <TabPanel value="sources" className="min-h-0 flex-1 overflow-auto p-4">
-          <StoreSourcesSettings />
+          {phoneNote}
+          <fieldset disabled={phone} className="m-0 min-w-0 border-0 p-0">
+            <StoreSourcesSettings />
+          </fieldset>
         </TabPanel>
       </Tabs>
     </Page>

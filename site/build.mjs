@@ -8,6 +8,7 @@
 //   node site/build.mjs [outDir]
 //   node site/build.mjs store-page <out.html> [--name <store name>]   (the page alone, for third-party stores)
 //   node site/build.mjs docs-index <out.json>   (the titles-and-headings index the app's command palette ships)
+//   node site/build.mjs docs-pages <out.json>   (every page's article, for the app's in-app help reader)
 //
 // Every page carries the shared shell (header, nav, footer) and is one self-contained file.
 // The generator embeds, at build time, the repository's compose.yaml (the template
@@ -23,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 import { Resvg } from '@resvg/resvg-js';
 
-import { buildDocsSite, docsAssets, docsIndexJson, fontAssets, mediaAssets, sharedCss, themeScript } from './docs.mjs';
+import { buildDocsSite, docsAssets, docsIndexJson, docsPagesJson, fontAssets, mediaAssets, sharedCss, themeScript } from './docs.mjs';
 
 const site = dirname(fileURLToPath(import.meta.url));
 const root = join(site, '..');
@@ -283,6 +284,8 @@ if (isMain) {
     write(args[1], buildStorePage({ shell: 'plain', name: nameAt > 0 ? args[nameAt + 1] : 'Module store' }));
   } else if (args[0] === 'docs-index') {
     write(args[1], docsIndexJson(root, docsShell(root)));
+  } else if (args[0] === 'docs-pages') {
+    write(args[1], docsPagesJson(root, docsShell(root)));
   } else {
     const out = args[0] ?? join(site, 'dist');
     for (const [path, contents] of buildSite()) write(join(out, path), contents);

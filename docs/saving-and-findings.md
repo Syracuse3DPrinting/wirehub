@@ -11,7 +11,7 @@ Every finding falls in one of three classes (`packages/model/src/save-policy.ts`
 | --- | --- | --- |
 | (a) Representation integrity | two parts or records under one id, a sub-assembly that places itself, a malformed field, two builds under one key | the save is refused, nothing is written |
 | (b) Design finding | unknown definition, missing pin or port, open shield, a shop rule's error, no source yet | saved with the work; the response carries `X-WireHub-Findings`, the Issues panel and record chips show them |
-| (c) Release criterion | any error at release or publication | the deliberate release (or pack publication) refuses |
+| (c) Release criterion | any error at release or publication | the deliberate release (Release, submit or approve) names them and goes ahead only with an explicit acknowledgement (`acknowledge: true`, kept in the history); a pack publication refuses |
 
 Authorization, stale-write protection (`If-Match`), upload and path safety, signed packs and
 inventory ledger rules (no negative stock, no receipt of nothing) are integrity checks and are
@@ -34,7 +34,7 @@ unchanged.
 | Board proposal accepted | refused when no part number could be suggested | creates the board with an empty number |
 | Firmware projects | empty `src` | allowed; the response lists `findings`, the page says "not said yet" |
 | Enclosures, knowledge notes and projects, inventory | (already advisory, or ledger/shape checks only) | unchanged |
-| Saved versions and release | — | unchanged: a version keeps its findings, a release refuses on errors |
+| Saved versions and release | — | a version keeps its findings; saving never releases. Release is its own recorded step (Release with approvals off, approving with them on): it names the errors, unreleased pins and parts still Draft (a warning) and needs an acknowledgement; a released version never changes (`specs/design-versions.md` §5) |
 | Depiction anchors and guides, packs | path, terminal-key and signature checks | unchanged (integrity) |
 
 Not changed yet: a connector body still needs a gender (the record type has no "unknown"

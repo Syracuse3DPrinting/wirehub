@@ -52,7 +52,7 @@ export function designRanks(
   design: CableDesign,
   alias: ReadonlyMap<string, string> = new Map(),
   /**
-   * Parts wires pass *through* (a breakout mould, `moulds.ts`): what joins
+   * Parts wires pass *through* (a breakout mold, `molds.ts`): what joins
    * them on an `out:` terminal lies on their far side, not their cable side.
    */
   passThrough: ReadonlySet<string> = new Set(),
@@ -102,7 +102,7 @@ export function designRanks(
     const toSegment = isSegment(to);
     if (!fromSegment && toSegment) {
       // the wire lies on the part's cable side, its end facing back at the part —
-      // or, leaving a mould, on its far side
+      // or, leaving a mold, on its far side
       const out = passThrough.has(from) && link.mine.terminal.startsWith('out:');
       const t = ((toward.get(from) ?? 1) * (out ? -1 : 1)) as Dir;
       const end = link.other.end ?? 'a';

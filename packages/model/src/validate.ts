@@ -5,6 +5,11 @@
  * `Issue`. `resolveTerminal` is the foundation every derived view uses.
  */
 
+import { spell } from './spelling.ts';
+import { isLifecycleState, LIFECYCLE_STATES, lifecycleOf } from './items.ts';
+import { pinBondIssues } from './pin-bonds.ts';
+import { removedPinIssues } from './removed-pins.ts';
+import { ringColorIssues } from './ring-color.ts';
 import { MAX_DESIGN_TAGS, isDesignTag } from './design-tags.ts';
 import { deviceLayoutProblems } from './device.ts';
 import { humanizeIssue, terminalName, endName } from './names.ts';
@@ -17,6 +22,7 @@ import {
   findWire,
   DESIGN_KINDS,
   DESIGN_STATUSES,
+  INTEGRATED_CONNECTOR_FITTINGS,
   LAY_ARRANGEMENT_RING_COUNT,
   pigtailIdOf,
   pigtailTerminal,
@@ -35,7 +41,7 @@ import { stockMarksUnused } from './signals.ts';
 import { compatibilityIssues } from './compat.ts';
 import { railIssues } from './rail-check.ts';
 import { cavityIssues, terminationDbIssues } from './crimp.ts';
-import { pnDuplicateIssues } from './part-number-health.ts';
+import { makerDuplicateIssues, pnDuplicateIssues } from './part-number-health.ts';
 import { benchRuleProblems } from './bench-types.ts';
 import { ruleIssuesForDesign, ruleIssuesForLibrary } from './rules.ts';
 import { declaredProcessIssues, processLibraryIssues } from './processes.ts';
@@ -44,9 +50,13 @@ import { breakoutFates, breakoutIssues, inScope, segmentElectricalPaths } from '
 import { viaText } from './link-elements.ts';
 import { parseSubassemblyPortId, placedDesign, portsOfSubassembly, subassemblyIssues, type SubassemblyPort } from './subassemblies.ts';
 import { recordMetaIssues } from './provenance.ts';
+import { moldIssues } from './mold.ts';
+import { stockFactIssues } from './stock-facts.ts';
+import { connectorGeometryIssues } from './connector-geometry.ts';
 import { validateVocab, vocabEntry, vocabReferenceIssues } from './vocab.ts';
 import { validateInterfaces } from './interfaces.ts';
 import { validateKits } from './kits.ts';
+import { validateItems } from './generic-items.ts';
 import { deviceLibraryIssues } from './devices.ts';
 import { recipeIssues } from './cable-recipe.ts';
 import { productIssues, routeIssues, sourcingShapeIssues } from './products.ts';
@@ -76,6 +86,9 @@ import {
  * Canonical, stable string form of a terminal reference:
  * `w1:core-red.center@a`, `j1:6`, `u1:scart.15`.
  */
+
+/** A reference designator as a board file spells it: `R12`, `U3`, `J1A`, `TP_GND`. */
+const REFDES = /^[A-Za-z][A-Za-z0-9_.+-]{0,31}$/;
 export function terminalKey(ref: TerminalRef): string {
   return ref.end === undefined
     ? `${ref.instance}:${ref.terminal}`
@@ -654,6 +667,7 @@ export function validateDb(db: Db, options: { scheme?: PartNumberScheme } = {}):
   const issues: Issue[] = [];
   // the same number on two different parts (a connector and its own body are one part)
   issues.push(...pnDuplicateIssues(db, options.scheme));
+  issues.push(...makerDuplicateIssues(db));
 
   const groups: { label: string; ids: string[] }[] = [
     { label: 'connectors', ids: db.connectors.map((r) => r.id) },
@@ -684,6 +698,7 @@ export function validateDb(db: Db, options: { scheme?: PartNumberScheme } = {}):
     // a draft record may not know its family yet: unknown, said once, never guessed
     if (!connector.family) issues.push(issue('missing-family', `connector '${connector.id}' does not say what family it belongs to`, `connectors/${connector.id}`, 'warning'));
     issues.push(...recordMetaIssues(connector, `connectors/${connector.id}`));
+    issues.push(...connectorGeometryIssues(connector, `connectors/${connector.id}`));
     for (const id of duplicateIds(connector.pins.map((p) => p.id))) {
       issues.push(
         issue(
@@ -713,6 +728,7 @@ export function validateDb(db: Db, options: { scheme?: PartNumberScheme } = {}):
     const where = `wires/${wire.id}`;
     if (!wire.src) issues.push(missingSrc(where));
     issues.push(...recordMetaIssues(wire, where));
+    issues.push(...stockFactIssues(wire, where));
     for (const dupe of duplicateSiblingIds(wire.structure)) {
       issues.push(
         issue(
@@ -786,6 +802,24 @@ export function validateDb(db: Db, options: { scheme?: PartNumberScheme } = {}):
           ),
         );
       }
+      if (integrated.fitted !== undefined && !INTEGRATED_CONNECTOR_FITTINGS.includes(integrated.fitted)) {
+        issues.push(
+          issue(
+            'unknown-connector-fitting',
+            `PCBA '${pcba.id}' says its '${integrated.terminalPrefix}' connector is fitted '${String(integrated.fitted)}' — use 'on-board' or 'separately'`,
+            where,
+          ),
+        );
+      }
+    }
+    if (pcba.unfitted !== undefined) {
+      const refs: unknown = pcba.unfitted;
+      const bad = Array.isArray(refs) ? refs.filter((r) => typeof r !== 'string' || !REFDES.test(r)) : [refs];
+      if (bad.length > 0) {
+        issues.push(issue('pcba-unfitted-invalid', `PCBA '${pcba.id}' unfitted must be reference designators like 'R12' — not ${bad.map((r) => JSON.stringify(r)).join(', ')}`, where));
+      } else {
+        for (const ref of duplicateIds(refs as string[])) issues.push(issue('pcba-unfitted-duplicate', `PCBA '${pcba.id}' lists '${ref}' as unfitted twice`, where));
+      }
     }
     const known = pcbaTerminalIds(pcba, db);
     for (const link of pcba.internalLinks) {
@@ -817,6 +851,12 @@ export function validateDb(db: Db, options: { scheme?: PartNumberScheme } = {}):
   for (const mechanical of db.mechanicals ?? []) {
     if (!mechanical.src) issues.push(missingSrc(`mechanicals/${mechanical.id}`));
     issues.push(...recordMetaIssues(mechanical, `mechanicals/${mechanical.id}`));
+    issues.push(...moldIssues(mechanical, `mechanicals/${mechanical.id}`));
+    // a mold's pair is another mechanical record (a publish stores the record id its item key resolved to)
+    const pair = mechanical.mould?.pairWith;
+    if (pair !== undefined && !(db.mechanicals ?? []).some((m) => m.id === pair)) {
+      issues.push(issue('mould-pair-missing', spell`mold '${mechanical.id}' pairs with '${pair}', which is not a mechanical part in the library`, `mechanicals/${mechanical.id}`, 'warning'));
+    }
   }
 
   // the controlled vocabularies and every tag that points into them (data
@@ -826,6 +866,8 @@ export function validateDb(db: Db, options: { scheme?: PartNumberScheme } = {}):
   // connector bodies and interfaces (data model v2 §1.2)
   issues.push(...validateInterfaces(db));
   issues.push(...validateKits(db));
+  // generic items against their custom types (`generic-items.ts`)
+  issues.push(...validateItems(db));
   // crimp contacts, seals, plugs and tools (`crimp.ts`)
   issues.push(...terminationDbIssues(db));
   // declarative validation rules over the library, and rules that cannot be used (`rules.ts`)
@@ -935,6 +977,11 @@ function rawDesignIssues(design: CableDesign, db: Db): Issue[] {
     );
   }
 
+  const lifecycle: unknown = (design as { lifecycle?: unknown }).lifecycle;
+  if (lifecycle !== undefined && !isLifecycleState(lifecycle)) {
+    issues.push(issue('invalid-status', `design lifecycle '${String(lifecycle)}' is not one of ${LIFECYCLE_STATES.join(', ')}`, 'lifecycle'));
+  }
+
   const tags: unknown = (design as { tags?: unknown }).tags;
   if (tags !== undefined && !(Array.isArray(tags) && tags.length <= MAX_DESIGN_TAGS && tags.every(isDesignTag))) {
     issues.push(issue('invalid-tags', 'tags must be a list of short words (letters, digits, spaces, dash, dot, slash)', 'tags'));
@@ -963,6 +1010,19 @@ function rawDesignIssues(design: CableDesign, db: Db): Issue[] {
 
   // required manufacturing processes declared by hand: malformed refuses a save, an unknown id is a warning (`processes.ts`)
   issues.push(...declaredProcessIssues(design, db));
+
+  // a part that is Obsolete is not to be used: a warning on the working copy (a saved version keeps what it froze)
+  const lists = { connector: db.connectors, segment: db.wires, component: db.components, pcba: db.pcbas } as const;
+  const parts: { id: string; def: string; list: readonly { id: string; label?: string; partNumber?: string; lifecycle?: unknown; status?: string }[] | undefined }[] = [
+    ...designInstances(design).filter((i) => i.kind !== 'subassembly').map((i) => ({ id: i.id, def: i.def, list: lists[i.kind as keyof typeof lists] })),
+    ...(design.instances.mechanical ?? []).map((m) => ({ id: m.id, def: m.def, list: db.mechanicals })),
+  ];
+  for (const p of parts) {
+    const def = p.list?.find((d) => d.id === p.def);
+    if (def !== undefined && lifecycleOf(def as Parameters<typeof lifecycleOf>[0]) === 'obsolete') {
+      issues.push(issue('uses-obsolete', `${p.id} is ${[def.partNumber, def.label].filter(Boolean).join(' ') || def.id}, which is Obsolete: not to be used`, p.id, 'warning'));
+    }
+  }
 
   const device: unknown = (design as { device?: unknown }).device;
   if (device !== undefined) for (const message of deviceLayoutProblems(device)) issues.push(issue('invalid-device', message, 'device'));
@@ -1161,6 +1221,12 @@ function rawDesignIssues(design: CableDesign, db: Db): Issue[] {
   });
 
   issues.push(...pigtailIssues(design, db));
+  // connector pins bonded as one node (`pin-bonds.ts`)
+  issues.push(...pinBondIssues(design, db));
+  // contacts pulled out of a connector (`removed-pins.ts`)
+  issues.push(...removedPinIssues(design, db));
+  // a plug's ring colour, on it or on its mold (`ring-color.ts`)
+  issues.push(...ringColorIssues(design, db));
   issues.push(...breakoutIssues(design, db));
   // other designs placed as sub-assemblies (`subassemblies.ts`)
   issues.push(...subassemblyIssues(design, db));

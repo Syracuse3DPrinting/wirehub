@@ -146,11 +146,12 @@ describe('cable panels and exports', () => {
   });
 
   it('mounts the same panels and exporters over a saved revision (frozen design, read-only)', async () => {
-    const saved = await handleWorkbenchRequest({ method: 'POST', path: '/api/designs/de9-crossover/versions', body: { note: 'First release' } }, deps);
+    const saved = await handleWorkbenchRequest({ method: 'POST', path: '/api/designs/de9-crossover/versions', body: { note: 'First release' }, headers: { 'if-match': '*' } }, deps);
     expect(saved.status, JSON.stringify(saved.body)).toBe(201);
     mount('/cables/de9-crossover?rev=0');
     await waitFor(() => expect(screen.getByTestId('open-id').textContent).toBe('de9-crossover'));
-    expect(screen.getByTestId('version-banner').textContent).toContain('Rev 0');
+    // its label (a save not yet released: Rev 1-dev.1), or its number while the list loads
+    expect(screen.getByTestId('version-banner').textContent).toMatch(/Rev 0|Rev 1-dev\.1/);
     expect(within(screen.getByTestId('inspector-slot')).getByTestId('example-inspector')).toBeTruthy();
     openSlot(screen.getByTestId('documents-slot'));
     expect(within(screen.getByTestId('documents-slot')).getByTestId('example-documents').textContent).toMatch(/Example: \d+ joints/);
@@ -218,9 +219,10 @@ describe('the Library', () => {
     // each kind's list actions: [the Import menu (renders nothing without importers), Browse store]
     expect(screen.queryByTestId('library-import-menu')).toBeNull();
     expect(screen.getByTestId('browse-store')).toBeTruthy();
-    // the record's History is the base's own; no module panel beside it
+    // the record's History is the base's own tab; no module panel beside it
     const detail = await screen.findByTestId('detail');
-    expect(within(detail).getByTestId('history-button')).toBeDefined();
+    const tabs = seen.library?.['detailTabs'] as (r: { kind: string; id: string }) => string[];
+    expect(tabs({ kind: 'components', id: 'r-150' })).toContain('history');
     expect(within(detail).queryByTestId('example-library')).toBeNull();
   });
 });

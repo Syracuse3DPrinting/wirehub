@@ -8,12 +8,14 @@
  * that leaves the stack still says what it belongs to.
  */
 
+import { spell } from '@wirehub/model';
 import { deriveLabels, labelsHtml } from '../exports/labels.ts';
 import { resolveTestParameters, type TestParameters } from '../exports/test-params.ts';
 import { findWire, placedDesign, stockScreens, resolveTerminal, terminalKey, validateDesign, type CableDesign, type Db, endName } from '@wirehub/model';
 import { catalogDepictions, type DepictionSource } from '@wirehub/layout';
 
 import { deriveDrawing, type DrawingFace } from '../drawing/model.ts';
+import { bondLine, removedPinsLine, type Bridge } from './model.ts';
 import { deriveBomSheet, type BomSheet, type BomSheetOptions } from '../bom-sheet.ts';
 import { deriveTestSpec, type Port, type TestSpec } from '../test-spec.ts';
 import { brandSheetCss } from '../drawing/brand-font.ts';
@@ -30,6 +32,7 @@ import { BENCH_STYLESHEET } from './styles.ts';
 import { crimpTableHtml, toolsHtml } from './crimp.ts';
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds, type SuppliedEnd } from '../supplied.ts';
+import { cutWithRuns, runSegmentIds, runsOfTrunk } from '../runs.ts';
 
 export interface BenchSheetOptions extends BomSheetOptions {
   title?: string;
@@ -136,10 +139,19 @@ function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: rea
       )}</td><td class="cs-num">—</td><td class="cs-num"></td><td class="cs-sku"></td></tr>`,
     );
   }
+  // a run through a breakout uncut is cut with its trunk: the trunk's row is longer by the longest run
+  const runIds = runSegmentIds(design, db);
   for (const segment of design.instances.segments) {
-    if (covered.has(segment.id)) continue;
+    if (covered.has(segment.id) || runIds.has(segment.id)) continue;
     const wire = findWire(db, segment.def);
     const isTrunk = segment.id === trunk?.id;
+    const runs = runsOfTrunk(design, db, segment.id);
+    const runNote =
+      runs.ids.length === 0
+        ? ''
+        : runs.longestMm === undefined
+          ? ` — plus the runs out of the breakout (${runs.ids.join(', ')}), length TBD`
+          : ` — incl. ${Math.round(runs.longestMm)} mm run out of the breakout (${runs.ids.join(', ')})`;
     const lengths =
       isTrunk && header.variation !== undefined
         ? [{ pn: header.variation.pn, mm: header.variation.mm }]
@@ -147,10 +159,11 @@ function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: rea
           ? header.variations.map((v) => ({ pn: v.pn, mm: v.mm }))
           : [{ pn: '', mm: segment.lengthMm }];
     for (const length of lengths) {
-      const l = length.mm === undefined ? undefined : lengthFromMm(length.mm);
+      const cut = cutWithRuns(length.mm, runs);
+      const l = cut === undefined ? undefined : lengthFromMm(cut);
       rows.push(
         `<tr><td><span class="cs-check"></span></td><td>${escapeHtml(isTrunk ? 'Trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, ''))}</td><td class="cs-sku">${escapeHtml(wire?.partNumber ?? '—')}</td><td>${escapeHtml(
-          (wire?.label ?? segment.def).replace(/\s*\([^)]*\)\s*$/, ''),
+          `${(wire?.label ?? segment.def).replace(/\s*\([^)]*\)\s*$/, '')}${runNote}`,
         )}</td><td class="cs-num">${escapeHtml(l === undefined ? '—' : `${l.mm} mm`)}</td><td class="cs-num">${escapeHtml(l === undefined ? '' : l.text.replace(/^[\d.]+ mm \(|\)$/g, ''))}</td><td class="cs-sku">${escapeHtml(length.pn)}</td></tr>`,
       );
     }
@@ -246,18 +259,18 @@ function endPage(
     const plugTerms = end.terminations.filter((t) => breakout.plugs.some((p) => p.port.instance === t.instance));
     const jackTerm = end.terminations.find((t) => t.instance === jackPort?.instance);
     const nameOf = (t: Termination): string => `${t.instance} ${design.instances.connectors.find((c) => c.id === t.instance)?.role?.replace(/\s*\(.*$/, '').replace(/:.*$/, '') ?? t.label}`;
-    const plugs = plugTerms.map((t) => ({ term: t, moulded: breakout.plugs.find((p) => p.port.instance === t.instance)?.port.moulded === true, name: nameOf(t) }));
+    const plugs = plugTerms.map((t) => ({ term: t, molded: breakout.plugs.find((p) => p.port.instance === t.instance)?.port.molded === true, name: nameOf(t) }));
     parts.push(
-      `<div class="cs-figwrap"><div class="cs-figwrap__cap">Breakout${plugs.some((p) => p.moulded) ? ' <span class="cs-meta">moulded by the contract manufacturer — pass-through lines run out to premade plugs</span>' : ''}</div>${breakoutFigure(
+      `<div class="cs-figwrap"><div class="cs-figwrap__cap">Breakout${plugs.some((p) => p.molded) ? spell(' <span class="cs-meta">molded by the contract manufacturer — pass-through lines run out to premade plugs</span>') : ''}</div>${breakoutFigure(
         plugs,
-        jackTerm === undefined ? undefined : { term: jackTerm, moulded: false, name: nameOf(jackTerm) },
+        jackTerm === undefined ? undefined : { term: jackTerm, molded: false, name: nameOf(jackTerm) },
         cableSide,
       )}</div>`,
     );
   }
-  // what becomes of every conductor in the mould on this end
-  const moulds = breakoutSection(design, db, side);
-  if (moulds !== '') parts.push(moulds);
+  // what becomes of every conductor in the mold on this end
+  const molds = breakoutSection(design, db, side);
+  if (molds !== '') parts.push(molds);
   for (const [index, term] of end.terminations.entries()) {
     if (inBreakout.has(term.instance)) continue;
     const figure =
@@ -296,10 +309,22 @@ function endPage(
 }
 
 function bridgesHtml(end: BenchEnd): string {
-  const bridges = end.bridges.filter((b) => b.part === undefined);
-  if (bridges.length === 0) return '';
-  return block('Bridges', `<ul class="cs-notes">${bridges.map((b) => `<li><span>${escapeHtml(`${b.from} ↔ ${b.to}`)}${b.note === undefined ? '' : ` <span class="cs-meta">${escapeHtml(b.note)}</span>`}</span></li>`).join('')}</ul>`);
+  const bonds = end.bridges.filter((b) => b.bond !== undefined);
+  const bridges = end.bridges.filter((b) => b.part === undefined && b.bond === undefined);
+  const note = (b: Bridge): string => (b.note === undefined ? '' : ` <span class="cs-meta">${escapeHtml(b.note)}</span>`);
+  const bondHtml =
+    bonds.length === 0
+      ? ''
+      : block('Bonds', `<ul class="cs-notes">${bonds.map((b) => `<li data-bond="${escapeHtml(b.bond!.instance)}"><span>${escapeHtml(bondLine(b))}${note(b)}</span></li>`).join('')}</ul>`);
+  const removed = end.removedPins ?? [];
+  const removedHtml =
+    removed.length === 0
+      ? ''
+      : block('Pins removed', `<ul class="cs-notes">${removed.map((r) => `<li data-removed-pins="${escapeHtml(r.instance)}"><span>${escapeHtml(removedPinsLine(r))}</span></li>`).join('')}</ul>`);
+  const bridgeHtml = bridges.length === 0 ? '' : block('Bridges', `<ul class="cs-notes">${bridges.map((b) => `<li><span>${escapeHtml(`${b.from} ↔ ${b.to}`)}${note(b)}</span></li>`).join('')}</ul>`);
+  return `${removedHtml}${bondHtml}${bridgeHtml}`;
 }
+
 
 function componentsHtml(end: BenchEnd): string {
   const parts = end.bridges.filter((b) => b.part !== undefined);

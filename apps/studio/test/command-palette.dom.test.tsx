@@ -181,7 +181,7 @@ describe('docs results', () => {
     const row = await within(dialog).findByText('Webhooks');
     fireEvent.click(row);
     expect(open).toHaveBeenCalledTimes(1);
-    expect(String(open.mock.calls[0]?.[0])).toMatch(/^https:\/\/formless63\.github\.io\/wirehub\/docs\/reference\/webhooks\//);
+    expect(String(open.mock.calls[0]?.[0])).toMatch(/^\/help\/reference\/webhooks\//);
     expect(open.mock.calls[0]?.[1]).toBe('_blank');
   });
 

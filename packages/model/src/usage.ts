@@ -17,8 +17,10 @@
 
 import { KIT_PART_KINDS, kitsContaining, type KitPartKind } from './kits.ts';
 import type { CableDesign, Db } from './model.ts';
+import type { SnapshotList } from './item-types.ts';
 
-export type UsageKind = 'connectors' | 'components' | 'wires' | 'pcbas' | 'bodies' | 'interfaces' | 'mechanicals' | 'kits';
+/** The library lists a design or another record can use (`item-types.ts`); `items` = custom items, used by kits only. */
+export type UsageKind = SnapshotList | 'items';
 
 export interface DefinitionUse {
   designs: { id: string; label: string }[];
@@ -32,6 +34,7 @@ const KIT_PART_OF: Partial<Record<UsageKind, KitPartKind>> = {
   wires: 'wire',
   pcbas: 'pcba',
   mechanicals: 'mechanical',
+  items: 'item',
 };
 
 type DesignLike = Pick<CableDesign, 'id' | 'label' | 'instances'>;
@@ -57,6 +60,7 @@ function instancesFor(design: DesignLike, kind: UsageKind): readonly { def: stri
     case 'bodies':
     case 'interfaces':
     case 'kits':
+    case 'items':
       return [];
   }
 }

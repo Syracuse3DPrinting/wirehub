@@ -116,13 +116,36 @@ function designUrl(base: string, id: string, action?: string): string {
  * server's 409 body carries an `issues[0].code === 'stale-write'` marker that
  * `studio-context.tsx` reads to show the right toast without guessing from
  * the message text.
+ *
+ * The version a save quotes is the *save base*: the version of the content
+ * the editor's draft was made from. A write moves it (the draft now holds
+ * what was written); a GET does not — a background refetch (window focus, a
+ * live event) may bring someone else's newer save while the draft still holds
+ * the old content, and quoting that newer version would let Save silently
+ * revert their work. A GET hands its version back on the outcome (`etag`);
+ * the caller that seeds a draft from it calls `adopt`.
  */
-export function workbenchPersistence(base = '/api'): PersistenceAdapter {
+export type DesignLoad = Outcome<CableDesign> & { etag?: string };
+export type WorkbenchPersistence = Omit<PersistenceAdapter, 'load'> & {
+  load: (id: string) => Promise<DesignLoad>;
+  /** the draft of `id` is now based on the content with this version */
+  adopt: (id: string, etag: string) => void;
+  /** the version the next save of `id` quotes, if any */
+  baseOf: (id: string) => string | undefined;
+  /** a version this browser has itself saved over — a read still showing it arrived late */
+  superseded: (etag: string) => boolean;
+};
+
+export function workbenchPersistence(base = '/api'): WorkbenchPersistence {
   const versions = new Map<string, string>();
+  const replaced = new Set<string>();
+  // only a write that went through moves the base; a refusal says nothing about the draft
   const remember = (id: string) => (response: Response): void => {
     const etag = response.headers.get('etag');
-    if (etag !== null) versions.set(id, etag);
-    else if (response.status === 404) versions.delete(id);
+    if (!response.ok || etag === null) return;
+    const before = versions.get(id);
+    if (before !== undefined && before !== etag) replaced.add(before);
+    versions.set(id, etag);
   };
   const ifMatchOf = (id: string): Record<string, string> | undefined => {
     const etag = versions.get(id);
@@ -135,7 +158,16 @@ export function workbenchPersistence(base = '/api'): PersistenceAdapter {
       return result.ok ? { ok: true, value: result.value.designs } : result;
     },
 
-    load: (id) => request<CableDesign>(designUrl(base, id), { method: 'GET' }, remember(id)),
+    // a read never moves the save base (see above): its version rides on the outcome
+    load: async (id) => {
+      let etag: string | null = null;
+      const outcome = await request<CableDesign>(designUrl(base, id), { method: 'GET' }, (response) => { etag = response.headers.get('etag'); });
+      return outcome.ok && etag !== null ? { ...outcome, etag } : outcome;
+    },
+
+    adopt: (id, etag) => { versions.set(id, etag); },
+    baseOf: (id) => versions.get(id),
+    superseded: (etag) => replaced.has(etag),
 
     // a save that kept findings says so in a header; the outcome carries it to the save toast (`save-findings.ts`)
     save: (design) =>

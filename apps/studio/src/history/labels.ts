@@ -10,6 +10,8 @@ export interface RecordNames {
   firmware: (id: string) => string | undefined;
   /** a note's or project's title (absent: named from its id) */
   knowledge?: (type: 'note' | 'project', id: string) => string | undefined;
+  /** a board's build file (`pca-00001-rev1`) as its board: part number and revision */
+  buildFile?: (name: string) => string | undefined;
 }
 
 export const NO_NAMES: RecordNames = { design: () => undefined, definition: () => undefined, board: () => undefined, firmware: () => undefined };
@@ -23,7 +25,7 @@ const named_ = (slug: string): string => {
   return text === '' ? text : text[0]!.toUpperCase() + text.slice(1);
 };
 /** a key that is a hash or a uuid (a stored file, a job): never shown in a list */
-const OPAQUE = /^(?:[0-9a-f]{24,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const OPAQUE = /^(?:[0-9a-f]{24,}(?:\.[A-Za-z0-9_=-]+)*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 /** What a touch is, for a person: a type (`Note`, `Design`) and a name, or a file (counted, never named by its hash). */
 export interface TouchMeaning {
@@ -84,7 +86,7 @@ export function touchMeaning(touch: HistoryTouch, names: RecordNames = NO_NAMES)
   if (subject?.type === 'design') return { type: 'Design', name: names.design(subject.id) ?? named_(subject.id) };
   if (subject?.type === 'definition') return { type: named_(definitionNoun(subject.kind)), name: names.definition(subject.kind, subject.id) ?? named_(subject.id), record: subject.id };
   if (subject?.type === 'vocab') return { type: 'List', name: named_(subject.list) };
-  if (subject?.type === 'build') return { type: 'Board build', name: named_(subject.name) };
+  if (subject?.type === 'build') return { type: 'Board build', name: names.buildFile?.(subject.name) ?? subject.name.toUpperCase() };
   if (subject?.type === 'note' || subject?.type === 'project') return { type: subject.type === 'note' ? 'Note' : 'Project', name: names.knowledge?.(subject.type, subject.id) ?? named_(subject.id) };
   if (touch.subject.startsWith('other:definitions:')) {
     const kind = touch.subject.slice('other:definitions:'.length).replace(/\.json$/, '');
@@ -110,6 +112,12 @@ export function touchMeaning(touch: HistoryTouch, names: RecordNames = NO_NAMES)
     if (library !== undefined && LIBRARY[library] !== undefined) return { type: 'Library', name: LIBRARY[library] };
     const cover = /^data\/presentation\/covers\/([a-z]+)\/(.+)\.json$/.exec(full);
     if (cover !== null) return { type: 'Cover', name: names.definition(cover[1], cover[2]!) ?? names.design(cover[2]!) ?? named_(cover[2]!), record: cover[2]! };
+    // a saved revision of a library record (`data/revisions/<list>/<id>/<rev>.json`, or a whole old history `<id>.json`)
+    const revision = /^data\/revisions\/([a-z]+)\/([^/]+?)(?:\/\d+)?\.json$/.exec(full);
+    if (revision !== null) return { type: 'Saved revision', name: names.definition(revision[1], revision[2]!) ?? named_(revision[2]!), record: revision[2]! };
+    // the board items of a list (`docs/board-items.md`)
+    const items = /^data\/pinned-items\/([a-z]+)\.json$/.exec(full);
+    if (items !== null) return { type: 'Board items', phrase: items[1] === 'mechanicals' ? 'mechanical part items' : 'board items' };
     const drawing = /^data\/drawings\/([^/.]+)\.json$/.exec(full);
     if (drawing !== null) return { type: 'Drawing', name: names.design(drawing[1]!) ?? named_(drawing[1]!) };
     for (const [pattern, type] of DOC_TYPES) {
@@ -142,8 +150,22 @@ export function historyTouchLabel(touch: HistoryTouch, names: RecordNames = NO_N
 function verbOf(entry: HistoryEntry, touches: readonly HistoryTouch[]): string {
   if (touches.length > 0 && touches.every((t) => t.op === 'delete')) return 'Deleted';
   if (touches.length > 0 && touches.every((t) => t.op === 'move')) return 'Moved';
-  const m = /^(?:[a-z-]+:\s*)?(create|add|new|import|upload|restore|delete|remove|undo|revert)\b/i.exec(entry.message);
+  const m = /^(?:[a-z-]+:\s*)?(create|add|new|import|upload|restore|delete|remove|undo|revert|submit|approve|reject|release|target|fabricated|correction)\b/i.exec(entry.message);
   switch (m?.[1]?.toLowerCase()) {
+    case 'submit':
+      return 'Submitted for approval:';
+    case 'approve':
+      return 'Approved';
+    case 'reject':
+      return 'Rejected';
+    case 'release':
+      return 'Released';
+    case 'target':
+      return 'Marked a working target of';
+    case 'fabricated':
+      return 'Marked sent for fabrication:';
+    case 'correction':
+      return 'Made a correction of';
     case 'create':
     case 'add':
     case 'new':
@@ -214,10 +236,21 @@ export function historySummary(entry: HistoryEntry, names: RecordNames = NO_NAME
   if (named.length > 0) parts.push(named.slice(0, 2).join(', '));
   if (files > 0) parts.push(named.length === 0 ? plural(files, 'file') : `+${plural(files, 'file')}`);
   if (extra > 0) parts.push(named.length === 0 && files === 0 ? plural(extra, 'record') : `+${extra} more`);
-  if (parts.length === 0) return entry.message;
+  if (parts.length === 0) return messageText(entry.message);
   // an import brings a whole catalog: a count says more than its first file names
   if (!hasBoardFile && verb === 'Imported' && touches.length + (entry.more ?? 0) > 3) return `Imported ${plural(touches.length + (entry.more ?? 0), 'record')}`;
   return `${verb} ${parts.join(' ')}`;
+}
+
+/**
+ * A change that names no record, said from its message: the source prefix (`studio:`) dropped,
+ * a queued job named by its kind (`studio: create job derive` → `Queued job: derive`).
+ */
+export function messageText(message: string): string {
+  const job = /^(?:[a-z-]+:\s*)?create job ([a-z0-9-]+)\s*$/i.exec(message);
+  if (job !== null) return `Queued job: ${title(job[1]!)}`;
+  const text = message.replace(/^[a-z-]+:\s*/i, '').trim();
+  return text === '' ? message : text[0]!.toUpperCase() + text.slice(1);
 }
 
 /** The raw commit text behind a change (its message and body), for a tooltip or a "raw" toggle. */

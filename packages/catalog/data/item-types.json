@@ -1,0 +1,71 @@
+[
+  {
+    "id": "document",
+    "label": "Document",
+    "list": "items",
+    "editor": "generic",
+    "attributes": [
+      {
+        "key": "document-type",
+        "label": "Document type",
+        "kind": "enum",
+        "options": [
+          {
+            "value": "drawing",
+            "label": "Drawing"
+          },
+          {
+            "value": "specification",
+            "label": "Specification"
+          },
+          {
+            "value": "procedure",
+            "label": "Procedure"
+          },
+          {
+            "value": "standard",
+            "label": "Standard"
+          },
+          {
+            "value": "report",
+            "label": "Report"
+          }
+        ]
+      },
+      {
+        "key": "issuing-body",
+        "label": "Issuing body",
+        "kind": "text",
+        "help": "Who issues it: your shop, a customer, a standards body"
+      }
+    ],
+    "files": {
+      "role": "drawing"
+    },
+    "src": "synthetic example: a starter item type of the base, editable or removable"
+  },
+  {
+    "id": "firmware",
+    "label": "Firmware",
+    "list": "items",
+    "editor": "generic",
+    "attributes": [
+      {
+        "key": "target",
+        "label": "Target",
+        "kind": "text",
+        "help": "The board or chip it runs on"
+      },
+      {
+        "key": "version",
+        "label": "Version",
+        "kind": "text",
+        "help": "The version string the image reports"
+      }
+    ],
+    "files": {
+      "role": "firmware"
+    },
+    "src": "synthetic example: a starter item type of the base, editable or removable"
+  }
+]

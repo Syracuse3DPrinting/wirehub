@@ -7,12 +7,13 @@
 
 import { InfoTip } from '../shell/InfoTip.tsx';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type JSX } from 'react';
+import { useRef, useState, type JSX } from 'react';
 import { toast } from 'sonner';
 
 import { previewPnScheme, pnSettingsKey, pnSettingsQuery, savePnSettings, type PnPreview, type PnSchemeOffer } from '../settings.browser.ts';
 import { draftObject, SchemeEditor } from './DeclarativeEditors.tsx';
 import { useStudio } from '../studio-context.tsx';
+import { ChangedElsewhere, useServerDraft } from '../server-draft.tsx';
 import { Button, Input, Textarea } from '@wirehub/editor-react';
 
 /** the generic example (docs/part-numbers.md): <Level><Type>-NNNNNN-VV */
@@ -48,14 +49,12 @@ export function PartNumberSettings(): JSX.Element {
   const isOwner = me?.role === undefined || me.role === 'owner';
   const query = useQuery(pnSettingsQuery);
   const view = query.data;
-  const [text, setText] = useState('');
+  const schemeDraft = useServerDraft(view, (v) => pretty(v.config ?? v.defaults), '');
+  const { draft: text, setDraft: setText, base } = schemeDraft;
   const [samples, setSamples] = useState('');
   const [result, setResult] = useState<PnPreview | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [reviewing, setReviewing] = useState<{ offer: PnSchemeOffer; preview: PnPreview } | undefined>(undefined);
-  useEffect(() => {
-    if (view !== undefined) setText(pretty(view.config ?? view.defaults));
-  }, [view]);
 
   const parse = (): unknown => {
     if (editor.current?.querySelector('[data-invalid-json="true"]')) {
@@ -84,14 +83,15 @@ export function PartNumberSettings(): JSX.Element {
   };
 
   const save = async (scheme: unknown): Promise<void> => {
-    if (view === undefined) return;
+    if (base === undefined) return;
     setBusy(true);
-    const out = await savePnSettings({ scheme }, view.etag);
+    const out = await savePnSettings({ scheme }, base.etag);
     setBusy(false);
     if (!out.ok) {
       toast.error(out.message, { description: out.hint });
       return;
     }
+    schemeDraft.saved();
     client.setQueryData(pnSettingsKey, out.value);
     void client.invalidateQueries({ queryKey: ['studio', 'partNumbers'] });
     toast.success('Saved. Existing numbers are untouched; new proposals follow this scheme.');
@@ -109,14 +109,15 @@ export function PartNumberSettings(): JSX.Element {
   };
 
   const adopt = async (offer: PnSchemeOffer): Promise<void> => {
-    if (view === undefined) return;
+    if (base === undefined) return;
     setBusy(true);
-    const out = await savePnSettings({ adoptFrom: offer.pack }, view.etag);
+    const out = await savePnSettings({ adoptFrom: offer.pack }, base.etag);
     setBusy(false);
     if (!out.ok) {
       toast.error(out.message, { description: out.hint });
       return;
     }
+    schemeDraft.saved();
     client.setQueryData(pnSettingsKey, out.value);
     void client.invalidateQueries({ queryKey: ['studio', 'partNumbers'] });
     setReviewing(undefined);
@@ -139,6 +140,7 @@ export function PartNumberSettings(): JSX.Element {
             {view.effective.immutable ? ', existing numbers never change' : ''}).
             {view.overriddenByModule === true ? ' A module sets the scheme in code; this definition is ignored while it does.' : ''}
           </div>
+          <ChangedElsewhere draft={schemeDraft} what="The scheme" />
           {draftObject(text) === undefined ? <p className="text-faint">Correct the advanced JSON to use the form.</p> : <SchemeEditor value={draftObject(text)!} onChange={(next) => { setText(pretty(next)); setResult(undefined); }} disabled={readOnly} />}
           <details className="mt-2"><summary>Advanced scheme JSON</summary>
             <label className="flex flex-col gap-0.5">

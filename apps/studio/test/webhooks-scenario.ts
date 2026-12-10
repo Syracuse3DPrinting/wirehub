@@ -125,7 +125,7 @@ export async function webhooksScenario(backend: WebhookBackend): Promise<void> {
     actor: { name: 'Olive Owner', email: 'olive@example.com', via: 'session' },
     summary: { action: 'updated' },
     links: { ui: 'https://hub.example.test/cables/de9-crossover', api: 'https://hub.example.test/api/designs/de9-crossover' },
-    fetch: { design: 'https://hub.example.test/api/designs/de9-crossover', exports: { 'bom.csv': 'https://hub.example.test/api/designs/de9-crossover/exports/bom.csv' } },
+    fetch: { design: 'https://hub.example.test/api/v1/designs/de9-crossover', exports: { 'bom.csv': 'https://hub.example.test/api/v1/designs/de9-crossover/exports/bom.csv' } },
   });
   expect(saveEvent.summary.changes.lines.length).toBeGreaterThan(0);
   expect(sent.find((s) => s.json.type === 'part-number.assigned')?.json.summary).toMatchObject({ field: 'productRef', partNumber: 'CBL-77777' });
@@ -133,17 +133,21 @@ export async function webhooksScenario(backend: WebhookBackend): Promise<void> {
   expect(catalogEvent.summary.records).toEqual([{ kind: 'design', key: 'de9-crossover', op: 'put' }]);
   for (const s of sent) expect(verifySignature(secret, s.body, s.headers['x-wirehub-signature'], Math.floor(Date.now() / 1000))).toBe(true);
 
-  // a version: saved (not subscribed) and released (approvals are off, so saving releases)
+  // a version: saved (not subscribed), then released (approvals are off: one Release)
   sent.length = 0;
-  const version = await call('POST', '/api/designs/de9-crossover/versions', { note: 'first release' });
+  const version = await call('POST', '/api/designs/de9-crossover/versions', { note: 'first release' }, OWNER, { 'if-match': '*' });
   expect(version.status, JSON.stringify(version.body)).toBe(201);
+  await settle();
+  expect(sent.map((s) => s.json.type)).not.toContain('version.released');
+  const release = await call('POST', `/api/designs/de9-crossover/versions/${version.body.version.rev}/release`, { acknowledge: true }, OWNER, { 'if-match': '*' });
+  expect(release.status, JSON.stringify(release.body)).toBe(200);
   await settle();
   const versionEvents = sent.map((s) => s.json.type);
   expect(versionEvents).toContain('version.released');
   expect(versionEvents).not.toContain('version.saved');
   const released = sent.find((s) => s.json.type === 'version.released')?.json;
   expect(released.subject.rev).toBe(0);
-  expect(released.fetch.exports['bom.csv']).toBe('https://hub.example.test/api/designs/de9-crossover/exports/bom.csv?rev=0');
+  expect(released.fetch.exports['bom.csv']).toBe('https://hub.example.test/api/v1/designs/de9-crossover/exports/bom.csv?rev=0');
 
   // a receiver that fails twice, then answers: retried with backoff, one delivery of three attempts
   sent.length = 0;

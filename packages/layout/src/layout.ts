@@ -8,6 +8,7 @@
  * declared order — no randomness, no clock, no iteration over unordered sets.
  */
 
+import { spell } from '@wirehub/model';
 import {
   breakoutFates,
   deriveNets,
@@ -95,7 +96,7 @@ import type {
   DiagramEdge,
   DiagramInternalLink,
   DiagramJointDot,
-  DiagramMouldJack,
+  DiagramMoldJack,
   DiagramNote,
   DiagramPigtail,
   DiagramPort,
@@ -696,14 +697,14 @@ export function layoutSchematic(
     let leftEnd: 'a' | 'b' = 'a';
     if (branch !== undefined) {
       leftEnd = branch.hostZone === 'source' ? branch.nearEnd : branch.farEnd;
-      // a leg out of the trunk's destination mould runs on rightwards from it
+      // a leg out of the trunk's destination mold runs on rightwards from it
       if (branch.breakout !== undefined && branch.hostZone === 'dest') leftEnd = branch.nearEnd;
     }
 
     bandPlans.push({
       segmentId,
       def: instance.def,
-      // stops short of the band's far end, where a breakout mould's title can stand
+      // stops short of the band's far end, where a breakout mold's title can stand
       label: fitText(labelParts.join(' · '), M.fontBandLabel, width - 4, 'bold'),
       fullLabel: labelParts.join(' · '),
       ...(instance.role === undefined ? {} : { role: instance.role }),
@@ -784,14 +785,14 @@ export function layoutSchematic(
     ...carried,
   ]);
   // a connector a breakout houses is drawn inside its
-  // mould's own outline (§8b below), never as a block of its own on a lead
+  // mold's own outline (§8b below), never as a block of its own on a lead
   const housedIds = new Set((design.instances.breakouts ?? []).flatMap((b) => b.housed ?? []));
 
   /** the side a block's wires leave toward, from where it sits in the story */
   const cableSideOf = (zone: Zone, id: string): Side => {
     if (zone === 'branch') {
       const branch = topology.branches.find((item) => item.blockIds.includes(id));
-      // a leg out of the trunk's destination mould runs on rightwards, its
+      // a leg out of the trunk's destination mold runs on rightwards, its
       // plugs beyond it facing back at it (the band's far end is on its right)
       if (branch?.breakout !== undefined && branch.hostZone === 'dest') return 'left';
       // a branch's blocks sit beyond its far end: right of a source-side
@@ -1124,23 +1125,23 @@ export function layoutSchematic(
   const leftWidth = leftBlocks.reduce((widest, block) => Math.max(widest, unitWidth(block)), 0);
   const rightWidth = rightBlocks.reduce((widest, block) => Math.max(widest, unitWidth(block)), 0);
 
-  // the trunk's destination breakout mould: it sits on
+  // the trunk's destination breakout mold: it sits on
   // the trunk's end, and its legs run on out of it in the right column, their
   // plugs beyond them
-  const mould = (design.instances.breakouts ?? []).find(
+  const mold = (design.instances.breakouts ?? []).find(
     (b) => b.trunk.segment === topology.trunkId && b.trunk.end === 'b',
   );
-  const isMouldLeg = (band: BandPlan): boolean =>
-    mould !== undefined && topology.branches.some((item) => item.segmentId === band.segmentId && item.breakout === mould.id);
-  const mouldLegs = bandPlans.slice(1).filter(isMouldLeg);
-  const branchBands = bandPlans.slice(1).filter((band) => !isMouldLeg(band));
-  // a connector the mould houses needs room for its own
+  const isMoldLeg = (band: BandPlan): boolean =>
+    mold !== undefined && topology.branches.some((item) => item.segmentId === band.segmentId && item.breakout === mold.id);
+  const moldLegs = bandPlans.slice(1).filter(isMoldLeg);
+  const branchBands = bandPlans.slice(1).filter((band) => !isMoldLeg(band));
+  // a connector the mold houses needs room for its own
   // drawing too — reserved here, before anything downstream is placed off the
-  // mould's width, so its box never has to overflow to fit the jack in later
+  // mold's width, so its box never has to overflow to fit the jack in later
   const housedWidth =
-    mould === undefined || depictionSource === undefined
+    mold === undefined || depictionSource === undefined
       ? 0
-      : (mould.housed ?? []).reduce((widest, id) => {
+      : (mold.housed ?? []).reduce((widest, id) => {
           const instance = design.instances.connectors.find((c) => c.id === id);
           const definition = instance === undefined ? undefined : findConnector(db, instance.def);
           if (definition === undefined) return widest;
@@ -1148,8 +1149,8 @@ export function layoutSchematic(
           const art = connectorArt({ def: definition, facing: 'right', ...(body === undefined ? {} : { body }) });
           return art === undefined ? widest : Math.max(widest, art.width * M.artProfileScale + 2 * M.breakoutInset);
         }, 0);
-  const mouldWidth =
-    mould === undefined ? 0 : Math.max(M.pigtailBracketGap + 3 * M.pigtailSlotPitch + M.pigtailLead + M.breakoutPad, housedWidth);
+  const moldWidth =
+    mold === undefined ? 0 : Math.max(M.pigtailBracketGap + 3 * M.pigtailSlotPitch + M.pigtailLead + M.breakoutPad, housedWidth);
   // the fan corridors widen with the number of runs they carry, so their
   // lanes keep a readable pitch
   const fanRuns = (end: 'a' | 'b'): number =>
@@ -1161,8 +1162,8 @@ export function layoutSchematic(
   const fanGapFor = (runs: number): number =>
     Math.max(M.fanGap, 2 * M.stub + 8 + runs * M.lanePitchMin * 1.4);
   const leftFan = fanGapFor(fanRuns('a'));
-  const throughRuns = mould === undefined ? 0 : mouldLegs.length * 2;
-  const rightFan = fanGapFor(fanRuns('b') + throughRuns) + mouldWidth;
+  const throughRuns = mold === undefined ? 0 : moldLegs.length * 2;
+  const rightFan = fanGapFor(fanRuns('b') + throughRuns) + moldWidth;
 
   const leftColumnX = M.margin;
   const trunkBand = bandPlans[0];
@@ -1209,7 +1210,7 @@ export function layoutSchematic(
     }
   }
   let contentRight = rightColumnX + rightWidth;
-  for (const band of mouldLegs) {
+  for (const band of moldLegs) {
     const branch = topology.branches.find((item) => item.segmentId === band.segmentId);
     const far = hosts.filter((block) => branch?.blockIds.includes(block.id) === true);
     band.x = rightColumnX;
@@ -1292,9 +1293,9 @@ export function layoutSchematic(
   };
 
   let bottom = contentTop;
-  // the mould's legs stack down the right column from the top, each with its plugs beside it
+  // the mold's legs stack down the right column from the top, each with its plugs beside it
   let rightTop = contentTop;
-  for (const band of mouldLegs) {
+  for (const band of moldLegs) {
     band.y = rightTop + M.bandLabelHeight;
     const branch = topology.branches.find((item) => item.segmentId === band.segmentId);
     const far = hosts.filter((block) => branch?.blockIds.includes(block.id) === true);
@@ -1303,7 +1304,7 @@ export function layoutSchematic(
     bottom = Math.max(bottom, rightTop);
   }
   bottom = Math.max(bottom, placeStack(leftBlocks.filter((block) => block.zone !== 'branch'), trunkCenter, contentTop));
-  bottom = Math.max(bottom, placeStack(rightBlocks.filter((block) => block.zone !== 'branch'), mouldLegs.length > 0 ? rightTop : trunkCenter, rightTop));
+  bottom = Math.max(bottom, placeStack(rightBlocks.filter((block) => block.zone !== 'branch'), moldLegs.length > 0 ? rightTop : trunkCenter, rightTop));
   if (trunkBand !== undefined) bottom = Math.max(bottom, trunkBand.y + trunkBand.height);
 
   // branches: under the trunk band, in its column
@@ -2372,7 +2373,7 @@ export function layoutSchematic(
 
   /* --- 8 · materialise bands + track anchors ----------------------- */
 
-  // what becomes of each conductor at a breakout mould
+  // what becomes of each conductor at a breakout mold
   const fates = breakoutFates(design, db);
 
   const bands: DiagramBand[] = [];
@@ -2534,16 +2535,16 @@ export function layoutSchematic(
     });
   }
 
-  /* --- 8b · the trunk's destination mould ---------------------------- */
+  /* --- 8b · the trunk's destination mold ---------------------------- */
 
   const breakouts: DiagramBreakout[] = [];
   const trunkDrawn = bands.find((band) => band.segment === topology.trunkId);
-  if (mould !== undefined && trunkDrawn !== undefined) {
+  if (mold !== undefined && trunkDrawn !== undefined) {
     const atRight = trunkDrawn.leftEnd === 'a';
     const edgeX = atRight ? trunkDrawn.rect.x + trunkDrawn.rect.w : trunkDrawn.rect.x;
     const dir: -1 | 1 = atRight ? 1 : -1;
     const x0 = edgeX - dir * M.breakoutInset;
-    const x1 = edgeX + dir * mouldWidth;
+    const x1 = edgeX + dir * moldWidth;
     const rect = { x: Math.min(x0, x1), y: trunkDrawn.rect.y - M.breakoutInset, w: Math.abs(x1 - x0), h: trunkDrawn.rect.h + 2 * M.breakoutInset };
     const outer = atRight ? rect.x + rect.w : rect.x;
     const rows: DiagramBreakoutRow[] = [];
@@ -2584,9 +2585,9 @@ export function layoutSchematic(
         ...(track.net === undefined ? {} : { net: track.net }),
       });
     }
-    // a leg's own conductors cut back in the mould (the Y-audio branch's spare core)
+    // a leg's own conductors cut back in the mold (the Y-audio branch's spare core)
     for (const band of bands) {
-      const leg = mould.legs.find((l) => l.segment === band.segment);
+      const leg = mold.legs.find((l) => l.segment === band.segment);
       if (leg === undefined) continue;
       for (const track of band.tracks) {
         const end = leg.end === 'a' ? track.a : track.b;
@@ -2605,14 +2606,14 @@ export function layoutSchematic(
         });
       }
     }
-    // connectors this mould houses ( — the owner,
+    // connectors this mold houses ( — the owner,
     // 2026-09-29: "the female TRS is female and inside the breakout"): drawn
     // as themselves, stacked under the rows, their own outline growing the
-    // mould's rather than sitting outside it on a lead
-    const jacks: DiagramMouldJack[] = [];
+    // mold's rather than sitting outside it on a lead
+    const jacks: DiagramMoldJack[] = [];
     const round = (value: number): number => Math.round(value * 100) / 100;
     let jackBottom = rect.y + rect.h;
-    for (const id of mould.housed ?? []) {
+    for (const id of mold.housed ?? []) {
       const instance = design.instances.connectors.find((c) => c.id === id);
       const definition = instance === undefined ? undefined : findConnector(db, instance.def);
       const label = definition?.label ?? instance?.def ?? id;
@@ -2642,10 +2643,10 @@ export function layoutSchematic(
       );
       const pinAt = new Map(art.pins.map((pin) => [pin.terminal, { x: artLeft + pin.x * scale, y: artTop + pin.y * scale }]));
       // every trunk terminal (or pigtail) landing on this jack: a short stub,
-      // entirely inside the mould, from its already-placed anchor to the pin —
+      // entirely inside the mold, from its already-placed anchor to the pin —
       // each on its own lane (the same fan the through runs above use, and the
       // same counter, so two different signals never share one line, nck.13)
-      const leads: DiagramMouldJack['leads'] = [];
+      const leads: DiagramMoldJack['leads'] = [];
       for (const joint of design.joints) {
         for (const [mine, other] of [
           [joint.a, joint.b],
@@ -2682,33 +2683,33 @@ export function layoutSchematic(
           caption: {
             text: art.view === 'profile' ? 'SIDE VIEW' : 'MATING FACE',
             x: round(artLeft + artW / 2),
-            y: round(artTop + artH + M.mouldSubLineHeight),
+            y: round(artTop + artH + M.moldSubLineHeight),
           },
           approximate: art.approximate,
         },
         leads,
       });
-      jackBottom = artTop + artH + M.mouldSubLineHeight + 1.5;
+      jackBottom = artTop + artH + M.moldSubLineHeight + 1.5;
     }
     if (jacks.some((jack) => jack.connectorArt !== undefined)) rect.h = jackBottom - rect.y;
 
-    const mouldInstance = (design.instances.mechanical ?? []).find((m) => m.id === mould.mould);
-    const mouldDef = mouldInstance === undefined ? undefined : db.mechanicals?.find((m) => m.id === mouldInstance.def);
-    const sublabel = mouldDef === undefined ? undefined : (mouldDef.partNumber ?? mouldDef.label);
-    // the part line wraps to the mould's own width under it: past its edges
-    // is the fan corridor, where the runs out of the mould turn (nck.13)
+    const moldInstance = (design.instances.mechanical ?? []).find((m) => m.id === mold.mould);
+    const moldDef = moldInstance === undefined ? undefined : db.mechanicals?.find((m) => m.id === moldInstance.def);
+    const sublabel = moldDef === undefined ? undefined : (moldDef.partNumber ?? moldDef.label);
+    // the part line wraps to the mold's own width under it: past its edges
+    // is the fan corridor, where the runs out of the mold turn (nck.13)
     if (sublabel !== undefined) {
-      const lines = wrapText(sublabel, M.fontMouldSub, rect.w).length;
-      bottom = Math.max(bottom, rect.y + rect.h + 0.4 + lines * M.mouldSubLineHeight);
+      const lines = wrapText(sublabel, M.fontMoldSub, rect.w).length;
+      bottom = Math.max(bottom, rect.y + rect.h + 0.4 + lines * M.moldSubLineHeight);
     } else {
       bottom = Math.max(bottom, rect.y + rect.h);
     }
     breakouts.push({
-      id: mould.id,
-      label: `${mould.id} · breakout mould`,
+      id: mold.id,
+      label: spell`${mold.id} · breakout mold`,
       ...(sublabel === undefined
         ? {}
-        : { sublabel, sublabelLines: wrapText(sublabel, M.fontMouldSub, rect.w) }),
+        : { sublabel, sublabelLines: wrapText(sublabel, M.fontMoldSub, rect.w) }),
       rect,
       edgeX,
       dir,
@@ -2903,16 +2904,16 @@ export function layoutSchematic(
   );
   const clearX = (anchor: Anchor): number => {
     if (anchor.owner === 'track') {
-      // a trunk end inside a breakout mould: its runs turn past the mould,
+      // a trunk end inside a breakout mold: its runs turn past the mold,
       // not through it and out under its part line (nck.13)...
-      const inMould = breakouts.find(
+      const inMold = breakouts.find(
         (item) => item.dir === anchor.dir && Math.abs(item.edgeX - anchor.x) < OBSTACLE_EPS && anchor.instance === topology.trunkId,
       );
-      if (inMould === undefined) return anchor.x;
-      // ...and past the lanes the mould's through runs take (their last lane
+      if (inMold === undefined) return anchor.x;
+      // ...and past the lanes the mold's through runs take (their last lane
       // stands `stub + (n-1)·pitch` out), so the two sets of lanes never meet
-      const outer = inMould.dir === 1 ? inMould.rect.x + inMould.rect.w : inMould.rect.x;
-      return outer + inMould.dir * inMould.throughs.length * M.lanePitchMin;
+      const outer = inMold.dir === 1 ? inMold.rect.x + inMold.rect.w : inMold.rect.x;
+      return outer + inMold.dir * inMold.throughs.length * M.lanePitchMin;
     }
     if (anchor.owner !== 'block') return anchor.x;
     const rect = blockRects.get(anchor.instance);
@@ -3844,11 +3845,11 @@ function describeEnd(
       );
     }
   }
-  // the trunk end sits in a breakout mould: name it and what its legs run out to
-  const mould = (design.instances.breakouts ?? []).find((b) => b.trunk.segment === topology.trunkId && b.trunk.end === end);
-  if (mould !== undefined) {
+  // the trunk end sits in a breakout mold: name it and what its legs run out to
+  const mold = (design.instances.breakouts ?? []).find((b) => b.trunk.segment === topology.trunkId && b.trunk.end === end);
+  if (mold !== undefined) {
     const legPlugs = topology.branches
-      .filter((branch) => branch.breakout === mould.id)
+      .filter((branch) => branch.breakout === mold.id)
       .flatMap((branch) => branch.blockIds)
       .map((id) => design.instances.connectors.find((item) => item.id === id))
       .filter((item): item is NonNullable<typeof item> => item !== undefined)
@@ -3857,7 +3858,7 @@ function describeEnd(
       const n = legPlugs.filter((x) => x === label).length;
       return n > 1 ? `${n}× ${label}` : label;
     });
-    return [`breakout mould ${mould.id}`, ...counted, ...names].join(' + ');
+    return [spell`breakout mold ${mold.id}`, ...counted, ...names].join(' + ');
   }
   return names.length === 0 ? 'open' : names.join(' + ');
 }

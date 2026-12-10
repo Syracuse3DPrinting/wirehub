@@ -64,16 +64,16 @@ describe('part-number report', () => {
 
   it('lists a number used twice, naming both places', async () => {
     let wirePn = '';
-    let componentId = '';
+    let componentLabel = '';
     serve((db) => {
       wirePn = db.wires.find((w) => w.partNumber !== undefined)!.partNumber!;
       const c = db.components.find((x) => x.partNumber !== undefined)!;
-      componentId = c.id;
+      componentLabel = c.label;
       c.partNumber = wirePn;
     });
     mount();
     const dup = await screen.findByTestId('pn-duplicates');
     await vi.waitFor(() => expect(within(dup).getByText(wirePn)).toBeTruthy());
-    expect(dup.textContent).toContain(`components/${componentId}`);
+    expect(dup.textContent).toContain(componentLabel);
   });
 });

@@ -7,9 +7,11 @@
  *   GET    /api/designs/:id/versions/:rev/inputs         its captured effective inputs, and which differ today
  *   GET    /api/designs/:id/versions/:rev/documents      the released document manifest (:rev also latest | released; document-manifest.ts, routed by api.ts)
  *   POST   /api/designs/:id/versions                     { note }    save the stored working copy
- *   POST   /api/designs/:id/versions/:rev/unlock         { reason }
+ *   POST   /api/designs/:id/versions/:rev/unlock         { reason }   (If-Match: versionTag, as are the edit and the lock)
  *   PUT    /api/designs/:id/versions/:rev                { design }  save an unlocked version's edit, re-lock
  *   POST   /api/designs/:id/versions/:rev/lock           re-lock without an edit
+ *   POST   /api/designs/:id/versions/:rev/release        { comment?, bump?, acknowledge? }  release it (approvals off; If-Match)
+ *   POST   /api/designs/:id/versions/:rev/target         { bump? }   mark it a working target of the next release
  *   POST   /api/designs/:id/versions/:rev/submit         { comment }  ask for release approval
  *   POST   /api/designs/:id/versions/:rev/approve        { comment }  approver roles only
  *   POST   /api/designs/:id/versions/:rev/reject         { comment }  approver roles only
@@ -20,7 +22,8 @@
  * written (a version against its own frozen definitions, a working copy
  * against the live library), ids and numbers are checked before they become
  * paths, and a write that says nothing new leaves the file alone. Saved
- * versions are never overwritten except by a recorded unlock → edit.
+ * versions are never overwritten except by a recorded unlock → edit, and a
+ * released version never is: changing it means a new version.
  */
 
 import { createHash } from 'node:crypto';
@@ -40,6 +43,8 @@ import {
   workingDiffers,
   editVersion,
   errors,
+  lifecycleOf,
+  type LifecycleState,
   formatVersionJson,
   nextRevision,
   relockVersion,
@@ -54,32 +59,48 @@ import {
   type Db,
   type DesignVersionFile,
   type FrozenDefinitions,
+  type FrozenDrawing,
   type Issue,
   type VersionSummary,
   approvalStepProblem,
   approveVersion,
   rejectVersion,
+  isReleased,
+  labelSummaries,
+  markTarget,
+  nextReleaseLabel,
   releasedRevision,
+  releaseStepProblem,
+  releaseVersion,
   submitVersion,
+  DESIGN_VERSION_FORMAT,
+  type ReleaseBump,
+  type RevisionLabelScheme,
   UNCAPTURABLE_CODES,
   versionIntegrityIssues,
 } from '@wirehub/model';
 
 import type { ApiError, ApiResponse } from './api.ts';
 import type { DesignStore } from './designs.ts';
-import type { DrawingStore } from './drawings.ts';
+import type { DrawingStore, StoredDrawing } from './drawings.ts';
 import { actorName, type StudioUser } from './me.ts';
 import { contentETag } from './etag.ts';
 import { writeFileAtomic } from './atomic-write.ts';
 import { recordWrite } from './write-journal.ts';
 import type { Awaitable } from './storage/change-set.ts';
 import type { DocStore } from './storage/doc-store.ts';
-import { approvalPolicy } from './settings.ts';
+import { approvalPolicy, changeControlRequired } from './settings.ts';
+import { designReleases, directReleaseRefusal } from './releases.ts';
+export { designReleases, type DesignReleases } from './releases.ts';
 import { withDesignLibrary } from './assemblies.ts';
 import type { DomainEvent } from './webhooks/events.ts';
 import { hubCatalogSource } from './catalog-files.ts';
 import { inputsOf, inputsStatus, versionInputs } from './effective-inputs.ts';
 import { captureDevicePins, type PinDeps } from './devices/pins.ts';
+import { checkIfMatch } from './etag.ts';
+import { designUse } from './assemblies.ts';
+import { holds, type LockStore } from './locks/lock-store.ts';
+import { designRecord, LOCK_HEADER, tokensOf } from '../src/locks/records.ts';
 
 export const VERSION_ROUTES = [
   'GET    /api/designs/:id/versions',
@@ -91,6 +112,8 @@ export const VERSION_ROUTES = [
   'PUT    /api/designs/:id/versions/:rev',
   'POST   /api/designs/:id/versions/:rev/unlock',
   'POST   /api/designs/:id/versions/:rev/lock',
+  'POST   /api/designs/:id/versions/:rev/release',
+  'POST   /api/designs/:id/versions/:rev/target',
   'POST   /api/designs/:id/versions/:rev/submit',
   'POST   /api/designs/:id/versions/:rev/approve',
   'POST   /api/designs/:id/versions/:rev/reject',
@@ -445,6 +468,45 @@ export interface VersionDeps extends PinDeps {
   docs?: DocStore;
   /** ISO time stamp (injected by tests) */
   now?: () => string;
+  /** edit locks: a placed design someone else is editing is not saved behind their back */
+  locks?: LockStore;
+  lockClock?: () => number;
+  /** set only by a change order's release (`changes/release.ts`): the order that releases this revision */
+  changeRelease?: { number: string };
+}
+
+/** What a version request quotes: the version it was made from (`if-match`) and the edit locks it holds (`x-edit-lock`). */
+export interface VersionRequestHeaders {
+  'if-match'?: string;
+  'x-edit-lock'?: string;
+}
+
+/**
+ * A saved version's content tag (key-sorted, so the same on every backend): what `GET …/versions/:rev`
+ * answers as its `ETag` (and `versionTag`), and what an approval quotes as `If-Match`.
+ */
+export function versionTag(file: DesignVersionFile): string {
+  return `"${createHash('sha256').update(stableJson(file), 'utf8').digest('hex').slice(0, 32)}"`;
+}
+
+/** The If-Match refusal (428 missing, 409 stale) of a request acting on `file`, or undefined when it quotes the stored revision. */
+function quotesRevision(file: DesignVersionFile, ifMatch: string | undefined): ApiResponse | undefined {
+  return checkIfMatch(ifMatch, versionTag(file), 'saved version', `${file.designId} Rev ${file.rev}`);
+}
+
+/** How a person names saved version `rev`: its derived label (`Rev 2`, `Rev 3-PT1`, `1.2.0`), never the storage number. */
+async function versionName(deps: VersionDeps, store: VersionStore, designId: string, rev: number | undefined): Promise<string> {
+  if (rev === undefined) return 'the last saved version';
+  return (await designReleases(deps, store, designId)).summaries.find((s) => s.rev === rev)?.label ?? `Rev ${rev}`;
+}
+
+/** A successful change of a revision answers with its new content tag (`ETag` and `versionTag`), which the next unlock, edit or lock quotes. */
+async function tagged(store: VersionStore, file: DesignVersionFile, response: ApiResponse): Promise<ApiResponse> {
+  if (response.status >= 300 || typeof response.body !== 'object' || response.body === null) return response;
+  const now = await store.read(file.designId, file.rev);
+  if (now === undefined) return response;
+  const tag = versionTag(now);
+  return { ...response, body: { ...(response.body as object), versionTag: tag }, headers: { ...(response.headers ?? {}), ETag: tag } };
 }
 
 function fail(status: number, error: string, hint?: string, issues?: Issue[]): ApiResponse {
@@ -481,8 +543,18 @@ export interface WorkingStatus {
   latestRev?: number;
   /** release approvals are on (hub settings) */
   approvals?: boolean;
-  /** with approvals on: the latest approved revision, the released one (absent: none approved yet) */
+  /** with approvals on: who may approve, and whether a submitter may approve their own (unset: only without sign-in) */
+  approverRoles?: ('owner' | 'editor')[];
+  selfApproval?: boolean;
+  /** the latest released revision (`isReleased`; absent: none released yet) */
   releasedRev?: number;
+  /** its label (`revisionLabels`) */
+  releasedLabel?: string;
+  /** the label scheme, when it is not the default `rev` */
+  labelScheme?: 'semver';
+  /** `basedOnRev`'s label (`revisionLabels`) and whether it is released (`isReleased`) */
+  basedOnLabel?: string;
+  basedOnReleased?: boolean;
 }
 
 export interface VersionListing {
@@ -491,11 +563,13 @@ export interface VersionListing {
   drafts: DraftSummary[];
 }
 
-const FROZEN_LISTS = ['connectors', 'bodies', 'interfaces', 'wires', 'components', 'pcbas', 'mechanicals'] as const satisfies readonly (keyof FrozenDefinitions)[];
+// processes: the required-process vocabulary entries the design needs (a process added, edited or switched off since counts)
+const FROZEN_LISTS = ['connectors', 'bodies', 'interfaces', 'wires', 'components', 'pcbas', 'mechanicals', 'processes'] as const satisfies readonly (keyof FrozenDefinitions)[];
 
 /**
  * The records a working copy uses whose content differs from what `base` froze: a
- * board updated from a new file, an enclosure with new parameters, an edited part. Names, in the
+ * board updated from a new file, an enclosure with new parameters, an edited part, a required
+ * process whose vocabulary entry changed (or that the design newly needs or no longer does). Names, in the
  * order the version lists them. Empty: the version still holds exactly what the working copy uses.
  */
 export async function inputChanges(working: CableDesign, base: Pick<DesignVersionFile, 'definitions'>, live: Db): Promise<string[]> {
@@ -509,7 +583,7 @@ export async function inputChanges(working: CableDesign, base: Pick<DesignVersio
   for (const list of FROZEN_LISTS) {
     const before = new Map(((base.definitions[list] ?? []) as unknown[]).map((d) => [key(d), d]));
     const after = new Set<string>();
-    for (const d of now[list] as unknown[]) {
+    for (const d of (now[list] ?? []) as unknown[]) {
       after.add(key(d));
       const old = before.get(key(d));
       if (old === undefined || stableJson(old) !== stableJson(d)) out.push(name(d));
@@ -518,7 +592,24 @@ export async function inputChanges(working: CableDesign, base: Pick<DesignVersio
   }
   // tags follow the records they tag: named only when nothing else says why they moved
   if (out.length === 0 && stableJson(base.definitions.tags ?? null) !== stableJson(now.tags ?? null)) out.push('signal tags');
+  // the vocabulary entries it names (frozen since 2026-11; a version saved before keeps reading today's lists)
+  if (out.length === 0 && base.definitions.vocab !== undefined && stableJson(base.definitions.vocab) !== stableJson(now.vocab ?? null)) out.push('vocabulary');
   return out;
+}
+
+/**
+ * Whether the live drawing sidecar differs from the one a version froze. An older version's frozen
+ * revision was the version's own number (saving rewrote it), so it is left out there; from format 3
+ * the drawing's revision is its own and a change to it counts.
+ */
+async function drawingChanged(deps: VersionDeps, id: string, frozen: FrozenDrawing, ownRevision: boolean): Promise<boolean> {
+  if (deps.drawings === undefined) return false;
+  const live = await deps.drawings.read(id);
+  const { revision: a, ...now } = live.meta;
+  const { revision: b, ...then } = frozen.meta;
+  if (stableJson(now) !== stableJson(then) || (ownRevision && a !== b)) return true;
+  const photo = live.photo === undefined ? undefined : ((await deps.drawings.photoAsset?.(id)) ?? live.photo);
+  return photo !== (frozen.photoAsset ?? frozen.photo);
 }
 
 /**
@@ -539,20 +630,20 @@ export async function workingStatus(deps: VersionDeps, id: string, working: Cabl
   if (!designChanged && working !== undefined && base !== undefined && options.inputs !== false) {
     inputsChanged = await inputChanges(working, base, await withDesignLibrary(deps, working, options.db ?? await deps.loadDb()));
   }
+  // drawing details frozen with the base: editing them is a change the next version captures
+  if (!designChanged && base?.drawing !== undefined && options.inputs !== false && (await drawingChanged(deps, id, base.drawing, base.format === DESIGN_VERSION_FORMAT))) inputsChanged = [...inputsChanged, 'drawing details'];
   const unreleased = designChanged || inputsChanged.length > 0;
-  const policy = await approvalPolicy(deps.docs);
-  let releasedRev: number | undefined;
-  if (policy.enabled && store !== undefined) {
-    const summaries: VersionSummary[] = [];
-    for (const rev of revs) {
-      const file = await store.read(id, rev);
-      if (file !== undefined) summaries.push(versionSummary(file));
-    }
-    releasedRev = releasedRevision(summaries, true);
-  }
+  const releases = await designReleases(deps, store, id);
+  const releasedRev = releases.releasedRev;
+  const releasedLabel = releases.summaries.find((s) => s.rev === releasedRev)?.label;
+  const based = releases.summaries.find((s) => s.rev === basedOnRev);
   return {
-    ...(policy.enabled ? { approvals: true, ...(releasedRev === undefined ? {} : { releasedRev }) } : {}),
+    ...(releases.approvalsOn ? await (async () => { const p = await approvalPolicy(deps.docs); return { approvals: true, approverRoles: p.approverRoles, ...(p.selfApproval === undefined ? {} : { selfApproval: p.selfApproval }) }; })() : {}),
+    ...(releases.scheme === 'semver' ? { labelScheme: 'semver' as const } : {}),
+    ...(releasedRev === undefined ? {} : { releasedRev, ...(releasedLabel === undefined ? {} : { releasedLabel }) }),
     ...(basedOnRev === undefined ? {} : { basedOnRev }),
+    ...(based?.label === undefined ? {} : { basedOnLabel: based.label }),
+    ...(based === undefined ? {} : { basedOnReleased: based.released === true }),
     unreleased,
     ...(inputsChanged.length === 0 ? {} : { inputsChanged }),
     nextRev: nextRevision(revs, (await deps.drawings?.read(id))?.meta.revision),
@@ -561,11 +652,7 @@ export async function workingStatus(deps: VersionDeps, id: string, working: Cabl
 }
 
 async function listing(deps: VersionDeps, store: VersionStore, id: string): Promise<VersionListing> {
-  const revisions: ReturnType<typeof versionSummary>[] = [];
-  for (const rev of await store.revisions(id)) {
-    const file = await store.read(id, rev);
-    if (file !== undefined) revisions.push(versionSummary(file));
-  }
+  const revisions = (await designReleases(deps, store, id)).summaries;
   return { revisions, working: await workingStatus(deps, id, await deps.designs.read(id)), drafts: await store.drafts(id) };
 }
 
@@ -613,6 +700,11 @@ export interface CapturedSubassembly {
   design: string;
   rev: number;
   auto: boolean;
+  /**
+   * someone else holds the placed design's edit lock and its working copy differs from every saved
+   * revision: it was not saved behind their back — its last saved revision (`rev`) was pinned instead
+   */
+  lockedBy?: string;
 }
 
 /**
@@ -628,6 +720,7 @@ async function captureSubassemblies(
   forRev: { id: string; rev: number },
   user: StudioUser,
   chain: readonly string[],
+  lockTokens: readonly string[] = [],
 ): Promise<{ ok: true; design: CableDesign; captured: CapturedSubassembly[]; events: DomainEvent[] } | { ok: false; response: ApiResponse }> {
   const subs = design.instances.subassemblies ?? [];
   const captured: CapturedSubassembly[] = [];
@@ -643,7 +736,25 @@ async function captureSubassemblies(
       captured.push({ design: sub.def, rev: status.basedOnRev, auto: false });
       continue;
     }
-    const saved = await saveVersion(deps, store, sub.def, { note: `Captured with ${forRev.id} Rev ${forRev.rev}` }, user, [...chain, design.id]);
+    // someone else is editing it: their working copy is not ours to save — pin what they last saved, or refuse
+    const lock = await deps.locks?.get(designRecord(sub.def), (deps.lockClock ?? Date.now)());
+    if (lock !== undefined && !holds(lock, lockTokens)) {
+      if (status.basedOnRev === undefined) {
+        return {
+          ok: false,
+          response: fail(
+            423,
+            `The placed design '${sub.def}' is being edited by ${lock.holder.name} and has no saved revision to pin.`,
+            'Nothing was saved. Ask them to save a version of it (or to hand it over), then save this one again.',
+            [{ code: 'edit-locked', severity: 'error', where: designRecord(sub.def), message: `${lock.holder.name} is editing '${sub.def}'` }],
+          ),
+        };
+      }
+      revOf.set(sub.def, status.basedOnRev);
+      captured.push({ design: sub.def, rev: status.basedOnRev, auto: false, lockedBy: lock.holder.name });
+      continue;
+    }
+    const saved = await saveVersion(deps, store, sub.def, { note: `Captured with ${forRev.id} Rev ${forRev.rev}` }, user, [...chain, design.id], lockTokens);
     if (saved.status >= 300) {
       const body = saved.body as ApiError;
       return { ok: false, response: fail(saved.status, `The placed design '${sub.def}' could not be captured: ${body.error}`, body.hint, body.issues) };
@@ -673,13 +784,14 @@ async function saveVersion(
   body: unknown,
   user: StudioUser,
   chain: readonly string[] = [],
+  lockTokens: readonly string[] = [],
 ): Promise<ApiResponse> {
   const working = await deps.designs.read(id);
   if (working === undefined) return fail(404, `There is no design called '${id}'.`, 'Pick one from the cable list.');
   const revs = await store.revisions(id);
   const status = await workingStatus(deps, id, working);
   if (revs.length > 0 && !status.unreleased) {
-    return fail(409, `The working copy is identical to Rev ${String(status.basedOnRev)}.`, 'There is nothing new to save — make a change first.');
+    return fail(409, `The working copy is identical to ${await versionName(deps, store, id, status.basedOnRev)}.`, 'There is nothing new to save — make a change first.');
   }
   // the note is optional: without one, the version says what changed since the one it descends from
   const given = text(objectBody(body).note);
@@ -690,7 +802,7 @@ async function saveVersion(
   const drawing = await deps.drawings?.read(id);
   const rev = nextRevision(revs, drawing?.meta.revision);
   // the designs it places are captured as they are now (saved automatically where nothing saved matches)
-  const subs = await captureSubassemblies(deps, store, working, { id, rev }, user, chain);
+  const subs = await captureSubassemblies(deps, store, working, { id, rev }, user, chain, lockTokens);
   if (!subs.ok) return subs.response;
   const design = subs.design;
   const live = await withDesignLibrary(deps, design, await deps.loadDb());
@@ -713,31 +825,32 @@ async function saveVersion(
   const inputs = await inputsOf(deps, draft.design, draft.definitions, art.files, 'version-save', { withCovers: true, at });
   // a device version keeps the enclosure generations and board 3D exports it was saved with
   const device = await captureDevicePins(deps, draft.design, live);
-  const file = canonicalVersionFile({ ...draft, depictions: art.files, inputs, findings, ...(device === undefined ? {} : { device }) });
+  // the drawing details as they are now: its documents print these, not a later edit of the sidecar
+  const frozenDrawing = drawing === undefined ? undefined : await freezeDrawing(deps, id, drawing);
+  const file = canonicalVersionFile({ ...draft, depictions: art.files, inputs, findings, ...(device === undefined ? {} : { device }), ...(frozenDrawing === undefined ? {} : { drawing: frozenDrawing }) });
   const issues = errors(versionIntegrityIssues(file));
   if (issues.length > 0) return versionRejected(id, rev, issues);
   await writeWithArtwork(store, file, art);
   await store.setWorking(id, { basedOnRev: rev });
-  // the title block and the CLI tools read the drawing's revision: keep it the released number
-  let drawingRewritten = false;
-  if (deps.drawings !== undefined && drawing !== undefined && drawing.meta.revision !== String(rev)) {
-    await deps.drawings.writeMeta(id, { ...drawing.meta, revision: String(rev) });
-    drawingRewritten = true;
-  }
-  // this save just rewrote the drawing sidecar behind whichever browser has
-  // it open (drawing-form bug): say so, with its fresh
-  // ETag, so that form's own stale-write guard does not have to find out the
-  // hard way — a 409 on its very next save
-  const drawingTag = drawingRewritten ? { drawingTag: contentETag(await deps.drawings?.read(id)) } : {};
+  // the drawing's revision is its own (a vendor sheet's, say): saving a version never rewrites it;
+  // documents print the version's label (`revisionLabels`)
   const subject = { kind: 'design', id, label: design.label, rev };
-  const approvalsOn = (await approvalPolicy(deps.docs)).enabled;
   const errorCount = errors(findings).length;
   const findingSummary = findings.length === 0 ? {} : { findings: { errors: errorCount, warnings: findings.length - errorCount } };
-  const events: DomainEvent[] = [...subs.events, { type: 'version.saved', subject, summary: { rev, note, ...findingSummary, ...(status.basedOnRev === undefined ? {} : { basedOnRev: status.basedOnRev }) } }];
-  // with approvals off a saved revision is the released one (when it has no unresolved errors); with them on it is released when approved
-  if (!approvalsOn && errorCount === 0) events.push({ type: 'version.released', subject, summary: { rev, note, approved: false } });
+  const after = await listing(deps, store, id);
+  const summary = after.revisions.find((r) => r.rev === rev) ?? versionSummary(file);
+  // saving is not releasing: `version.released` comes with the release (or the approval)
+  const events: DomainEvent[] = [...subs.events, { type: 'version.saved', subject, summary: { rev, label: summary.label, note, ...findingSummary, ...(status.basedOnRev === undefined ? {} : { basedOnRev: status.basedOnRev }) } }];
   const captured = subs.captured.length === 0 ? {} : { captured: subs.captured };
-  return { ...ok({ version: versionSummary(file), ...captured, ...drawingTag, ...await listing(deps, store, id) }, 201), events };
+  return { ...ok({ version: summary, ...captured, ...after }, 201), events };
+}
+
+/** The drawing sidecar as a version keeps it: its meta as it is (the drawing's own revision included), the photo by asset id (a legacy photo by its bytes). */
+async function freezeDrawing(deps: VersionDeps, id: string, drawing: StoredDrawing): Promise<FrozenDrawing> {
+  const meta = JSON.parse(JSON.stringify(drawing.meta)) as Record<string, unknown>;
+  if (drawing.photo === undefined) return { meta };
+  const asset = await deps.drawings?.photoAsset?.(id);
+  return asset === undefined ? { meta, photo: drawing.photo } : { meta, photoAsset: asset };
 }
 
 async function readVersion(store: VersionStore, id: string, rev: number): Promise<{ ok: true; file: DesignVersionFile } | { ok: false; response: ApiResponse }> {
@@ -752,15 +865,60 @@ async function unlock(deps: VersionDeps, store: VersionStore, file: DesignVersio
   const reason = text(objectBody(body).reason);
   if (reason === '') return fail(400, 'Unlocking a saved version needs a reason.', 'Write why it has to change — it is kept in the version history.');
   if (file.unlocked !== undefined) {
-    return fail(409, `Rev ${file.rev} is already unlocked (by ${file.unlocked.by}: "${file.unlocked.reason}").`, 'Save & lock or Lock it first.');
+    return fail(409, `${await versionName(deps, store, file.designId, file.rev)} is already unlocked (by ${file.unlocked.by}: "${file.unlocked.reason}").`, 'Save & lock or Lock it first.');
+  }
+  // a released version never changes: a change is a new version
+  const releases = await designReleases(deps, store, file.designId);
+  const self = releases.summaries.find((s) => s.rev === file.rev);
+  if (self !== undefined && isReleased(self, releases.approvalsOn)) {
+    return fail(409, `${self.label ?? `Rev ${file.rev}`} of '${file.designId}' is released and cannot be changed.`, 'Nothing was unlocked. Start a new version from it (New version from this) and save that.');
+  }
+  // an edit of this revision changes every released parent revision that pins it: refused
+  const parents = await releasedParents(deps, store, file);
+  if (parents.length > 0) {
+    const me = self?.label ?? `Rev ${file.rev}`;
+    const names = await Promise.all(parents.map(async (p) => `${p.label ?? p.design} ${await versionName(deps, store, p.design, p.rev)}${p.approved ? ' (approved)' : ''}`));
+    return fail(
+      409,
+      `${me} of '${file.designId}' is pinned by ${parents.length === 1 ? 'a released revision' : `${parents.length} released revisions`}: ${names.join(', ')}.`,
+      'Nothing was unlocked. An edit of it would change what those releases contain — save a new version of it instead and adopt that.',
+      parents.map((p, i) => ({ code: 'pinned-by-released-parent', severity: 'error', where: `${p.design}@${p.rev}`, message: `${names[i]} pins ${me}` }) as Issue),
+    );
   }
   const next = unlockVersion(file, (deps.now ?? (() => new Date().toISOString()))(), user.name, reason);
   await store.write(next);
   return ok(next);
 }
 
+/** A parent revision that pins a placed design's revision. */
+export interface PinningParent {
+  design: string;
+  rev: number;
+  label?: string;
+  approved: boolean;
+}
+
+/**
+ * The released revisions (`isReleased`) of other designs that pin `file`'s revision. Their content
+ * includes this revision, so it may not change.
+ */
+export async function releasedParents(deps: VersionDeps, store: VersionStore, file: Pick<DesignVersionFile, 'designId' | 'rev'>): Promise<PinningParent[]> {
+  const approvals = (await approvalPolicy(deps.docs)).enabled;
+  const use = await designUse({ designs: deps.designs, versions: store, ...(deps.docs === undefined ? {} : { docs: deps.docs }) }, file.designId);
+  const out: PinningParent[] = [];
+  for (const v of use.versions) {
+    if (v.pinned !== file.rev) continue;
+    const parent = await store.read(v.design, v.rev);
+    if (parent === undefined) continue;
+    const approved = parent.approval?.state === 'approved';
+    if (!isReleased(versionSummary(parent), approvals)) continue;
+    out.push({ design: v.design, rev: v.rev, ...(parent.design.label === undefined ? {} : { label: parent.design.label }), approved });
+  }
+  return out;
+}
+
 async function relock(deps: VersionDeps, store: VersionStore, file: DesignVersionFile, user: StudioUser): Promise<ApiResponse> {
-  if (file.unlocked === undefined) return fail(409, `Rev ${file.rev} is already locked.`);
+  if (file.unlocked === undefined) return fail(409, `${await versionName(deps, store, file.designId, file.rev)} is already locked.`);
   const next = relockVersion(file, (deps.now ?? (() => new Date().toISOString()))(), user.name);
   await store.write(next);
   return ok(next);
@@ -768,7 +926,7 @@ async function relock(deps: VersionDeps, store: VersionStore, file: DesignVersio
 
 /** What the release boundary names: errors the version was saved with, and pins to unreleased placed designs. */
 async function releaseProblems(deps: VersionDeps, file: DesignVersionFile): Promise<Issue[]> {
-  const out: Issue[] = errors(file.findings ?? []);
+  const out: Issue[] = [...errors(file.findings ?? []), ...(await draftParts(deps, file))];
   if (!hasPins(file.design)) return out;
   const live = await withDesignLibrary(deps, file.design, await deps.loadDb());
   for (const sub of file.design.instances.subassemblies ?? []) {
@@ -779,7 +937,113 @@ async function releaseProblems(deps: VersionDeps, file: DesignVersionFile): Prom
   return out;
 }
 
+/**
+ * Parts of the version still Draft in the library: a warning to acknowledge at release, never a
+ * refusal (a working design may use Draft parts freely; released is a later step for each).
+ */
+async function draftParts(deps: VersionDeps, file: DesignVersionFile): Promise<Issue[]> {
+  const db = await deps.loadDb();
+  const out: Issue[] = [];
+  for (const list of ['connectors', 'wires', 'components', 'pcbas', 'mechanicals'] as const) {
+    const live = new Map(((db[list] ?? []) as readonly { id: string; label?: string; partNumber?: string; lifecycle?: LifecycleState; status?: string }[]).map((r) => [r.id, r] as const));
+    for (const frozen of (file.definitions?.[list] ?? []) as readonly { id: string }[]) {
+      const record = live.get(frozen.id);
+      if (record !== undefined && lifecycleOf(record) === 'draft') {
+        out.push({ code: 'uses-draft-part', severity: 'warning', where: frozen.id, message: `${[record.partNumber, record.label].filter(Boolean).join(' ') || record.id} is still Draft` });
+      }
+    }
+  }
+  return out;
+}
+
 const hasPins = (design: CableDesign): boolean => (design.instances.subassemblies ?? []).some((s) => s.rev !== undefined);
+
+const BUMPS: readonly ReleaseBump[] = ['major', 'minor', 'patch'];
+
+/** `bump` from a request body: absent, or one of major, minor, patch (else a 400). */
+function bumpOf(body: unknown): { ok: true; bump?: ReleaseBump } | { ok: false; response: ApiResponse } {
+  const bump = objectBody(body).bump;
+  if (bump === undefined || bump === null) return { ok: true };
+  if (!BUMPS.includes(bump as ReleaseBump)) return { ok: false, response: fail(400, 'bump is major, minor or patch.') };
+  return { ok: true, bump: bump as ReleaseBump };
+}
+
+/**
+ * The deliberate release boundary: unresolved errors and placed designs pinned to unreleased
+ * revisions are named and need an explicit acknowledgement (saving never asked for one). Answers the
+ * 409 to send, or the note the step records.
+ */
+async function acknowledged(deps: VersionDeps, store: VersionStore, file: DesignVersionFile, body: unknown, comment: string, done: string): Promise<{ ok: true; said: string } | { ok: false; response: ApiResponse }> {
+  const unresolved = await releaseProblems(deps, file);
+  if (unresolved.length > 0 && objectBody(body).acknowledge !== true) {
+    const name = await versionName(deps, store, file.designId, file.rev);
+    return {
+      ok: false,
+      response: {
+        status: 409,
+        body: {
+          error: `${name} has ${unresolved.length} unresolved item${unresolved.length === 1 ? '' : 's'} to acknowledge before it is ${done}.`,
+          hint: 'Fix them in a new version, or acknowledge them to go ahead as it is.',
+          needsAcknowledgement: true,
+          issues: unresolved,
+        },
+      },
+    };
+  }
+  const ack = `[acknowledged ${unresolved.length} unresolved: ${unresolved.map((u) => u.message).join('; ')}]`;
+  return { ok: true, said: unresolved.length === 0 ? comment : comment === '' ? ack : `${comment} ${ack}` };
+}
+
+/**
+ * Whether `user` may approve a submission they made themselves: the hub setting
+ * (`approvals.selfApproval`) when set, else only on a hub without sign-in (one local person).
+ */
+function mayApproveOwn(policy: { selfApproval?: boolean }, user: StudioUser): boolean {
+  return policy.selfApproval ?? user.source === 'local';
+}
+
+/**
+ * Release a saved version (approvals off): one action by an owner or editor, the comment optional.
+ * With approvals on, approving releases instead. Mark a working target: the same roles, no comment.
+ */
+async function releaseStep(deps: VersionDeps, store: VersionStore, file: DesignVersionFile, step: 'release' | 'target', body: unknown, user: StudioUser, ifMatch?: string): Promise<ApiResponse> {
+  if (user.role === 'viewer') return fail(403, `Your role can view versions but not ${step === 'release' ? 'release them' : 'mark targets'}.`);
+  const releases = await designReleases(deps, store, file.designId);
+  const change = deps.changeRelease;
+  // the one release rule: change orders when required, approvals when on (an approved order stands for both)
+  const gate = step === 'release' ? await directReleaseRefusal(deps, 'the design', 'version') : undefined;
+  if (gate !== undefined) return gate;
+  if (file.format !== DESIGN_VERSION_FORMAT) return fail(409, `Saved version ${file.rev} was saved before release was a recorded step; it keeps the meaning it was saved under.`, 'Save a new version to release or mark it.');
+  // a release names the content it releases: the version the person loaded (required)
+  if (step === 'release' || ifMatch !== undefined) {
+    const guard = checkIfMatch(ifMatch, versionTag(file), 'saved version', `${file.designId} Rev ${file.rev}`);
+    if (guard !== undefined) return guard;
+  }
+  const problem = releaseStepProblem(file, releases.summaries, step, releases.approvalsOn);
+  if (problem !== undefined) return fail(409, problem);
+  const bump = bumpOf(body);
+  if (!bump.ok) return bump.response;
+  const at = (deps.now ?? (() => new Date().toISOString()))();
+  const subject = { kind: 'design', id: file.designId, label: file.design.label, rev: file.rev };
+  if (step === 'target') {
+    const next = markTarget(file, at, user.name, releases.scheme === 'semver' ? bump.bump : undefined);
+    await store.write(next);
+    const after = await listing(deps, store, file.designId);
+    return { ...ok({ version: after.revisions.find((r) => r.rev === file.rev) ?? versionSummary(next), ...after }) };
+  }
+  const comment = text(objectBody(body).comment);
+  const ack = await acknowledged(deps, store, file, body, comment, 'released');
+  if (!ack.ok) return ack.response;
+  const semverBump = releases.scheme === 'semver' ? bump.bump : undefined;
+  const label = nextReleaseLabel(releases.summaries, file.rev, releases.scheme, releases.approvalsOn, semverBump);
+  const released = releaseVersion(file, at, user.name, label, ack.said, semverBump);
+  // its sheets print the drawing's own revision in REV (`revCell`; releases made before keep the design label)
+  const next = { ...released, release: { ...released.release!, ...(change === undefined ? {} : { changeOrder: change.number }), revCell: 'drawing' as const, spelling: 'mold' as const, assembly: 'sheet' as const, layout: 'bands-8' as const } };
+  await store.write(next);
+  const after = await listing(deps, store, file.designId);
+  const events: DomainEvent[] = [{ type: 'version.released', subject, summary: { rev: file.rev, label, ...(comment === '' ? {} : { comment }), by: user.name, approved: false, ...(change === undefined ? {} : { changeOrder: change.number }) } }];
+  return { ...ok({ version: after.revisions.find((r) => r.rev === file.rev) ?? versionSummary(next), ...after }), events };
+}
 
 /** submit, approve or reject a saved version, with the person's role checked and a comment required */
 async function approvalStep(
@@ -789,52 +1053,76 @@ async function approvalStep(
   step: 'submit' | 'approve' | 'reject',
   body: unknown,
   user: StudioUser,
+  ifMatch?: string,
 ): Promise<ApiResponse> {
   const policy = await approvalPolicy(deps.docs);
-  if (!policy.enabled) return fail(409, 'Release approvals are not turned on for this hub.', 'An owner turns them on under Settings, Release approvals.');
+  if (!policy.enabled) return fail(409, 'Release approvals are not turned on for this hub.', 'Release the version directly, or have an owner turn approvals on under Settings.');
   const role = user.role;
   if (role === 'viewer') return fail(403, 'Your role can view versions but not submit or approve them.');
   if (step !== 'submit' && role !== undefined && !policy.approverRoles.includes(role)) {
     return fail(403, `Only ${policy.approverRoles.join(' or ')} can ${step} a release.`, 'Ask someone with that role, or have the hub settings allow editors to approve.');
   }
+  // four eyes: whoever submitted it does not approve it, unless the hub allows that
+  if (step === 'approve' && file.approval?.state === 'submitted' && file.approval.by === user.name && !mayApproveOwn(policy, user)) {
+    return fail(403, `${user.name} submitted ${await versionName(deps, store, file.designId, file.rev)}, so someone else approves it.`, 'Ask another approver, or have an owner allow self-approval under Settings, Release approvals.');
+  }
   const comment = text(objectBody(body).comment);
   if (comment === '') return fail(400, `A ${step} needs a comment.`, step === 'submit' ? 'Say what the reviewer should look at.' : 'Say why — it is kept in the version history and printed with the approval.');
+  // an approval names the content it approves: the version the approver loaded (required),
+  // so nobody approves a revision that was unlocked and edited, or re-submitted, after they looked
+  if (step === 'approve' || ifMatch !== undefined) {
+    const guard = checkIfMatch(ifMatch, versionTag(file), 'saved version', `${file.designId} Rev ${file.rev}`);
+    if (guard !== undefined) return guard;
+  }
   const problem = approvalStepProblem(file, step);
   if (problem !== undefined) return fail(409, problem);
-  // the deliberate release boundary: unresolved errors and placed designs pinned to unreleased
-  // revisions are named and need an explicit acknowledgement (saving never asked for one)
-  const unresolved = step === 'reject' ? [] : await releaseProblems(deps, file);
-  if (unresolved.length > 0 && objectBody(body).acknowledge !== true) {
-    return {
-      status: 409,
-      body: {
-        error: `Rev ${file.rev} has ${unresolved.length} unresolved item${unresolved.length === 1 ? '' : 's'} to acknowledge before it is ${step === 'submit' ? 'submitted' : 'approved'}.`,
-        hint: 'Fix them in a new version, or send { acknowledge: true } with the comment to release it as it is.',
-        needsAcknowledgement: true,
-        issues: unresolved,
-      },
-    };
+  if (step === 'approve' && (await changeControlRequired(deps.docs))) return fail(409, 'This hub releases through change orders.', 'Start a change on the design, add this version and release the change order.');
+  const releases = await designReleases(deps, store, file.designId);
+  if (step !== 'reject') {
+    // labels count in revision order: an approval never goes behind a newer release
+    const behind = releaseStepProblem(file, releases.summaries, 'release', releases.approvalsOn);
+    if (behind !== undefined) return fail(409, behind);
   }
-  const said = unresolved.length === 0 ? comment : `${comment} [acknowledged ${unresolved.length} unresolved: ${unresolved.map((u) => u.message).join('; ')}]`;
+  const bump = bumpOf(body);
+  if (!bump.ok) return bump.response;
+  let said = comment;
+  if (step !== 'reject') {
+    const ack = await acknowledged(deps, store, file, body, comment, step === 'submit' ? 'submitted' : 'approved');
+    if (!ack.ok) return ack.response;
+    said = ack.said;
+  }
   const at = (deps.now ?? (() => new Date().toISOString()))();
-  const next = (step === 'submit' ? submitVersion : step === 'approve' ? approveVersion : rejectVersion)(file, at, user.name, said);
+  const semverBump = releases.scheme === 'semver' ? bump.bump : undefined;
+  // a format-3 file records its release with the label; an older one's approval is its release (`Rev <rev>`)
+  const label = file.format === DESIGN_VERSION_FORMAT ? nextReleaseLabel(releases.summaries, file.rev, releases.scheme, true, semverBump) : undefined;
+  const next =
+    step === 'submit'
+      ? submitVersion(file, at, user.name, said)
+      : step === 'approve'
+        ? approveVersion(file, at, user.name, said, label === undefined ? undefined : { label, ...(semverBump === undefined ? {} : { bump: semverBump }) })
+        : rejectVersion(file, at, user.name, said);
+  // an approval that releases (format 3): its sheets print the drawing's own revision in REV (`revCell`)
+  if (step === 'approve' && next.release !== undefined) next.release = { ...next.release, revCell: 'drawing', spelling: 'mold', assembly: 'sheet', layout: 'bands-8' };
   await store.write(next);
+  const after = await listing(deps, store, file.designId);
+  const labelled = after.revisions.find((r) => r.rev === file.rev) ?? versionSummary(next);
   const subject = { kind: 'design', id: file.designId, label: file.design.label, rev: file.rev };
-  const summary = { rev: file.rev, comment, by: user.name };
+  const summary = { rev: file.rev, ...(labelled.label === undefined ? {} : { label: labelled.label }), comment, by: user.name };
   const events: DomainEvent[] =
     step === 'submit'
       ? [{ type: 'version.submitted', subject, summary }]
       : step === 'approve'
         ? [{ type: 'version.approved', subject, summary }, { type: 'version.released', subject, summary: { ...summary, approved: true } }]
         : [{ type: 'version.rejected', subject, summary }];
-  return { ...ok({ version: versionSummary(next), ...await listing(deps, store, file.designId) }), events };
+  return { ...ok({ version: labelled, ...after }), events };
 }
 
-async function editLocked(deps: VersionDeps, store: VersionStore, file: DesignVersionFile, body: unknown, user: StudioUser): Promise<ApiResponse> {
+async function editLocked(deps: VersionDeps, store: VersionStore, file: DesignVersionFile, body: unknown, user: StudioUser, lockTokens: readonly string[] = []): Promise<ApiResponse> {
   let design: CableDesign;
   if (file.unlocked === undefined) {
-    return fail(409, `Rev ${file.rev} is locked.`, 'Unlock it with a reason first — a saved version never changes silently.');
+    return fail(409, `${await versionName(deps, store, file.designId, file.rev)} is locked.`, 'Unlock it with a reason first — a saved version never changes silently.');
   }
+  if (file.release !== undefined) return fail(409, `${await versionName(deps, store, file.designId, file.rev)} is released and cannot be changed.`, 'Save a new version instead.');
   const sent = objectBody(body).design as CableDesign | undefined;
   if (sent === undefined || typeof sent !== 'object' || !Array.isArray(sent.joints) || typeof sent.instances !== 'object') {
     return fail(400, 'That is not a cable design document.', 'Send { design } — the edited version.');
@@ -844,7 +1132,7 @@ async function editLocked(deps: VersionDeps, store: VersionStore, file: DesignVe
   }
   design = sent;
   // a sub-assembly added in the edit is captured like one in a new save
-  const subs = await captureSubassemblies(deps, store, design, { id: file.designId, rev: file.rev }, user, []);
+  const subs = await captureSubassemblies(deps, store, design, { id: file.designId, rev: file.rev }, user, [], lockTokens);
   if (!subs.ok) return subs.response;
   design = subs.design;
   const live = await withDesignLibrary(deps, design, await deps.loadDb());
@@ -852,7 +1140,7 @@ async function editLocked(deps: VersionDeps, store: VersionStore, file: DesignVe
   const checkDb = live.assemblies === undefined ? frozenDb : { ...frozenDb, assemblies: live.assemblies };
   const { findings, blocking } = splitFindings([...validateDesign(design, checkDb), ...pinSubassemblies(design, checkDb).issues]);
   if (blocking.length > 0) {
-    return fail(422, `Rev ${file.rev} cannot be locked again as it is.`, 'Nothing was written. A placed design is missing or places itself.', blocking);
+    return fail(422, `${await versionName(deps, store, file.designId, file.rev)} cannot be locked again as it is.`, 'Nothing was written. A placed design is missing or places itself.', blocking);
   }
   const at = (deps.now ?? (() => new Date().toISOString()))();
   const edited = editVersion(file, design, live, at, user.name);
@@ -915,8 +1203,11 @@ export async function handleVersionRequest(
   body: unknown,
   deps: VersionDeps,
   user: StudioUser,
+  headers: VersionRequestHeaders = {},
 ): Promise<ApiResponse | undefined> {
   const [, head, id, section, first, second, third, ...rest] = parts;
+  const ifMatch = headers['if-match'];
+  const lockTokens = tokensOf(headers[LOCK_HEADER]);
   if (head !== 'designs' || section !== 'versions' || id === undefined) return undefined;
   if (!isDesignId(id)) return fail(400, `${JSON.stringify(id)} cannot be used as a design id.`);
   const store = deps.versions;
@@ -926,7 +1217,13 @@ export async function handleVersionRequest(
 
   if (first === undefined) {
     if (method === 'GET') return ok(await listing(deps, store, id));
-    if (method === 'POST') return await saveVersion(deps, store, id, body, user);
+    if (method === 'POST') {
+      // a version captures the stored working copy: the one the person saving it loaded (If-Match, required;
+      // `*` for a script or a batch that wrote it in an earlier request)
+      const guard = checkIfMatch(ifMatch, contentETag(await deps.designs.read(id)), 'design', id);
+      if (guard !== undefined) return guard;
+      return await saveVersion(deps, store, id, body, user, [], lockTokens);
+    }
     return fail(405, `${method} is not something this address accepts.`, 'It answers GET and POST.');
   }
 
@@ -962,9 +1259,10 @@ export async function handleVersionRequest(
         if (typeof kept === 'string') return false;
         return JSON.stringify(Object.entries(kept).sort()) !== JSON.stringify(Object.entries(today).sort());
       });
-      return ok({ ...file, artworkChanged });
+      const tag = versionTag(file);
+      return { status: 200, body: { ...file, artworkChanged, versionTag: tag }, headers: { ETag: tag } };
     }
-    if (method === 'PUT') return await editLocked(deps, store, file, body, user);
+    if (method === 'PUT') return quotesRevision(file, ifMatch) ?? (await tagged(store, file, await editLocked(deps, store, file, body, user, lockTokens)));
     return fail(405, `${method} is not something this address accepts.`, 'It answers GET and PUT.');
   }
   if (third !== undefined) return fail(404, `${parts.join('/')} is not part of the server API.`);
@@ -979,9 +1277,11 @@ export async function handleVersionRequest(
     return ok({ rev: file.rev, capturedAt: captured.capturedAt, source: captured.source, inputs, findings: file.findings ?? [], stale: inputs.filter((i) => i.state !== 'same').length });
   }
   if (method !== 'POST') return fail(405, `${method} is not something this address accepts.`, 'It answers POST.');
-  if (second === 'unlock') return await unlock(deps, store, file, body, user);
-  if (second === 'lock') return await relock(deps, store, file, user);
-  if (second === 'submit' || second === 'approve' || second === 'reject') return await approvalStep(deps, store, file, second, body, user);
+  // an unlock, a re-lock and an unlocked edit act on the revision the person was shown (If-Match: its versionTag)
+  if (second === 'unlock') return quotesRevision(file, ifMatch) ?? (await tagged(store, file, await unlock(deps, store, file, body, user)));
+  if (second === 'lock') return quotesRevision(file, ifMatch) ?? (await tagged(store, file, await relock(deps, store, file, user)));
+  if (second === 'submit' || second === 'approve' || second === 'reject') return await approvalStep(deps, store, file, second, body, user, ifMatch);
+  if (second === 'release' || second === 'target') return await releaseStep(deps, store, file, second, body, user, ifMatch);
   if (second === 'branch') {
     if (objectBody(body).confirm !== rev) {
       return fail(400, 'Starting a new version from an old one replaces the working copy and has to be confirmed.', `Nothing was changed. Send { confirm: ${rev} }.`);

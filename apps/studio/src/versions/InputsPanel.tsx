@@ -11,6 +11,8 @@ import { Link } from '@tanstack/react-router';
 import { Badge, Drawer, type Tone, FindingsList } from '@wirehub/editor-react';
 import type { JSX } from 'react';
 
+import { useRevName } from './shared.tsx';
+
 import { getVersionInputs, shortTime, versionInputsKey, type VersionInputs, type VersionInputStatus } from '../versions.browser.ts';
 
 const NOUN: Record<VersionInputStatus['kind'], string> = {
@@ -21,6 +23,7 @@ const NOUN: Record<VersionInputStatus['kind'], string> = {
   wires: 'Stock',
   components: 'Component',
   mechanicals: 'Hardware',
+  processes: 'Process',
   designs: 'Design',
 };
 
@@ -58,6 +61,8 @@ export function useVersionInputs(id: string, rev: number): VersionInputs | undef
 
 function InputRow(props: { input: VersionInputStatus; design: string; rev: number }): JSX.Element {
   const i = props.input;
+  const inputRev = useRevName(i.kind === 'designs' ? i.id : undefined);
+  const ownRev = useRevName(props.design);
   const tone: Tone = i.state === 'same' ? 'ok' : i.state === 'gone' ? 'err' : 'warn';
   const url = LIBRARY_URL[i.kind];
   // the saved record revision it matched, else the copy this version froze
@@ -65,7 +70,7 @@ function InputRow(props: { input: VersionInputStatus; design: string; rev: numbe
   const revText = [
     i.revision,
     i.recordRev === undefined ? undefined : `rec r${i.recordRev}`,
-    i.designRev === undefined ? undefined : `Rev ${i.designRev}`,
+    i.designRev === undefined ? undefined : inputRev(i.designRev),
   ].filter((t): t is string => t !== undefined).join(' · ');
   return (
     <li className="border-b border-line px-1 py-1.5 text-xs" data-testid="version-input" data-state={i.state}>
@@ -94,9 +99,9 @@ function InputRow(props: { input: VersionInputStatus; design: string; rev: numbe
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-1 text-2xs text-warn">
           <span>{(i.changed ?? []).map((c) => CHANGE_TEXT[c]).join(', ')}</span>
           {i.fields === undefined ? null : <span className="font-mono text-dim" title={i.fields.join(', ')}>{i.fields.slice(0, 4).join(', ')}{i.fields.length > 4 ? ` +${i.fields.length - 4}` : ''}</span>}
-          {i.latestDesignRev === undefined || i.designRev === undefined || i.latestDesignRev <= i.designRev ? null : <span>now Rev {i.latestDesignRev}</span>}
+          {i.latestDesignRev === undefined || i.designRev === undefined || i.latestDesignRev <= i.designRev ? null : <span>now {inputRev(i.latestDesignRev)}</span>}
           {compare === undefined || url === undefined ? null : (
-            <Link to="/library/$kind/$id" params={{ kind: url, id: i.id }} search={{ compare }} className="text-accent" data-testid="input-compare" title={i.recordRev === undefined ? `The copy Rev ${props.rev} froze against the record now` : undefined}>
+            <Link to="/library/$kind/$id" params={{ kind: url, id: i.id }} search={{ compare }} className="text-accent" data-testid="input-compare" title={i.recordRev === undefined ? `The copy ${ownRev(props.rev)} froze against the record now` : undefined}>
               {i.recordRev === undefined ? 'compare' : `compare r${i.recordRev}`} → now
             </Link>
           )}
@@ -108,11 +113,12 @@ function InputRow(props: { input: VersionInputStatus; design: string; rev: numbe
 
 export function InputsPanel(props: { open: boolean; onClose: () => void; design: string; rev: number; inputs: VersionInputs | undefined }): JSX.Element {
   const data = props.inputs;
+  const revName = useRevName(props.design);
   const stale = data?.inputs.filter((i) => i.state !== 'same') ?? [];
   const same = data?.inputs.filter((i) => i.state === 'same') ?? [];
   const errorCount = data?.findings.filter((f) => f.severity === 'error').length ?? 0;
   return (
-    <Drawer open={props.open} title={`Rev ${props.rev} inputs`} onClose={props.onClose} width={420} testId="version-inputs">
+    <Drawer open={props.open} title={`${revName(props.rev)} inputs`} onClose={props.onClose} width={420} testId="version-inputs">
       {data === undefined ? (
         <p className="m-0 text-xs text-faint">Loading…</p>
       ) : (

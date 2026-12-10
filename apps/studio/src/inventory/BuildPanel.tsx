@@ -6,7 +6,7 @@
  */
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Checkbox, NumberInput } from '@wirehub/editor-react';
+import { Button, Checkbox, NumberInput, Select } from '@wirehub/editor-react';
 import { IconChevronRight } from '@tabler/icons-react';
 import { useState, type JSX, type ReactNode } from 'react';
 import { toast } from 'sonner';
@@ -15,7 +15,8 @@ import { money } from '../sourcing.browser.ts';
 import { buildKey, fetchBuild, formatQty, inventoryKey, releaseReservation, reserveBuild, type Allowance, type Reservation } from '../inventory.browser.ts';
 import { ItemLink, Qty } from '../routes/InventoryRoute.tsx';
 import { RouteChip } from '../shell/RouteChip.tsx';
-import { BatchList, CompleteDialog, shortLines } from './batches.tsx';
+import { BatchList, CompleteDialog, ReceiveBatchDialog, shortLines } from './batches.tsx';
+import { RevName, useRevName } from '../versions/shared.tsx';
 import { kindLabel } from './dialogs.tsx';
 import { DesignUnits } from './units.tsx';
 import { ReturnDialog } from './ReturnLeftover.tsx';
@@ -32,12 +33,22 @@ export function BuildPanel({ design, readOnly, lead, end }: { design: string; re
   const [allowance, setAllowance] = useState<Allowance>({ perCutMm: 0, pct: 0 });
   const [returning, setReturning] = useState<Reservation>();
   const [finishing, setFinishing] = useState<Reservation>();
+  const [receiving, setReceiving] = useState(false);
   // list the parts of placed sub-assemblies instead of one line each (build them here, not from stock)
   const [explode, setExplode] = useState(false);
   const [busy, setBusy] = useState(false);
+  // the saved revision the build is made to: the latest save by default, or the working copy
+  const [revChoice, setRevChoice] = useState<number | 'working'>();
+  const [latestSaved, setLatestSaved] = useState<number>();
   const buildQty = qty === null || qty < 1 ? 1 : Math.round(qty);
-  const query = useQuery({ queryKey: buildKey(design, buildQty, allowance, explode), queryFn: async () => { const out = await fetchBuild(design, buildQty, allowance, explode); return out.ok ? out.value : null; }, retry: false, placeholderData: (prev) => prev });
+  const rev = revChoice === 'working' ? undefined : (revChoice ?? latestSaved);
+  const query = useQuery({ queryKey: buildKey(design, buildQty, allowance, explode, rev), queryFn: async () => { const out = await fetchBuild(design, buildQty, allowance, explode, rev); return out.ok ? out.value : null; }, retry: false, placeholderData: (prev) => prev });
   const view = query.data;
+  const revName = useRevName(design);
+  const revisions = view?.revisions ?? [];
+  // the first answer (the working copy) names the revisions; the build then reads the latest save
+  if (revisions.at(-1) !== latestSaved && revisions.length > 0) setLatestSaved(revisions.at(-1));
+  const revOptions = [...[...revisions].reverse().map((r) => ({ value: String(r), label: r === revisions.at(-1) ? `${revName(r)} (latest)` : revName(r) })), { value: 'working', label: 'Working copy' }];
   if (view === null) {
     if (lead === undefined && end === undefined) return null;
     return <div data-testid="design-strip" className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-raised px-3 py-1 text-xs">{lead}<span className="flex-1" />{end}</div>;
@@ -72,13 +83,23 @@ export function BuildPanel({ design, readOnly, lead, end }: { design: string; re
         <span className="flex-1" />
         {!open ? end : (
           <>
+            {revisions.length === 0 ? null : (
+              <label className="flex items-center gap-1 text-dim" title="The saved revision the build is made to (its parts, and what its units are tested against)">
+                Rev <Select aria-label="Build to revision" size="xs" value={rev === undefined ? 'working' : String(rev)} onValueChange={(v) => setRevChoice(v === 'working' ? 'working' : Number(v))} options={revOptions} />
+              </label>
+            )}
             <label className="flex items-center gap-1 text-dim">Qty <NumberInput aria-label="Build quantity" value={qty} onChange={setQty} min={1} step={1} precision={0} size="xs" className="w-16" /></label>
             <label className="flex items-center gap-1 text-dim" title="Extra length cut per wire piece: strip, trim, service">+ per cut <NumberInput aria-label="Allowance per cut" value={allowance.perCutMm} onChange={(v) => setAllowance({ ...allowance, perCutMm: v ?? 0 })} min={0} unit="mm" size="xs" className="w-20" /></label>
             <label className="flex items-center gap-1 text-dim" title="Scrap on cut or weighed stock (never on counted parts)">scrap <NumberInput aria-label="Scrap percent" value={allowance.pct} onChange={(v) => setAllowance({ ...allowance, pct: v ?? 0 })} min={0} max={200} unit="%" size="xs" className="w-16" /></label>
             {lines.some((l) => l.item.kind === 'designs') || explode ? <Checkbox checked={explode} onCheckedChange={setExplode} label="sub-assembly parts" /> : null}
             {readOnly ? null : (
-              <Button size="xs" variant="primary" disabled={busy || view === undefined} onClick={() => void act(`Reserved ${buildQty} × ${view?.label ?? 'design'}.`, () => reserveBuild(design, buildQty, allowance, explode))}>
+              <Button size="xs" variant="primary" disabled={busy || view === undefined} onClick={() => void act(`Reserved ${buildQty} × ${view?.label ?? 'design'}${rev === undefined ? '' : ` (${revName(rev)})`}.`, () => reserveBuild(design, buildQty, allowance, explode, undefined, rev))}>
                 Reserve
+              </Button>
+            )}
+            {readOnly ? null : (
+              <Button size="xs" disabled={busy || view === undefined} title="Finished units made elsewhere (a contract maker): built to a saved revision, no parts taken" onClick={() => setReceiving(true)}>
+                Receive batch…
               </Button>
             )}
             {end}
@@ -98,7 +119,7 @@ export function BuildPanel({ design, readOnly, lead, end }: { design: string; re
                 <th className="text-right font-normal">Held here</th>
                 <th className="text-right font-normal">Used</th>
                 <th className="text-right font-normal">Short</th>
-                {priced ? <th className="text-right font-normal">Cost</th> : null}
+                {priced ? <th className="text-right font-normal" title="What this build costs from the lots it takes (their own cost), the rest at the planning price">Stock cost</th> : null}
                 <th className="pl-3 text-left font-normal">Hint</th>
               </tr>
             </thead>
@@ -147,6 +168,7 @@ export function BuildPanel({ design, readOnly, lead, end }: { design: string; re
                 return (
                   <div key={r.id} className="flex flex-wrap items-center gap-2 rounded-sm border border-line px-2 py-1" data-reservation={r.id} title="Build reservation">
                     <span>× {r.buildQty}{r.label === undefined ? '' : ` · ${r.label}`}</span>
+                    <span className="font-mono text-2xs text-dim" title={r.rev === undefined ? 'Reserved against the working copy at the time' : 'The saved revision this build is made to'}>{r.rev === undefined ? 'working copy' : <RevName design={design} rev={r.rev} />}</span>
                     <span className={(r.unitsDone ?? 0) > 0 ? 'text-ok' : 'text-dim'} data-testid="units-done">{r.unitsDone ?? 0}/{r.buildQty} done</span>
                     <span className={short > 0 ? 'text-warn' : 'text-dim'}>{short > 0 ? `${short} short` : 'all held'}{r.allowance.perCutMm > 0 || r.allowance.pct > 0 ? <span className="text-dim"> · +{r.allowance.perCutMm} mm/cut, {r.allowance.pct}% scrap</span> : ''}</span>
                     <span className="flex-1" />
@@ -172,6 +194,7 @@ export function BuildPanel({ design, readOnly, lead, end }: { design: string; re
         </div>
       )}
       {finishing === undefined ? null : <CompleteDialog reservation={finishing} label={view?.label ?? 'design'} locations={view?.locations ?? []} onClose={() => setFinishing(undefined)} onDone={(b) => { refresh(); toast.success(`Recorded ${b.units} unit(s)${b.failed > 0 ? `, ${b.failed} failed` : ''}.`); }} />}
+      {!receiving || view === undefined ? null : <ReceiveBatchDialog design={design} label={view.label} revisions={view.revisions ?? []} locations={view.locations} onClose={() => setReceiving(false)} onDone={(b) => { refresh(); toast.success(`Received ${b.units} unit(s) built to ${b.rev === undefined ? 'a revision' : revName(b.rev)}.`); }} />}
       {returning === undefined ? null : <ReturnDialog reservation={returning} onClose={() => setReturning(undefined)} onDone={() => { refresh(); toast.success('Returned.'); }} />}
     </div>
   );

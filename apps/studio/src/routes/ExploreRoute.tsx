@@ -15,7 +15,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, type JSX } from 'react';
 import { toast } from 'sonner';
 import {
-  bindPort, boardFacts, devicePort, pickConnect, pickEnclose, requirementKey, resolveDevice,
+  bindPort, boardFacts, devicePort, lifecycleOf, pickConnect, pickEnclose, requirementKey, resolveDevice,
   type BomLine, type Combo, type ExploreOverride, type OverrideKind, type Requirement, type Verdict,
 } from '@wirehub/model';
 import { Button, Checkbox, Chip, NumberInput, Page, SegmentedControl, Select, Callout, type Tone } from '@wirehub/editor-react';
@@ -31,7 +31,7 @@ const FIRST = '__first__';
 const TONE: Record<Verdict, Tone> = { valid: 'ok', unknown: 'warn', invalid: 'err' };
 type Filter = 'all' | Verdict | 'excluded';
 
-export interface ExploreSearch { source?: string; destination?: string; board?: string }
+export interface ExploreSearch { source?: string; destination?: string; board?: string; kind?: 'enclose' }
 export function validateExploreSearch(s: Record<string, unknown>): ExploreSearch {
   const id = (v: unknown): string | undefined => (typeof v === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(v) ? v : undefined);
   const out: ExploreSearch = {};
@@ -39,6 +39,7 @@ export function validateExploreSearch(s: Record<string, unknown>): ExploreSearch
   if (source !== undefined) out.source = source;
   if (destination !== undefined) out.destination = destination;
   if (board !== undefined) out.board = board;
+  if (s['kind'] === 'enclose') out.kind = 'enclose';
   return out;
 }
 
@@ -70,7 +71,12 @@ export function ExploreRoute({ search = {} }: { search?: ExploreSearch }): JSX.E
   const readOnly = studio.me?.role === 'viewer';
   const view = useQuery({ queryKey: exploreKey, queryFn: () => unwrap(fetchExplore()), retry: false });
 
-  const [kind, setKind] = useState<'connect' | 'enclose'>(search.board !== undefined ? 'enclose' : 'connect');
+  // the requirement kind is in the URL (`?kind=enclose`), so a link and Back keep it
+  const kind: 'connect' | 'enclose' = search.kind === 'enclose' || search.board !== undefined ? 'enclose' : 'connect';
+  const setKind = (next: 'connect' | 'enclose'): void => {
+    const { kind: _kind, board: _board, ...rest } = search;
+    void navigate({ to: '/explore', search: next === 'enclose' ? { ...rest, ...(_board === undefined ? {} : { board: _board }), kind: 'enclose' } : rest });
+  };
   const [src, setSrc] = useState({ device: search.source ?? '', port: '' });
   const [dst, setDst] = useState({ device: search.destination ?? '', port: '' });
   const [signals, setSignals] = useState<string[]>([]);
@@ -85,7 +91,7 @@ export function ExploreRoute({ search = {} }: { search?: ExploreSearch }): JSX.E
   const [busy, setBusy] = useState(false);
   const [presetsOpen, setPresetsOpen] = useState(false);
 
-  const ends = useMemo(() => (db.devices ?? []).filter((d) => resolveDevice(db.devices, d.id)?.board === undefined && d.status !== 'retired'), [db.devices]);
+  const ends = useMemo(() => (db.devices ?? []).filter((d) => resolveDevice(db.devices, d.id)?.board === undefined && lifecycleOf(d) !== 'obsolete'), [db.devices]);
   const requirement: Requirement | undefined = kind === 'connect'
     ? (src.device === '' || dst.device === '' ? undefined : {
       kind: 'connect',
@@ -122,6 +128,14 @@ export function ExploreRoute({ search = {} }: { search?: ExploreSearch }): JSX.E
   const geometry = useQuery({ queryKey: boardGeometryKey(board), queryFn: () => readBoardGeometry(board), enabled: board !== '', retry: false, staleTime: 60_000 });
   const nativePorts = geometry.data?.geometry?.suggestedPorts;
   const portChoices = useMemo(() => (board === '' ? [] : [...new Set((boardFacts(db, board, nativePorts === undefined ? undefined : { ports: nativePorts }).board.ports ?? []).map((p) => p.id))]), [db, board, nativePorts]);
+
+  // a kept requirement as people name it: the devices or the board, never their ids
+  const requirementName = (r: ExploreView['saved'][number]['requirement']): string => {
+    const device = (id: string): string => db.devices?.find((d) => d.id === id)?.label ?? id;
+    if (r.kind === 'connect') return `${device(r.source.device)}${r.source.port === undefined ? '' : ` ${r.source.port}`} → ${device(r.destination.device)}${r.destination.port === undefined ? '' : ` ${r.destination.port}`}`;
+    const b = db.pcbas.find((p) => p.id === r.board);
+    return `Enclose ${b === undefined ? r.board : [b.partNumber, b.revision].filter(Boolean).join(' ') || b.label}`;
+  };
 
   const persist = async (next: { overrides: ExploreOverride[]; picked?: NonNullable<ExploreView['saved'][number]['picked']> }): Promise<boolean> => {
     if (requirement === undefined || view.data === undefined) return false;
@@ -239,15 +253,15 @@ export function ExploreRoute({ search = {} }: { search?: ExploreSearch }): JSX.E
               <span className="text-faint">Kept</span>
               {view.data!.saved.map((s) => (
                 <div key={s.key} className="flex flex-wrap items-center gap-1">
-                  <button type="button" className="min-w-0 flex-1 basis-3/4 truncate text-left font-mono" title={s.key} onClick={() => {
+                  <button type="button" className="min-w-0 flex-1 basis-3/4 truncate text-left" title={s.key} onClick={() => {
                     const r = s.requirement;
                     if (r.kind === 'connect') {
                       setKind('connect'); setSrc({ device: r.source.device, port: r.source.port ?? '' }); setDst({ device: r.destination.device, port: r.destination.port ?? '' });
                       setSignals(r.signals ?? []); setLength(r.lengthMm ?? null);
                     } else { setKind('enclose'); setBoard(r.board); setPorts(r.ports ?? []); setFirmware(r.firmware === true); }
-                  }}>{s.label ?? s.key}</button>
+                  }}>{s.label ?? requirementName(s.requirement)}</button>
                   {s.picked === undefined ? null : <Chip tone="ok" title="Selected design">{studio.designs.find((d) => d.id === s.picked?.id)?.label ?? 'Selected design'}</Chip>}
-                  {readOnly ? null : <Button size="xs" variant="ghost" aria-label={`Forget ${s.key}`} onClick={() => void forgetExploration(s.key, view.data!.etags.saved).then(() => qc.invalidateQueries({ queryKey: exploreKey }))}>×</Button>}
+                  {readOnly ? null : <Button size="xs" variant="ghost" aria-label={`Forget ${s.label ?? requirementName(s.requirement)}`} onClick={() => void forgetExploration(s.key, view.data!.etags.saved).then(() => qc.invalidateQueries({ queryKey: exploreKey }))}>×</Button>}
                 </div>
               ))}
             </section>

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { buildDocsFiles, buildSite } from '../build.mjs';
-import { GUIDE, REFERENCE, REPO, docsAssets, slugify } from '../docs.mjs';
+import { GUIDE, OPERATIONS, PROCEDURES, REFERENCE, REPO, docsAssets, slugify } from '../docs.mjs';
 import { DEFAULT_DOCS_BASE, helpForPath, helpForSettingsSection, helpTargets, helpTopics, helpUrl, normalizeDocsBase, settingsHelpSections } from '../../apps/studio/src/help.ts';
 import { SETTINGS_SECTIONS } from '../../apps/studio/src/settings-sections.ts';
 import { loadDocsIndex, searchDocs } from '../../apps/studio/src/docs-search.ts';
@@ -35,7 +35,7 @@ describe('the docs site', () => {
     expect(GUIDE.length).toBeLessThanOrEqual(4);
     expect(GUIDE.map((g) => g.slug)).toEqual(['quick-start', 'first-design', 'concepts', 'self-hosting-essentials']);
     expect(REFERENCE.map((r) => r.slug)).toEqual(expect.arrayContaining(['modules', 'exports', 'resolver', 'products', 'revisions', 'part-numbers', 'validation-rules', 'webhooks', 'catalog-store', 'store-hosting', 'self-hosting']));
-    expect(pages.map(([p]) => p).sort()).toEqual(['index.html', ...GUIDE.map((g) => `${g.slug}/index.html`), ...REFERENCE.map((r) => `reference/${r.slug}/index.html`)].sort());
+    expect(pages.map(([p]) => p).sort()).toEqual(['index.html', ...GUIDE.map((g) => `${g.slug}/index.html`), ...PROCEDURES.map((g) => `${g.slug}/index.html`), ...OPERATIONS.map((g) => `${g.slug}/index.html`), ...REFERENCE.map((r) => `reference/${r.slug}/index.html`)].sort());
   });
 
   it('is published inside the site, with the shared nav pointing at /docs/', () => {
@@ -136,6 +136,20 @@ describe('the docs site', () => {
     expect(html('first-design/index.html')).toContain('assets/media/guide-wizard.gif');
   });
 
+  it('gives every procedure section a stable anchor ({#id}), the one help links and the review manifest use', () => {
+    for (const g of [...PROCEDURES, ...OPERATIONS]) {
+      const source = readFileSync(join(root, 'site/docs', g.file), 'utf8');
+      const sections = [...source.matchAll(/^## (.*)$/gm)].map((m) => m[1]);
+      expect(sections.length, g.file).toBeGreaterThan(0);
+      for (const heading of sections) {
+        const id = /\{#([a-z0-9-]+)\}$/.exec(heading)?.[1];
+        expect(id, `${g.file}: ${heading}`).toBeDefined();
+        expect(idsOf(html(`${g.slug}/index.html`)).has(id), `${g.file}: #${id}`).toBe(true);
+      }
+      expect(html(`${g.slug}/index.html`), g.file).not.toContain('{#');
+    }
+  });
+
   it('slugs headings the way GitHub does, so links written for GitHub keep working', () => {
     expect(slugify('Jobs: the `worker` service'.replace(/`/g, ''))).toBe('jobs-the-worker-service');
     expect(slugify('Backups — recommended (COMPOSE_PROFILES=backup)')).toBe('backups--recommended-compose_profilesbackup');
@@ -181,6 +195,12 @@ describe('the command palette index', () => {
   it('is the committed apps/studio/src/docs-index.json (regenerate with `node site/build.mjs docs-index apps/studio/src/docs-index.json`)', async () => {
     const committed = readFileSync(join(root, 'apps/studio/src/docs-index.json'), 'utf8');
     const fresh = (await import('../docs.mjs')).docsIndexJson(root, { favicon: '', header: () => '', footer: '' });
+    expect(committed).toBe(fresh);
+  });
+
+  it('ships every page for the in-app reader: apps/studio/src/docs-pages.json (regenerate with `node site/build.mjs docs-pages apps/studio/src/docs-pages.json`)', async () => {
+    const committed = readFileSync(join(root, 'apps/studio/src/docs-pages.json'), 'utf8');
+    const fresh = (await import('../docs.mjs')).docsPagesJson(root, { favicon: '', header: () => '', footer: '' });
     expect(committed).toBe(fresh);
   });
 

@@ -17,6 +17,9 @@
 
 import { HEARTBEAT_MS, LOCK_HEADER, recordsOfWrite, type LockView } from './records.ts';
 
+/** the first retry of a failed re-acquire, doubled on each failure up to `RETRY_MAX_MS` */
+export const RETRY_FIRST_MS = 2_000;
+export const RETRY_MAX_MS = 60_000;
 /** a lock-list poll while the page is visible — how a viewer notices a record freeing up */
 export const POLL_MS = 5_000;
 /** with the event stream open the list is still refreshed now and then, as a safety net */
@@ -49,6 +52,17 @@ export interface LockSnapshot {
   requested: ReadonlySet<string>;
   /** the list has been answered at least once */
   ready: boolean;
+  /**
+   * This person may look but not edit (a viewer: the hub answers lock writes
+   * with 403). Nothing is asked for or renewed; editors show read-only.
+   */
+  readOnly: boolean;
+  /**
+   * Records this tab is trying to take back after the back/forward cache (a
+   * re-acquire that failed for a network reason): retried with backoff, and on
+   * the page becoming visible.
+   */
+  retrying: ReadonlySet<string>;
   /** this tab's own identity */
   me: { tabId: string; clientId: string; name: string; nameSet: boolean };
 }
@@ -67,8 +81,18 @@ export interface LockClient {
   /** the holder's Keep */
   decline(record: string): Promise<void>;
   takeOver(record: string, force: boolean): Promise<TakeOverOutcome>;
+  /**
+   * Take `records` again after the page came back from the back/forward cache
+   * (its pagehide gave them back). One someone else took meanwhile is noted
+   * as lost, so its editor says so instead of looking free.
+   */
+  reclaim(records: readonly string[]): Promise<void>;
   /** forget a lost-lock note (the person dismissed it, or re-acquired) */
   forgetLost(record: string): void;
+  /** try the records in `retrying` again now (Retry in the banner) */
+  retryNow(): Promise<void>;
+  /** this person may only look (a viewer): never ask for, renew or request a lease */
+  setReadOnly(readOnly: boolean): void;
   setName(name: string): void;
   /** the `x-edit-lock` value for a write, when this tab holds any record it touches */
   headerFor(method: string, path: string, body?: unknown): string | undefined;
@@ -171,6 +195,10 @@ export function createLockClient(options: LockClientOptions = {}): LockClient {
   let lost = new Map<string, LostLock>();
   let requested = new Set<string>();
   let ready = false;
+  let readOnly = false;
+  let retrying = new Set<string>();
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryAttempt = 0;
   // GET responses must not overwrite newer list requests or mutations acknowledged by the server.
   let refreshSequence = 0;
   let lockMutation = 0;
@@ -211,9 +239,87 @@ export function createLockClient(options: LockClientOptions = {}): LockClient {
     }
   };
 
+  /** a lock write answered 403: this person may not edit — stop asking (and say so through `readOnly`) */
+  const forbid = (): void => {
+    if (readOnly) return;
+    readOnly = true;
+    dropRetrying(...retrying);
+    emit();
+  };
+  const dropRetrying = (...records: string[]): void => {
+    if (!records.some((record) => retrying.has(record))) return;
+    retrying = new Set(retrying);
+    for (const record of records) retrying.delete(record);
+    if (retrying.size === 0) {
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      retryTimer = undefined;
+      retryAttempt = 0;
+    }
+  };
+  /** one acquire, and why it did not work */
+  const attempt = async (record: string): Promise<'ok' | 'refused' | 'forbidden' | 'failed'> => {
+    if (tokens.has(record)) return 'ok';
+    if (readOnly) return 'forbidden';
+    const r = await transport('POST', '/locks/acquire', { record, holder: holder() });
+    if (r.status === 200) {
+      grant(record, r.body);
+      dropRetrying(record);
+      emit();
+      return 'ok';
+    }
+    if (r.status === 423) {
+      setLock(obj(r.body)['lock']);
+      emit();
+      return 'refused';
+    }
+    if (r.status === 403) {
+      forbid();
+      return 'forbidden';
+    }
+    return 'failed';
+  };
+  /** someone took `record` while this page was away: say so, as a takeover would */
+  const noteTaken = (record: string): void => {
+    const other = locks.get(record);
+    if (other === undefined || other.holder.tabId === me.tabId) return;
+    lost = new Map(lost);
+    lost.set(record, { by: other.holder.name, at: other.since });
+    emit();
+  };
+  const scheduleRetry = (): void => {
+    if (retryTimer !== undefined) clearTimeout(retryTimer);
+    retryTimer = undefined;
+    if (retrying.size === 0) return;
+    const delay = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** retryAttempt);
+    retryAttempt += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      void retryPending();
+    }, delay);
+  };
+  let retryRunning = false;
+  const retryPending = async (): Promise<void> => {
+    if (retryRunning || retrying.size === 0) return;
+    retryRunning = true;
+    try {
+      const pending = [...retrying];
+      const outcomes = await Promise.all(pending.map(async (record) => [record, await attempt(record)] as const));
+      for (const [record, outcome] of outcomes) {
+        if (outcome === 'failed') continue;
+        dropRetrying(record);
+        if (outcome === 'refused') noteTaken(record);
+      }
+      emit();
+      if (retrying.size > 0) scheduleRetry();
+      else await client.refresh();
+    } finally {
+      retryRunning = false;
+    }
+  };
+
   const client: LockClient = {
     snapshot() {
-      snap ??= { locks, held: new Set(tokens.keys()), lost, requested, ready, me: { ...me } };
+      snap ??= { locks, held: new Set(tokens.keys()), lost, requested, ready, readOnly, retrying, me: { ...me } };
       return snap;
     },
 
@@ -250,21 +356,14 @@ export function createLockClient(options: LockClientOptions = {}): LockClient {
     },
 
     async acquire(record) {
-      if (tokens.has(record)) return true;
-      const r = await transport('POST', '/locks/acquire', { record, holder: holder() });
-      if (r.status === 200) {
-        grant(record, r.body);
-        emit();
-        return true;
-      }
-      if (r.status === 423) {
-        setLock(obj(r.body)['lock']);
-        emit();
-      }
-      return false;
+      return (await attempt(record)) === 'ok';
     },
 
     async release(record) {
+      if (retrying.has(record)) {
+        dropRetrying(record);
+        emit();
+      }
       const token = tokens.get(record);
       if (token === undefined) return;
       tokens.delete(record);
@@ -283,6 +382,14 @@ export function createLockClient(options: LockClientOptions = {}): LockClient {
           if (tokens.get(record) !== token) return; // released meanwhile
           if (r.status === 200) {
             grant(record, r.body);
+            return;
+          }
+          if (r.status === 403) {
+            // no longer allowed to edit (a role change): the lease is of no use
+            tokens.delete(record);
+            lockMutation += 1;
+            dropLock(record);
+            forbid();
             return;
           }
           if (r.status === 409 && obj(r.body)['lost'] === true) {
@@ -305,10 +412,17 @@ export function createLockClient(options: LockClientOptions = {}): LockClient {
     },
 
     async request(record) {
+      if (readOnly) return;
       requested = new Set(requested);
       requested.add(record);
       emit();
       const r = await transport('POST', '/locks/request', { record, holder: holder() });
+      if (r.status === 403) {
+        requested = new Set(requested);
+        requested.delete(record);
+        forbid();
+        return;
+      }
       if (r.status === 200) {
         const lock = obj(r.body)['lock'];
         if (lock === undefined) dropLock(record);
@@ -328,7 +442,12 @@ export function createLockClient(options: LockClientOptions = {}): LockClient {
     },
 
     async takeOver(record, force) {
+      if (readOnly) return 'failed';
       const r = await transport('POST', '/locks/takeover', { record, holder: holder(), force });
+      if (r.status === 403) {
+        forbid();
+        return 'failed';
+      }
       if (r.status === 200) {
         grant(record, r.body);
         emit();
@@ -340,6 +459,40 @@ export function createLockClient(options: LockClientOptions = {}): LockClient {
         return 'confirm';
       }
       return 'failed';
+    },
+
+    async reclaim(records) {
+      await Promise.all(
+        records.map(async (record) => {
+          const outcome = await attempt(record);
+          if (outcome === 'refused') noteTaken(record);
+          if (outcome !== 'failed') return;
+          // offline for a moment, a 5xx: the editor keeps its changes, and this keeps trying
+          if (!retrying.has(record)) {
+            retrying = new Set(retrying);
+            retrying.add(record);
+          }
+        }),
+      );
+      if (retrying.size > 0) {
+        emit();
+        scheduleRetry();
+      }
+      await client.refresh();
+    },
+
+    async retryNow() {
+      retryAttempt = 0;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      retryTimer = undefined;
+      await retryPending();
+    },
+
+    setReadOnly(value) {
+      if (value === readOnly) return;
+      readOnly = value;
+      if (value) dropRetrying(...retrying);
+      emit();
     },
 
     forgetLost(record) {
@@ -387,25 +540,45 @@ export function createLockClient(options: LockClientOptions = {}): LockClient {
         if (document.visibilityState === 'visible') {
           void client.heartbeat();
           void client.refresh();
+          if (retrying.size > 0) void client.retryNow();
         }
       };
+      // what pagehide gave back: a page the browser keeps in its back/forward cache and later
+      // shows again still has its editors (and their unsaved changes) open, so it takes them back
+      let hidden: string[] = [];
       const onPageHide = (): void => {
+        // a take-back still being retried is one more record to take back next time
+        hidden = [...new Set([...tokens.keys(), ...retrying])];
+        dropRetrying(...retrying);
         for (const [record, token] of tokens) {
           const payload = JSON.stringify({ record, token });
           if (beacon === undefined || !beacon(`${base}/locks/release`, payload)) void transport('POST', '/locks/release', { record, token });
         }
         tokens.clear();
+        lockMutation += 1;
+        for (const record of hidden) dropLock(record);
+        emit();
+      };
+      const onPageShow = (event: PageTransitionEvent): void => {
+        if (!event.persisted) return;
+        const again = hidden;
+        hidden = [];
+        void client.reclaim(again);
       };
       if (typeof window !== 'undefined') {
         window.addEventListener('pagehide', onPageHide);
+        window.addEventListener('pageshow', onPageShow);
         document.addEventListener('visibilitychange', onVisible);
       }
       void client.refresh();
       return () => {
         clearInterval(beat);
         clearInterval(poll);
+        if (retryTimer !== undefined) clearTimeout(retryTimer);
+        retryTimer = undefined;
         if (typeof window !== 'undefined') {
           window.removeEventListener('pagehide', onPageHide);
+          window.removeEventListener('pageshow', onPageShow);
           document.removeEventListener('visibilitychange', onVisible);
         }
       };

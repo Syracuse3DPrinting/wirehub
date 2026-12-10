@@ -78,6 +78,9 @@ importers:
       '@wirehub/module-example':
         specifier: workspace:*
         version: link:../../modules/example
+      '@wirehub/module-fx-rates':
+        specifier: workspace:*
+        version: link:../../modules/fx-rates
       '@wirehub/module-networking':
         specifier: workspace:*
         version: link:../../modules/networking
@@ -87,6 +90,12 @@ importers:
       '@wirehub/module-pro-audio':
         specifier: workspace:*
         version: link:../../modules/pro-audio
+      '@wirehub/module-standard-work':
+        specifier: workspace:*
+        version: link:../../modules/standard-work
+      '@wirehub/module-suppliers':
+        specifier: workspace:*
+        version: link:../../modules/suppliers
       '@wirehub/module-wireviz':
         specifier: workspace:*
         version: link:../../modules/wireviz

@@ -16,7 +16,7 @@
  */
 
 import type { CableDesign, Db } from '@wirehub/model';
-import type { DesignSummary, PersistenceAdapter } from '@wirehub/editor-react';
+import type { DesignSummary, Outcome, PersistenceAdapter } from '@wirehub/editor-react';
 import type { QueryClient } from '@tanstack/react-query';
 
 import { EMPTY_DB } from './catalog.browser.ts';
@@ -80,13 +80,25 @@ export interface DesignQueryData {
    * shown read-only under a banner, never saved.
    */
   offlineCopy?: CableDesign;
+  /**
+   * The version of `design` as this read found it — what the editor's save
+   * base becomes when a draft is seeded from it. Absent on data a write put in
+   * the cache (the adapter already holds that write's version).
+   */
+  etag?: string;
+  /**
+   * A later read answered 404 while this design was open (deleted or renamed
+   * elsewhere): `design` is the last copy this tab had, kept so the open draft
+   * stays editable and recoverable — it can no longer be saved in place.
+   */
+  gone?: boolean;
 }
 
 export async function loadDesign(persistence: PersistenceAdapter, id: string): Promise<DesignQueryData> {
-  const result = await persistence.load(id);
+  const result: Outcome<CableDesign> & { etag?: string } = await persistence.load(id);
   if (result.ok) {
     void remember(`design:${id}`, result.value);
-    return { design: result.value };
+    return { design: result.value, ...(result.etag === undefined ? {} : { etag: result.etag }) };
   }
   if (result.status === 404) return { design: undefined };
   const offlineCopy = (await recall<CableDesign>(`design:${id}`))?.value;

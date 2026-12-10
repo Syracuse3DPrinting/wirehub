@@ -21,6 +21,8 @@ import {
   type ConnectorDefinition,
   type Db,
   type KitDefinition,
+  type GenericItem,
+  itemNumberingKind,
   type KnownPartNumber,
   type MechanicalDefinition,
   type PartNumberScheme,
@@ -49,6 +51,8 @@ export type PartNumberTarget =
   | { kind: 'pcba'; def: PcbaDefinition }
   | { kind: 'mechanical'; def: MechanicalDefinition }
   | { kind: 'kit'; def: KitDefinition }
+  /** a record of a custom item type: numbered as its type's `numbering` */
+  | { kind: 'item'; def: GenericItem }
   /** a cable: its drawing's PN — `partNumber` is what the drawing form holds now */
   | { kind: 'design'; def: CableDesign; partNumber?: string };
 
@@ -106,13 +110,16 @@ function withTarget(db: Db, target: PartNumberTarget): { db: Db; id: string } {
       return { db: { ...db, mechanicals: put(db.mechanicals ?? [], target.def) }, id };
     case 'kit':
       return { db: { ...db, kits: put(db.kits ?? [], target.def) }, id };
+    case 'item':
+      return { db: { ...db, items: put(db.items ?? [], target.def) }, id };
     case 'design':
       // a design is not in the db: `partNumberScope` puts it among the designs
       return { db, id };
   }
 }
 
-function kindOfTarget(target: PartNumberTarget): PnKind {
+function kindOfTarget(target: PartNumberTarget, db?: Pick<Db, 'itemTypes'>): PnKind {
+  if (target.kind === 'item') return itemNumberingKind(db ?? {}, target.def) ?? target.def.type;
   if (target.kind === 'mechanical') {
     return target.def.kind === 'shell' ? 'shell' : target.def.kind === 'fastener' ? 'fastener' : 'mechanical-other';
   }
@@ -141,6 +148,8 @@ function identityOfTarget(target: PartNumberTarget, db: Db, scheme: PartNumberSc
       return `mechanicals/${id}`;
     case 'kit':
       return `kits/${id}`;
+    case 'item':
+      return `items/${id}`;
     case 'design':
       return `designs/${id}`;
   }
@@ -173,7 +182,7 @@ export function partNumberScope(data: PartNumberData, db: Db): PartNumberScope {
       );
       const own = target.kind === 'design' ? (target.partNumber?.trim() || target.def.productRef) : ((target.def as { partNumber?: string }).partNumber ?? (target.def as { sku?: string }).sku);
       const hasOwn = own !== undefined && data.scheme.parse(own) !== undefined;
-      const subject = { kind: kindOfTarget(target), label: target.def.label, id: placed.id };
+      const subject = { kind: kindOfTarget(target, db), label: target.def.label, id: placed.id };
       // The current cable number remains taken when suggesting its next variant. A scheme may
       // compare it with earlier variants, so excluding it could offer the current number again.
       const variantOf = target.kind === 'design' && hasOwn ? own : undefined;

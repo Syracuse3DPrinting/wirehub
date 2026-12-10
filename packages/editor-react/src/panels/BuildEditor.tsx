@@ -19,6 +19,7 @@
  * the same checks again before it writes.
  */
 
+import { NONE, Select } from '../ui/Select.tsx';
 import {
   buildPopulation,
   conditioningFromVia,
@@ -320,14 +321,12 @@ export function BuildEditor(props: BuildEditorProps): JSX.Element {
             <Popover.Content className="cs-popover cs-bj-newpop" sideOffset={4} align="start">
               <label className="cs-bj-text">
                 <span>From</span>
-                <select value={newFrom ?? ''} onChange={(e) => setNewFrom(e.target.value === '' ? undefined : e.target.value)}>
-                  <option value="">blank</option>
-                  {file.builds.map((b) => (
-                    <option key={b.key} value={b.key}>
-                      {b.key}
-                    </option>
-                  ))}
-                </select>
+                <Select
+                  aria-label="From"
+                  value={newFrom ?? NONE}
+                  onValueChange={(value) => setNewFrom(value === NONE ? undefined : value)}
+                  options={[{ value: NONE, label: 'blank' }, ...file.builds.map((b) => ({ value: b.key, label: b.key }))]}
+                />
               </label>
               <Text label="Key" mono value={newKey} placeholder="hd15" onChange={setNewKey} say="Short, lowercase: it becomes the definition id's suffix" />
               <Popover.Close asChild>

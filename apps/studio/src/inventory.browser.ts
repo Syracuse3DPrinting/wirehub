@@ -15,7 +15,7 @@ export type { Allowance, Dimension, ItemKind, ItemRef, Location, Lot, Measured, 
 
 export const inventoryKey = ['inventory'] as const;
 export const itemStockKey = (item: ItemRef) => ['inventory', 'item', item.kind, item.id] as const;
-export const buildKey = (design: string, qty: number, allowance: Allowance, explode = false) => ['inventory', 'build', design, qty, allowance.perCutMm, allowance.pct, explode] as const;
+export const buildKey = (design: string, qty: number, allowance: Allowance, explode = false, rev?: number) => ['inventory', 'build', design, qty, allowance.perCutMm, allowance.pct, explode, rev ?? 'working'] as const;
 
 export interface InventoryView {
   backend: 'pg' | 'files' | 'memory';
@@ -47,6 +47,8 @@ export interface BuildView {
   batches: Batch[];
   /** optional cost and cut-stock projection (`server/sourcing/rollup.ts`) */
   sourcing?: SourcingSummary;
+  /** the design's saved revisions, oldest first (a received batch is built to one of them) */
+  revisions?: number[];
   /** one unit's derived mass and what it is missing (`docs/mass.md`) */
   massEstimate?: MassValue & { missing: MassMissing[] };
 }
@@ -61,8 +63,9 @@ export const fetchInventory = (empty = false): Promise<Outcome<InventoryView>> =
 export const fetchItemStock = (item: ItemRef): Promise<Outcome<ItemStock>> => request<ItemStock>(`${base}/items/${enc(item.kind)}/${enc(item.id)}?empty=1`);
 export const fetchMovements = (filter: { lot?: string; limit?: number } = {}): Promise<Outcome<{ movements: Movement[]; labels?: Record<string, string> }>> =>
   request<{ movements: Movement[]; labels?: Record<string, string> }>(`${base}/movements?limit=${filter.limit ?? 200}${filter.lot === undefined ? '' : `&lot=${enc(filter.lot)}`}`);
-export const fetchBuild = (design: string, qty: number, allowance: Allowance, explode = false): Promise<Outcome<BuildView>> =>
-  request<BuildView>(`${base}/builds/${enc(design)}?qty=${qty}&perCutMm=${allowance.perCutMm}&pct=${allowance.pct}${explode ? '&explode=1' : ''}`);
+/** `rev`: what a saved revision needs; absent = the working copy. */
+export const fetchBuild = (design: string, qty: number, allowance: Allowance, explode = false, rev?: number): Promise<Outcome<BuildView>> =>
+  request<BuildView>(`${base}/builds/${enc(design)}?qty=${qty}&perCutMm=${allowance.perCutMm}&pct=${allowance.pct}${explode ? '&explode=1' : ''}${rev === undefined ? '' : `&rev=${rev}`}`);
 
 export const fetchBatches = (filter: { item?: ItemRef; limit?: number } = {}): Promise<Outcome<{ batches: Batch[]; labels?: Record<string, string> }>> =>
   request<{ batches: Batch[]; labels?: Record<string, string> }>(`${base}/batches?limit=${filter.limit ?? 200}${filter.item === undefined ? '' : `&item=${enc(`${filter.item.kind}:${filter.item.id}`)}`}`);
@@ -87,14 +90,17 @@ export interface BatchForm {
   note?: string;
 }
 export const completeUnits = (r: Reservation, input: BatchForm): Promise<Outcome<{ reservation: Reservation; batch: Batch }>> => post(`/reservations/${enc(r.id)}/complete`, input, tag(r));
+/** Finished units made elsewhere (a contract maker): no parts taken, built to a saved revision (default the latest). */
+export const receiveFinishedBatch = (design: string, input: BatchForm & { rev?: number }): Promise<Outcome<{ batch: Batch }>> => post(`/builds/${enc(design)}/receive`, input);
 export const recordBatch = (input: BatchForm & { item: ItemRef; variant?: string; consume: { lot: string; qty: number; unit: string }[] }): Promise<Outcome<{ batch: Batch }>> => post('/batches', input);
 
 export const receiveStock = (input: { item: ItemRef; qty: number; unit: string; location: string; lotCode?: string; supplier?: string; supplierRef?: string; unitCost?: number; currency?: string; note?: string }): Promise<Outcome<{ lot: Lot }>> =>
   post('/receive', input);
 export const moveLot = (lot: Lot, to: string, qty?: { qty: number; unit: string }): Promise<Outcome<{ lot: Lot; split?: Lot }>> => post(`/lots/${enc(lot.id)}/move`, { to, ...(qty ?? {}) }, tag(lot));
 export const adjustLot = (lot: Lot, input: { count?: number; delta?: number; unit: string; reason?: string }): Promise<Outcome<{ lot: Lot }>> => post(`/lots/${enc(lot.id)}/adjust`, input, tag(lot));
-export const reserveBuild = (design: string, qty: number, allowance: Allowance, explode = false, label?: string): Promise<Outcome<{ reservation: Reservation }>> =>
-  post('/reservations', { design, qty, ...allowance, ...(explode ? { explode } : {}), ...(label === undefined ? {} : { label }) });
+/** `rev`: the saved revision the build is made to; absent = the working copy (pinned when it equals the latest save). */
+export const reserveBuild = (design: string, qty: number, allowance: Allowance, explode = false, label?: string, rev?: number): Promise<Outcome<{ reservation: Reservation }>> =>
+  post('/reservations', { design, qty, ...allowance, ...(explode ? { explode } : {}), ...(label === undefined ? {} : { label }), ...(rev === undefined ? {} : { rev }) });
 export const consumeUnits = (r: Reservation, units: number): Promise<Outcome<{ reservation: Reservation }>> => post(`/reservations/${enc(r.id)}/consume`, { units }, tag(r));
 export const returnLeftover = (r: Reservation, lot: string, qty: number, unit: string): Promise<Outcome<{ reservation: Reservation }>> => post(`/reservations/${enc(r.id)}/return`, { lot, qty, unit });
 export const releaseReservation = (r: Reservation): Promise<Outcome<{ reservation: Reservation }>> => post(`/reservations/${enc(r.id)}/release`, {}, tag(r));

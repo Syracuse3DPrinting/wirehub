@@ -10,7 +10,7 @@
  * than a quietly smaller harness.
  */
 
-import { electricalPaths, findConnector, findWire, pigtailIdOf, resolveElementPath, type CableDesign, type Db, type TerminalRef } from '@wirehub/model';
+import { connectionJoints, electricalPaths, findConnector, findWire, pigtailIdOf, resolveElementPath, type CableDesign, type Db, type TerminalRef } from '@wirehub/model';
 import type { ExportOutput } from '@wirehub/modules';
 import { Document, visit } from 'yaml';
 
@@ -82,7 +82,7 @@ export function exportWireViz(design: CableDesign, db: Db, options: Readonly<Rec
   if (design.instances.components.length > 0) lost.push(`${design.instances.components.length} component(s): ${design.instances.components.map((c) => c.id).join(', ')}`);
   if (design.instances.pcbas.length > 0) lost.push(`${design.instances.pcbas.length} PCBA(s): ${design.instances.pcbas.map((c) => c.id).join(', ')} (a board is a black box with internal continuity)`);
   if ((design.instances.mechanical ?? []).length > 0) lost.push(`${design.instances.mechanical!.length} shell/hardware instance(s)`);
-  if ((design.instances.breakouts ?? []).length > 0) lost.push('breakouts (moulds and legs)');
+  if ((design.instances.breakouts ?? []).length > 0) lost.push('breakouts (molds and legs)');
   // WireViz has no nested harnesses: a placed design is exported on its own
   const subs = design.instances.subassemblies ?? [];
   if (subs.length > 0) lost.push(`${subs.length} sub-assembl${subs.length === 1 ? 'y' : 'ies'}: ${subs.map((s) => `${s.id} (${s.def})`).join(', ')} and the joints to them — export each placed design on its own`);
@@ -172,7 +172,8 @@ export function exportWireViz(design: CableDesign, db: Db, options: Readonly<Rec
   const perWire = new Map<string, { cab: Cab; wire: string | number; a?: { conn: string; pin: string | number }; b?: { conn: string; pin: string | number } }>();
   const loops = new Map<string, (string | number)[][]>();
   const arrows: { a: { conn: string; pin: string | number }; b: { conn: string; pin: string | number } }[] = [];
-  for (const joint of design.joints) {
+  // a pin bond is the joints it stands for: a loop per pin pair on the connector
+  for (const joint of connectionJoints(design)) {
     const aw = wireRef(joint.a);
     const bw = wireRef(joint.b);
     const ap = pinOf(joint.a);

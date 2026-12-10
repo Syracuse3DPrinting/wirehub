@@ -38,7 +38,7 @@ import {
   type Element,
   type GroupElement,
   type TerminalRef,
-  type WireDefinition, stripMakerSuffix } from '@wirehub/model';
+  type WireDefinition, pinBondsOf, removedPinsOf, removedPinsText, sortPins, stripMakerSuffix } from '@wirehub/model';
 
 import type {
   Bench,
@@ -296,6 +296,12 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
   }
 
   const sideOfTarget = (l: RawLanding): EndSide => sides.get(l.target.instance) ?? l.segEnd;
+  // the end a hand-made joint or pin bond is listed at: the instance's trunk side, else where its
+  // first wire lands (an instance both trunk ends reach, a part off a side lead), else the source
+  // end — never no end at all, which would drop the line from the sheet
+  const landedAt = new Map<string, EndSide>();
+  for (const l of raw) if (!landedAt.has(l.target.instance)) landedAt.set(l.target.instance, l.segEnd);
+  const sideOfInstance = (instance: string): EndSide => sides.get(instance) ?? landedAt.get(instance) ?? 'a';
 
   // the trunk before whips and leads
   const trunkId = trunkSegment(design, db)?.id;
@@ -346,6 +352,15 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
     // the segment ends prepared here: every (segment, end) a landing on this side comes from
     const segEnds = new Map<string, { segment: string; end: EndSide }>();
     for (const l of here) segEnds.set(`${l.segment}@${l.segEnd}`, { segment: l.segment, end: l.segEnd });
+    // …and every end spliced onto another run (a Y's mold: the stem's cores onto the legs'), which
+    // lands on no part but is still stripped and prepared here
+    for (const joint of design.joints) {
+      for (const ref of [joint.a, joint.b]) {
+        if (!segmentIds.has(joint.a.instance) || !segmentIds.has(joint.b.instance) || ref.end === undefined) continue;
+        const at = ref.instance === trunkId ? ref.end : (sides.get(ref.instance) ?? ref.end);
+        if (at === side) segEnds.set(`${ref.instance}@${ref.end}`, { segment: ref.instance, end: ref.end });
+      }
+    }
     const segmentEnds: SegmentEnd[] = [];
     for (const segment of design.instances.segments) {
       for (const end of ['a', 'b'] as const) {
@@ -356,7 +371,11 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
       }
     }
 
-    ends.push({ side, terminations, segmentEnds, bridges: bridgesAt(design, db, side, sides) });
+    // contacts pulled out of a connector at this end, before anything is soldered to it
+    const removedPins = removedPinsOf(design, db)
+      .filter((r) => (sides.get(r.instance) ?? sideOfInstance(r.instance)) === side)
+      .map((r) => ({ instance: r.instance, ...(r.prefix === undefined ? {} : { prefix: r.prefix }), pins: r.pins }));
+    ends.push({ side, terminations, segmentEnds, bridges: bridgesAt(design, db, side, sides, sideOfInstance), ...(removedPins.length === 0 ? {} : { removedPins }) });
   }
   return { designId: design.id, ends };
 }
@@ -439,7 +458,7 @@ function stripPlan(
   // a foil + drain stock has no copper mass: its drain is its own row
   const bonded = screens.mass;
   const rows: StripRow[] = [];
-  // a breakout run carries only its own core; a mould decides what each conductor does
+  // a breakout run carries only its own core; a mold decides what each conductor does
   const elements = stockElements(wire).filter((e) => inScope(segment, e.path));
   const fates = breakoutFates(design, db);
   const twistOf = (path: string): { pigtail: string; n?: number } | undefined => {
@@ -478,6 +497,12 @@ function stripPlan(
       rows.push({ element, treatment: { kind: 'through', to: fate.peer.instance } });
       continue;
     }
+    // jointed onto another run's conductor (a splice in the mold): not landed here, and not cut either
+    const spliced = spliceOf(design, db, segmentId, element.path, end);
+    if (spliced !== undefined) {
+      rows.push({ element, treatment: { kind: 'splice', to: spliced } });
+      continue;
+    }
     if (fate?.fate === 'nc' && fate.reason !== undefined && twistOf(element.path) === undefined) {
       rows.push({ element, treatment: { kind: 'cut', why: fate.reason } });
       continue;
@@ -509,6 +534,31 @@ function stripPlan(
   };
 }
 
+/**
+ * The other runs' conductors this element end is jointed to (`w2 Red`, or `w2 + w3 Screen`),
+ * when it is spliced onto them rather than landed on a part.
+ */
+function spliceOf(design: CableDesign, db: Db, segmentId: string, path: string, end: EndSide): string | undefined {
+  // the other runs by conductor name: `w2 + w3 Spiral shield`
+  const byName = new Map<string, string[]>();
+  for (const joint of design.joints) {
+    for (const [near, far] of [
+      [joint.a, joint.b],
+      [joint.b, joint.a],
+    ] as const) {
+      if (near.instance !== segmentId || near.terminal !== path || near.end !== end) continue;
+      const other = design.instances.segments.find((s) => s.id === far.instance);
+      if (other === undefined || far.instance === segmentId) continue;
+      const wire = findWire(db, other.def);
+      const name = wire === undefined ? far.terminal : (stockElements(wire).find((e) => e.path === far.terminal)?.name ?? far.terminal);
+      const runs = byName.get(name) ?? [];
+      if (!runs.includes(far.instance)) runs.push(far.instance);
+      byName.set(name, runs);
+    }
+  }
+  return byName.size === 0 ? undefined : [...byName].map(([name, runs]) => `${runs.join(' + ')} ${name}`).join(', ');
+}
+
 /** A terminal in words: `j1 pin 16`, `u2 R`. */
 function terminalText(design: CableDesign, db: Db, ref: TerminalRef): string {
   const kind = instanceKind(design, ref.instance);
@@ -525,14 +575,14 @@ function terminalText(design: CableDesign, db: Db, ref: TerminalRef): string {
  * pin (the DB-23 ground bridge), a hand-fitted part's legs. A connector's pin
  * soldering onto its own board's footprint is the board's mating, not a bridge.
  */
-function bridgesAt(design: CableDesign, db: Db, side: EndSide, sides: ReadonlyMap<string, EndSide>): Bridge[] {
+function bridgesAt(design: CableDesign, db: Db, side: EndSide, sides: ReadonlyMap<string, EndSide>, sideOf: (instance: string) => EndSide): Bridge[] {
   const out: Bridge[] = [];
   const components = new Map<string, TerminalRef[]>();
   for (const joint of design.joints) {
     const ka = instanceKind(design, joint.a.instance);
     const kb = instanceKind(design, joint.b.instance);
     if (ka === 'segment' || kb === 'segment') continue;
-    const at = sides.get(joint.a.instance) ?? sides.get(joint.b.instance);
+    const at = sides.get(joint.a.instance) ?? sides.get(joint.b.instance) ?? sideOf(joint.a.instance);
     if (at !== side) continue;
     if (ka === 'component' || kb === 'component') {
       const [part, other] = ka === 'component' ? [joint.a, joint.b] : [joint.b, joint.a];
@@ -553,6 +603,17 @@ function bridgesAt(design: CableDesign, db: Db, side: EndSide, sides: ReadonlyMa
       ...(joint.note === undefined ? {} : { note: joint.note }),
     });
   }
+  // each pin bond is one line: the pins in common, not a wiring order
+  for (const ref of pinBondsOf(design)) {
+    if (sideOf(ref.instance) !== side || !Array.isArray(ref.bond.pins)) continue;
+    const pins = sortPins(ref.bond.pins);
+    out.push({
+      from: ref.instance,
+      to: pins.join(', '),
+      bond: { instance: ref.instance, pins, ...(ref.bond.label === undefined ? {} : { label: ref.bond.label }) },
+      ...(ref.bond.note === undefined ? {} : { note: ref.bond.note }),
+    });
+  }
   for (const [instance, legs] of components) {
     const def = findComponent(db, defOf(design, instance));
     const [a, b] = legs;
@@ -566,6 +627,19 @@ function bridgesAt(design: CableDesign, db: Db, side: EndSide, sides: ReadonlyMa
     });
   }
   return out;
+}
+
+/** "Bond together (GND): 4, 5, 9, 13 — method at the builder's discretion", with the connector when the end has several. */
+export function bondLine(b: Bridge): string {
+  const bond = b.bond;
+  if (bond === undefined) return `${b.from} ↔ ${b.to}`;
+  const label = bond.label === undefined || bond.label.trim() === '' ? '' : ` (${bond.label})`;
+  return `Bond together${label} on ${bond.instance}: ${bond.pins.join(', ')} — method at the builder's discretion`;
+}
+
+/** "Remove pins 6, 7, 10 from j1 before soldering" — one connector's pulled contacts. */
+export function removedPinsLine(r: { instance: string; prefix?: string; pins: readonly string[] }): string {
+  return `${removedPinsText(r.pins)} from ${r.prefix === undefined ? r.instance : `${r.instance} ${r.prefix}`} before soldering`;
 }
 
 /** Stable key for a landing (for tests and markers). */

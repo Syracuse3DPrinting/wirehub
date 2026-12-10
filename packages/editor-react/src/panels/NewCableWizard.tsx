@@ -22,7 +22,7 @@
  *   the real catalog fixtures.
  */
 
-import { cavityPins, type Db, type PcbaDefinition } from '@wirehub/model';
+import { cavityPins, LIFECYCLE_LABELS, lifecycleOf, type Db, type PcbaDefinition } from '@wirehub/model';
 import { wireDisplayName } from '@wirehub/docs';
 import type { DepictionSource } from '@wirehub/render-svg';
 import { Component, useMemo, useReducer, useState, type ErrorInfo, type JSX, type ReactNode } from 'react';
@@ -124,7 +124,7 @@ export function boardPickerOrder(pcbas: readonly PcbaDefinition[]): { current: P
     firstSeen.get(groupOf(a))! - firstSeen.get(groupOf(b))!
     || (b.revision ?? '').localeCompare(a.revision ?? '', undefined, { numeric: true, sensitivity: 'base' })
     || (a.build ?? '').localeCompare(b.build ?? '', undefined, { numeric: true }));
-  const old = (b: PcbaDefinition): boolean => b.status === 'legacy' || b.status === 'retired';
+  const old = (b: PcbaDefinition): boolean => lifecycleOf(b) === 'superseded' || lifecycleOf(b) === 'obsolete';
   return { current: sorted.filter((b) => !old(b)), older: sorted.filter(old) };
 }
 
@@ -225,7 +225,7 @@ function EndStep(props: {
     id: record.id,
     hint: record.id,
     label: record.label,
-    detail: [definitionDetail('pcbas', record), record.status === 'legacy' || record.status === 'retired' ? record.status : ''].filter(Boolean).join(' · '),
+    detail: [definitionDetail('pcbas', record), lifecycleOf(record) === 'superseded' || lifecycleOf(record) === 'obsolete' ? LIFECYCLE_LABELS[lifecycleOf(record)] : ''].filter(Boolean).join(' · '),
   });
   const rows: PickerRow[] =
     kind === 'connector'

@@ -55,6 +55,7 @@ import {
   IconCpu,
   IconPlug,
   IconPackage,
+  IconBox,
   IconPlugConnected,
   IconRoute2,
   IconTool,
@@ -62,11 +63,12 @@ import {
   IconWaveSine,
 } from '@tabler/icons-react';
 import type { Db } from '@wirehub/model';
-import type { LibraryKind } from '@wirehub/editor-react';
+import { itemSearchRank, libraryItemEntries, type LibraryKind } from '@wirehub/editor-react';
 
 import type { CableListEntry } from '../cable-list.ts';
 import { matchedPartNumber, normalizePn, pnMatches } from '../pn-search.ts';
 import { cableListKey, loadCableList } from '../queries.ts';
+import { searchServer, serverSearchKey, serverSearchUnavailable } from '../search.browser.ts';
 import { docsEntryLabel, loadDocsIndex, searchDocs, type DocsEntry } from '../docs-search.ts';
 import { useDocsBase } from '../hooks/useDocsBase.ts';
 import { cableRoute, libraryItemRoute } from '../router.tsx';
@@ -87,6 +89,8 @@ interface LibraryEntry {
   label: string;
   /** its part number (a kit's SKU), shown as the row's meta and searched */
   pn?: string;
+  /** maker part numbers and customers' numbers (`makers`, `customerNumbers`), searched too */
+  others?: string[];
 }
 
 type IconComponent = ComponentType<{ size?: number; className?: string }>;
@@ -98,6 +102,7 @@ const KIND_ICON: Record<LibraryKind, IconComponent> = {
   pcbas: IconRoute2,
   mechanicals: IconTool,
   kits: IconPackage,
+  items: IconBox,
 };
 
 const KIND_BADGE: Record<LibraryKind, string> = {
@@ -107,10 +112,11 @@ const KIND_BADGE: Record<LibraryKind, string> = {
   pcbas: 'bg-board',
   mechanicals: 'bg-comp-kind',
   kits: 'bg-board',
+  items: 'bg-comp-kind',
 };
 
 /** Where a note opens: the first item it links (a project, a design or a library record). */
-const LIBRARY_URL: Readonly<Record<string, string>> = { connectors: 'connectors', components: 'components', wires: 'wires', pcbas: 'boards', mechanicals: 'hardware', kits: 'kits', bodies: 'connectors', interfaces: 'connectors' };
+const LIBRARY_URL: Readonly<Record<string, string>> = { connectors: 'connectors', components: 'components', wires: 'wires', pcbas: 'boards', mechanicals: 'hardware', kits: 'kits', items: 'items', bodies: 'connectors', interfaces: 'connectors' };
 function notePath(note: NoteSummary): string | undefined {
   for (const record of note.links) {
     const ref = describeRef(record);
@@ -122,34 +128,9 @@ function notePath(note: NoteSummary): string | undefined {
   return undefined;
 }
 
-function libraryEntriesOf(db: Db): LibraryEntry[] {
-  return [
-    ...db.connectors.map((d): LibraryEntry => ({ kind: 'connectors', id: d.id, label: d.label, ...pnOf(d.partNumber) })),
-    ...db.components.map((d): LibraryEntry => ({ kind: 'components', id: d.id, label: d.label, ...pnOf(d.partNumber) })),
-    ...db.wires.map((d): LibraryEntry => ({ kind: 'wires', id: d.id, label: d.label, ...pnOf(d.partNumber) })),
-    ...db.pcbas.map((d): LibraryEntry => ({ kind: 'pcbas', id: d.id, label: d.label || 'Unnamed board', ...pnOf(d.partNumber === '' ? undefined : `${d.partNumber}${d.revision === '' ? '' : ` ${d.revision}`}`) })),
-    ...(db.mechanicals ?? []).map((d): LibraryEntry => ({ kind: 'mechanicals', id: d.id, label: d.label, ...pnOf(d.partNumber) })),
-    ...(db.kits ?? []).map((d): LibraryEntry => ({ kind: 'kits', id: d.id, label: d.label, ...pnOf(d.sku) })),
-  ];
-}
-
-function pnOf(pn: string | undefined): { pn?: string } {
-  return pn === undefined || pn.trim() === '' ? {} : { pn: pn.trim() };
-}
-
-/**
- * How well a row answers the query, best first: 0 its own PN, id or name exactly; 1 its own PN
- * contains it; 2 anything else (a design found through a board or part it is built from).
- */
-function rank(query: string, own: { id: string; label: string; pn?: string | undefined }): number {
-  const q = query.trim().toLowerCase();
-  if (q === '') return 2;
-  const pn = own.pn === undefined ? '' : normalizePn(own.pn.split(' ')[0] ?? '');
-  const nq = normalizePn(q);
-  if (own.id.toLowerCase() === q || own.label.toLowerCase() === q || (nq !== '' && pn === nq)) return 0;
-  if (nq !== '' && pn.includes(nq)) return 1;
-  return 2;
-}
+/** the library rows Quick open lists: the one item search (`item-search.ts`), shared with an assembly's line editor */
+const libraryEntriesOf = (db: Db): LibraryEntry[] => libraryItemEntries(db).flatMap(({ kind, type: _type, typeLabel: _label, ...e }) => (kind === 'designs' ? [] : [{ kind, ...e }]));
+const rank = itemSearchRank;
 
 /** case-insensitive substring match over every field — see the file header for why this isn't a scored fuzzy algorithm */
 function matches(fields: readonly string[], query: string): boolean {
@@ -265,15 +246,26 @@ export function CommandPalette(): JSX.Element {
       .slice(0, MAX_ROWS_PER_GROUP);
   }, [cableEntries, isCommandMode, commandQuery]);
 
+  // on a Postgres hub the server ranks every item (search.browser.ts); a file hub keeps the filter below
+  const wantsServer = open && !isCommandMode && commandQuery.trim().length >= 2 && !serverSearchUnavailable();
+  const serverSearch = useQuery({ queryKey: serverSearchKey(commandQuery.trim()), queryFn: () => searchServer(commandQuery.trim()), enabled: wantsServer, staleTime: 30_000, retry: false });
+  const serverLibrary = wantsServer ? serverSearch.data : undefined;
   const libraryResults = useMemo<LibraryEntry[]>(() => {
     if (isCommandMode) return [];
+    if (serverLibrary !== undefined) {
+      return serverLibrary
+        .map((r) => ({ r, kind: /^\/library\/([^/]+)\//.exec(r.ui ?? '')?.[1] }))
+        .filter((x): x is { r: (typeof serverLibrary)[number]; kind: LibraryKind } => x.kind !== undefined && x.kind in KIND_ICON)
+        .map(({ r, kind }) => ({ kind, id: r.id, label: r.label, ...(r.partNumber === undefined ? {} : { pn: r.partNumber }) }))
+        .slice(0, MAX_ROWS_PER_GROUP);
+    }
     return libraryEntries
-      .filter((entry) => matches([entry.label, entry.id, entry.pn ?? ''], commandQuery) || (entry.pn !== undefined && pnMatches(commandQuery, entry.pn)))
+      .filter((entry) => matches([entry.label, entry.id, entry.pn ?? '', ...(entry.others ?? [])], commandQuery) || (entry.pn !== undefined && pnMatches(commandQuery, entry.pn)))
       .map((entry) => ({ entry, score: rank(commandQuery, entry) }))
       .sort((a, b) => a.score - b.score)
       .map(({ entry }) => entry)
       .slice(0, MAX_ROWS_PER_GROUP);
-  }, [libraryEntries, isCommandMode, commandQuery]);
+  }, [libraryEntries, isCommandMode, commandQuery, serverLibrary]);
   // the group with the better best match comes first: a board's own PN beats the designs built on it
   const libraryFirst = (libraryResults[0] === undefined ? 3 : rank(commandQuery, libraryResults[0])) <
     (cableResults[0] === undefined ? 3 : rank(commandQuery, { id: cableResults[0].id, label: cableResults[0].label, pn: cableResults[0].partNumber.pn }));
@@ -287,7 +279,7 @@ export function CommandPalette(): JSX.Element {
 
   const actionResults = useMemo<AppCommand[]>(() => {
     return commands
-      .filter((command) => !command.hidden)
+      .filter((command) => !command.hidden && (command.searchOnly !== true || commandQuery.trim() !== ''))
       .filter((command) => command.enabled?.() !== false)
       .filter((command) => matches([command.title, ...(command.keywords ?? [])], commandQuery));
   }, [commands, commandQuery]);
@@ -384,7 +376,7 @@ export function CommandPalette(): JSX.Element {
                         icon={KIND_ICON[entry.kind]}
                         badgeClass={KIND_BADGE[entry.kind]}
                         label={entry.label}
-                        meta={entry.pn ?? ''}
+                        meta={commandQuery !== '' && entry.pn?.toLowerCase().includes(commandQuery.toLowerCase()) !== true ? (entry.others ?? []).find((o) => o.toLowerCase().includes(commandQuery.toLowerCase())) ?? entry.pn ?? '' : entry.pn ?? ''}
                         title={entry.label}
                       />
                     </Command.Item>

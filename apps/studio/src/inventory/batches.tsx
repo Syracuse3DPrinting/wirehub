@@ -4,14 +4,19 @@
  * a batch code and what was measured; list batches. Each form is one request; a refusal stays in it.
  */
 
-import { Button, Checkbox, Field, Input, NumberInput, Textarea } from '@wirehub/editor-react';
+import { Button, Checkbox, Field, Input, NumberInput, Select, Textarea } from '@wirehub/editor-react';
 import { formatMassValue } from '@wirehub/model';
 import { useState, type JSX } from 'react';
 
-import { completeUnits, DIM_UNITS, editLot, formatDuration, formatQty, locationPaths, UNIT_FACTOR, updateLocation, type Batch, type Location, type Lot, type Reservation } from '../inventory.browser.ts';
+import { completeUnits, receiveFinishedBatch, DIM_UNITS, editLot, formatDuration, formatQty, locationPaths, UNIT_FACTOR, updateLocation, type Batch, type Location, type Lot, type Reservation } from '../inventory.browser.ts';
 import { localDateTime } from '../when.ts';
 import { ReturnLeftoverButton } from './ReturnLeftover.tsx';
 import { LocationSelect, Shell } from './dialogs.tsx';
+import { RevName, useRevName } from '../versions/shared.tsx';
+import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { Chip } from '@wirehub/editor-react';
+import { changesKey, deviationsCovering, fetchChanges } from '../changes.browser.ts';
 
 const message = (out: { message: string; hint?: string }): string => `${out.message}${out.hint === undefined ? '' : ` ${out.hint}`}`;
 
@@ -176,6 +181,69 @@ export function CompleteDialog({ reservation, label, locations, onClose, onDone 
   );
 }
 
+/**
+ * Finished units made elsewhere, such as by a contract maker: a batch of the design built to a saved
+ * revision (the latest by default), with its code and serials. No parts are taken from stock; the
+ * units' tests are checked against that revision.
+ */
+export function ReceiveBatchDialog({ design, label, revisions, locations, onClose, onDone }: { design: string; label: string; revisions: readonly number[]; locations: readonly Location[]; onClose: () => void; onDone: (batch: Batch) => void }): JSX.Element {
+  const latest = revisions.at(-1);
+  const revName = useRevName(design);
+  const [rev, setRev] = useState<number | undefined>(latest);
+  const [units, setUnits] = useState<number | null>(1);
+  const [batchCode, setBatchCode] = useState('');
+  const [serials, setSerials] = useState('');
+  const [shelve, setShelve] = useState(false);
+  const [into, setInto] = useState<string | undefined>(locations[0]?.id);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const list = splitSerials(serials);
+  const submit = async (): Promise<void> => {
+    const good = units ?? 0;
+    if (rev === undefined) return setError('Save the design first: finished units are recorded against a saved revision.');
+    if (good <= 0) return setError('Record at least one unit.');
+    if (list.length > good) return setError(`${list.length} serials for ${good} unit(s).`);
+    if (shelve && into === undefined) return setError('Choose where the units go.');
+    setBusy(true);
+    const out = await receiveFinishedBatch(design, {
+      rev,
+      units: good,
+      ...(batchCode.trim() === '' ? {} : { batchCode: batchCode.trim() }),
+      ...(list.length === 0 ? {} : { serials: list }),
+      ...(shelve && into !== undefined ? { into } : {}),
+      ...(note.trim() === '' ? {} : { note: note.trim() }),
+    });
+    setBusy(false);
+    if (!out.ok) return setError(message(out));
+    onDone(out.value.batch);
+    onClose();
+  };
+  return (
+    <Shell open onClose={onClose} title={`Receive finished batch of ${label}`} description="Units made elsewhere. No parts are taken from stock." busy={busy} error={error} submit={() => void submit()} submitLabel="Receive">
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="Built to">
+          {latest === undefined ? (
+            <span className="text-xs text-warn">No saved revision yet</span>
+          ) : (
+            <Select aria-label="Built to revision" value={rev === undefined ? undefined : String(rev)} onValueChange={(v) => setRev(Number(v))} options={[...revisions].reverse().map((r) => ({ value: String(r), label: r === latest ? `${revName(r)} (latest)` : revName(r) }))} />
+          )}
+        </Field>
+        <Field label="Units"><NumberInput aria-label="Units" value={units} onChange={setUnits} min={1} step={1} precision={0} /></Field>
+      </div>
+      <Field label="Batch code"><Input value={batchCode} onChange={(e) => setBatchCode(e.target.value)} placeholder="optional" /></Field>
+      <Field label="Serials" hint={list.length === 0 ? 'Optional: one per unit, separated by spaces, commas or lines.' : `${list.length} of ${units ?? 0}`}>
+        <Textarea aria-label="Serials" rows={2} mono value={serials} onChange={(e) => setSerials(e.target.value)} />
+      </Field>
+      <div className="flex flex-wrap items-center gap-2">
+        <Checkbox checked={shelve} onCheckedChange={setShelve} label="Put the units in stock" />
+        {shelve ? <div className="min-w-48 flex-1"><LocationSelect locations={locations} value={into} onChange={setInto} /></div> : null}
+      </div>
+      <Field label="Note"><Input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+    </Shell>
+  );
+}
+
 /** One line per batch: when, units, code, serials, what was measured, where the units went. */
 export function BatchList({ batches, labelOf, estimate, variantName, lotName, canReturn = false }: {
   batches: readonly Batch[];
@@ -187,6 +255,8 @@ export function BatchList({ batches, labelOf, estimate, variantName, lotName, ca
   /** where the units went: the lot's code or location */
   lotName?: (id: string) => string | undefined;
 }): JSX.Element | null {
+  // active deviations shown on the batches they cover (specs/change-orders.md)
+  const deviations = useQuery({ queryKey: [...changesKey, 'deviations'], queryFn: () => fetchChanges('?kind=deviation&status=approved'), retry: false, staleTime: 60_000, enabled: batches.length > 0 });
   if (batches.length === 0) return null;
   return (
     <ul className="flex flex-col gap-0.5 text-xs" data-testid="batch-list">
@@ -197,6 +267,7 @@ export function BatchList({ batches, labelOf, estimate, variantName, lotName, ca
           <li key={b.id} className="flex flex-wrap items-baseline gap-x-2" data-batch={b.id} title={localDateTime(b.at)}>
             <span className="w-28 text-faint">{localDateTime(b.at)}</span>
             {name === undefined ? null : <span className="font-medium">{name}</span>}
+            {b.rev === undefined ? null : <span className="font-mono text-2xs" title="The saved revision these units were built to">{b.item.kind === 'designs' ? <RevName design={b.item.id} rev={b.rev} /> : `Rev ${b.rev}`}</span>}
             <span>{b.units} good{b.failed > 0 ? <span className="text-warn"> · {b.failed} failed</span> : null}</span>
             {b.batchCode === undefined ? null : <span className="font-mono text-2xs">{b.batchCode}</span>}
             {b.serials.length === 0 ? null : <span className="font-mono text-2xs text-dim" title={b.serials.join(', ')}>{b.serials.length <= 4 ? b.serials.join(', ') : `${b.serials[0]} … ${b.serials.at(-1)} (${b.serials.length})`}</span>}
@@ -213,6 +284,7 @@ export function BatchList({ batches, labelOf, estimate, variantName, lotName, ca
             {b.variant === undefined ? null : <span className="text-faint">{variantName?.(b.variant) ?? 'variant'}</span>}
             {b.outputLot === undefined ? null : <span className="text-faint">→ {lotName?.(b.outputLot) ?? 'stock'}</span>}
             {!canReturn || b.reservation === undefined ? null : <ReturnLeftoverButton reservation={b.reservation} />}
+            {deviationsCovering(deviations.data?.changes ?? [], b).map((d) => <Link key={d.number} to="/changes/$number" params={{ number: d.number }} title={d.title} className="no-underline"><Chip tone="warn" mono data-testid="batch-deviation">{d.number}</Chip></Link>)}
             {b.note === undefined ? null : <span className="min-w-0 truncate text-dim">{b.note}</span>}
           </li>
         );

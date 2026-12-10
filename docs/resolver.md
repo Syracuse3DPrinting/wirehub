@@ -147,7 +147,7 @@ nothing valid is dropped for ranking lower (past `maxOptions` they are counted).
 ## Deriving a design
 
 `deriveCable(db, query, optionId?, { stock?, lengthMm?, id?, label? })` makes a `CableDesign`
-(status `development`):
+(lifecycle `draft`):
 
 - **plugs**: `j1` and `j2`, the library's connectors that mate each device's port; a board end places
   the board (`u1` / `u2`), with no plug when the board carries the connector itself, else a plug

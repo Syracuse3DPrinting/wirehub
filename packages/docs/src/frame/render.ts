@@ -9,7 +9,7 @@
 import { escapeHtml } from '../text.ts';
 import { brandStack } from '../drawing/brand-font.ts';
 import { FRAME_METRICS, PT_MM, frameGeometry, framePage, stampWidth, type FrameCell, type FrameGeometry, type Rect, type SheetFrameSpec, type Tone } from './layout.ts';
-import { PLEX_MONO_STACK, PLEX_SANS_STACK, plexFontFaceCss, type PlexKind } from './measure.ts';
+import { PLEX_MONO_STACK, PLEX_SANS_STACK, plexFontFaceCss, plexWidth, type PlexKind } from './measure.ts';
 import { pageSizeCss } from './paper.ts';
 
 export const FRAME_INK = '#14181d';
@@ -29,9 +29,16 @@ function weight(kind: PlexKind): number {
   return kind === 'semi' ? 600 : kind === 'monoMedium' ? 500 : 400;
 }
 
-/** Baselines of a cell's value lines, mm: stacked up from the cell's bottom edge. */
+/** Baselines of a cell's value lines, mm: stacked up from the cell's bottom edge, or centred in the room under its caption. */
 function valueBaselines(cell: FrameCell): number[] {
-  const pitch = cell.value.size * PT_MM * 1.18;
+  const size = cell.value.size * PT_MM;
+  const pitch = size * 1.18;
+  if (cell.valign === 'middle') {
+    const top = cell.y + (cell.valueTop ?? 0);
+    const start = top + (cell.y + cell.h - 0.6 - top - pitch * cell.value.lines.length) / 2;
+    // a line's box is `pitch` tall; its baseline sits ~0.35 em under the box's middle
+    return cell.value.lines.map((_, i) => start + pitch * (i + 0.5) + size * 0.35);
+  }
   const last = cell.y + cell.h - 1.2;
   return cell.value.lines.map((_, i) => last - (cell.value.lines.length - 1 - i) * pitch);
 }
@@ -47,16 +54,22 @@ function captionBaseline(cell: FrameCell): number {
 function svgCell(cell: FrameCell): string {
   const out: string[] = [];
   const rule = FRAME_METRICS.rule;
-  out.push(`<rect x="${n(cell.x)}" y="${n(cell.y)}" width="${n(cell.w)}" height="${n(cell.h)}" fill="none" stroke="${FRAME_INK}" stroke-width="${n(rule)}"/>`);
+  if (cell.bare !== true) out.push(`<rect x="${n(cell.x)}" y="${n(cell.y)}" width="${n(cell.w)}" height="${n(cell.h)}" fill="none" stroke="${FRAME_INK}" stroke-width="${n(rule)}"/>`);
   if (cell.caption !== '') {
     out.push(
       `<text x="${n(cell.x + FRAME_METRICS.cellX)}" y="${n(captionBaseline(cell))}" font-size="${n(cell.captionPt * PT_MM)}" letter-spacing="${n(cell.captionPt * PT_MM * 0.06)}" fill="${FRAME_MUTED}" font-family="${escapeHtml(family('sans'))}" data-frame-caption="${cell.field}">${escapeHtml(cell.caption)}</text>`,
     );
   }
+  if (cell.note !== undefined) {
+    out.push(
+      `<text x="${n(cell.x + cell.w - FRAME_METRICS.cellX)}" y="${n(captionBaseline(cell))}" text-anchor="end" font-size="${n(cell.note.size * PT_MM)}" font-weight="${weight(cell.note.kind)}" fill="${TONE[cell.note.tone]}" font-family="${escapeHtml(family(cell.note.kind))}" data-frame-note="${cell.field}">${escapeHtml(cell.note.text)}</text>`,
+    );
+  }
   const base = valueBaselines(cell);
+  const middle = cell.align === 'middle';
   cell.value.lines.forEach((line, i) => {
     out.push(
-      `<text x="${n(cell.x + cell.inset)}" y="${n(base[i] as number)}" font-size="${n(cell.value.size * PT_MM)}" font-weight="${weight(cell.value.kind)}" fill="${TONE[cell.value.tone]}" font-family="${escapeHtml(family(cell.value.kind))}" data-frame-field="${cell.field}">${escapeHtml(line)}</text>`,
+      `<text x="${n(middle ? cell.x + cell.w / 2 : cell.x + cell.inset)}" y="${n(base[i] as number)}"${middle ? ' text-anchor="middle"' : ''}${cell.holdWidth === true ? ` textLength="${n((plexWidth(line, cell.value.size, cell.value.kind, 0, 1) * PT_MM))}" lengthAdjust="spacingAndGlyphs"` : ''} font-size="${n(cell.value.size * PT_MM)}" font-weight="${weight(cell.value.kind)}" fill="${TONE[cell.value.tone]}" font-family="${escapeHtml(family(cell.value.kind))}" data-frame-field="${cell.field}">${escapeHtml(line)}</text>`,
     );
   });
   if (cell.logo !== undefined) {
@@ -147,17 +160,21 @@ export function framedSvg(
 function htmlCell(cell: FrameCell, origin: { x: number; y: number }): string {
   const x = cell.x - origin.x;
   const y = cell.y - origin.y;
-  const out: string[] = [`<div class="wh-cell" data-frame-cell="${cell.field}" style="left:${n(x)}mm;top:${n(y)}mm;width:${n(cell.w)}mm;height:${n(cell.h)}mm">`];
+  const out: string[] = [`<div class="wh-cell${cell.bare === true ? ' wh-bare' : ''}" data-frame-cell="${cell.field}" style="left:${n(x)}mm;top:${n(y)}mm;width:${n(cell.w)}mm;height:${n(cell.h)}mm">`];
   if (cell.caption !== '') {
     out.push(`<span class="wh-cap" style="left:${n(FRAME_METRICS.cellX)}mm;top:0.7mm;font-size:${n(cell.captionPt * PT_MM)}mm">${escapeHtml(cell.caption)}</span>`);
   }
+  if (cell.note !== undefined) {
+    out.push(`<span class="wh-cap wh-${cell.note.tone} wh-${cell.note.kind}" style="right:${n(FRAME_METRICS.cellX)}mm;top:0.7mm;font-size:${n(cell.note.size * PT_MM)}mm">${escapeHtml(cell.note.text)}</span>`);
+  }
   const pitch = cell.value.size * PT_MM * 1.18;
-  const last = cell.h - 1.2;
+  const baselines = valueBaselines(cell);
+  const across = cell.align === 'middle' ? 'left:0;width:100%;text-align:center' : `left:${n(cell.inset)}mm`;
   cell.value.lines.forEach((line, i) => {
-    const baseline = last - (cell.value.lines.length - 1 - i) * pitch;
+    const baseline = (baselines[i] as number) - cell.y;
     // the line box is `pitch` tall with the baseline ~0.8 of the way down
     out.push(
-      `<span class="wh-val wh-${cell.value.tone} wh-${cell.value.kind}" style="left:${n(cell.inset)}mm;top:${n(baseline - pitch * 0.8)}mm;height:${n(pitch)}mm;line-height:${n(pitch)}mm;font-size:${n(cell.value.size * PT_MM)}mm" data-frame-field="${cell.field}">${escapeHtml(line)}</span>`,
+      `<span class="wh-val wh-${cell.value.tone} wh-${cell.value.kind}" style="${across};top:${n(baseline - pitch * 0.8)}mm;height:${n(pitch)}mm;line-height:${n(pitch)}mm;font-size:${n(cell.value.size * PT_MM)}mm" data-frame-field="${cell.field}">${escapeHtml(line)}</span>`,
     );
   });
   if (cell.logo !== undefined) {
@@ -189,6 +206,7 @@ export function frameCss(spec: Pick<SheetFrameSpec, 'paper' | 'orientation'>): s
     `@layer wirehub.frame{` +
     `.wh-tb,.wh-strip,.wh-rev{position:relative;box-sizing:content-box;font-family:${sans};color:${FRAME_INK};break-inside:avoid;border-top:${n(rule)}mm solid ${FRAME_INK};border-left:${n(rule)}mm solid ${FRAME_INK}}` +
     `.wh-cell{position:absolute;box-sizing:border-box;border-right:${n(rule)}mm solid ${FRAME_INK};border-bottom:${n(rule)}mm solid ${FRAME_INK};overflow:hidden}` +
+    `.wh-cell.wh-bare{border:none;overflow:visible}` +
     `.wh-cap{position:absolute;white-space:nowrap;letter-spacing:.06em;color:${FRAME_MUTED};line-height:1.1}` +
     `.wh-val{position:absolute;white-space:nowrap}` +
     `.wh-semi{font-weight:600}.wh-monoMedium{font-weight:500}` +

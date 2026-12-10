@@ -199,7 +199,7 @@ describe('the documents route', () => {
 
   it('a saved revision prints without the mark', async () => {
     const deps = hubDeps({ pdfEngine: engine });
-    expect((await routeWorkbenchRequest({ method: 'POST', path: `/api/designs/${ID}/versions`, body: { note: 'first' } }, deps)).status).toBe(201);
+    expect((await routeWorkbenchRequest({ method: 'POST', path: `/api/designs/${ID}/versions`, body: { note: 'first' }, headers: { 'if-match': '*' } }, deps)).status).toBe(201);
     expect((await get(`/api/designs/${ID}/documents/build-sheet?format=pdf&rev=latest`, deps)).headers?.['X-WireHub-PDF-Renderer']).toBe('browser');
     expect(engine.sent.at(-1)).not.toContain('class="wh-stamp"');
   });

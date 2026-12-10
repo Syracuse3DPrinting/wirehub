@@ -18,6 +18,7 @@
  * connector in that order, each through the host's whole-library check.
  */
 
+import { Select, fromNone, toNone } from '../ui/Select.tsx';
 import {
   errors,
   interfacesOnBody,
@@ -55,6 +56,7 @@ import {
 } from '../connector-journey.ts';
 import {
   createDefinition,
+  startsDraft,
   saveDefinition,
   type DefinitionChange,
   type DefinitionResult,
@@ -68,6 +70,7 @@ import { signalRefOf, useVocab, type PickOption } from '../vocab.ts';
 import { constructionLabel, variantIdOf, withConstructionInLabel } from '../naming.ts';
 import { BuiltInConnectorArt, builtInConnectorArt } from './BuiltInArt.tsx';
 import { Choice, Field, FormSection, SrcField } from './fields.tsx';
+import { PartNumberField } from './PartNumberField.tsx';
 import { MassFields } from './MassFields.tsx';
 import { HousingSection } from './ConnectorEditor.tsx';
 import { Pick } from './Pick.tsx';
@@ -92,6 +95,12 @@ export interface ConnectorJourneyProps {
   onDelete?: () => void;
   /** another connector on this body was picked */
   onOpenConnector?: (id: string) => void;
+  /**
+   * The journey has unsaved edits (`true`) or none (`false`; also on leaving).
+   * The host must not restart the journey from a refetched record while it is
+   * dirty — that would throw the typed edits away.
+   */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 type Mode = 'pick' | 'new' | 'edit';
@@ -278,7 +287,13 @@ export function ConnectorJourney(props: ConnectorJourneyProps): JSX.Element {
     (connector === undefined || !sameRecord({ ...candidate, pins: undefined }, { ...connector, pins: undefined }));
   const dirty = bodyDirty || ifaceDirty || connectorDirty;
   // a blank new connector is "dirty" only once something was picked or typed
-  useUnsavedChangesGuard(dirty && (connector !== undefined || bodyMode !== 'pick' || bodyId !== ''));
+  const unsaved = dirty && (connector !== undefined || bodyMode !== 'pick' || bodyId !== '');
+  useUnsavedChangesGuard(unsaved);
+  const { onDirtyChange } = props;
+  useEffect(() => {
+    onDirtyChange?.(unsaved);
+  }, [onDirtyChange, unsaved]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   /* who shares the body, and what it reaches */
   const bodyPinouts = useMemo(
@@ -506,14 +521,15 @@ export function ConnectorJourney(props: ConnectorJourneyProps): JSX.Element {
         let result =
           bodyMode === 'new'
             ? await createDefinition(definitions, 'bodies', first as ConnectorBody)
-            : await saveDefinition(definitions, 'bodies', first as ConnectorBody);
+            : await saveDefinition(definitions, 'bodies', first as ConnectorBody, bodyBaseline);
         if (!result.ok) return stop(result);
         if (needsMateBack && mate !== undefined) {
+          const written = result.change.kind === 'definition-deleted' ? undefined : result.change.record;
           // a mate pair is two facts that must agree: the other body names this one back
-          result = await saveDefinition(definitions, 'bodies', { ...mate, mates: body.id });
+          result = await saveDefinition(definitions, 'bodies', { ...mate, mates: body.id }, mate);
           if (!result.ok) return stop(result);
           changes.push(result.change);
-          result = await saveDefinition(definitions, 'bodies', body);
+          result = await saveDefinition(definitions, 'bodies', body, written);
           if (!result.ok) return stop(result);
           setSavedBodies((current) => mergeById(current, [{ ...mate, mates: body.id }]));
         }
@@ -525,7 +541,7 @@ export function ConnectorJourney(props: ConnectorJourneyProps): JSX.Element {
         const result =
           ifaceMode === 'new'
             ? await createDefinition(definitions, 'interfaces', iface)
-            : await saveDefinition(definitions, 'interfaces', iface);
+            : await saveDefinition(definitions, 'interfaces', iface, ifaceBaseline);
         if (!result.ok) return stop(result);
         changes.push(result.change);
         wrote.push(iface.id);
@@ -535,8 +551,8 @@ export function ConnectorJourney(props: ConnectorJourneyProps): JSX.Element {
       if (connectorDirty) {
         const result =
           connector === undefined
-            ? await createDefinition(definitions, 'connectors', candidate)
-            : await saveDefinition(definitions, 'connectors', candidate);
+            ? await createDefinition(definitions, 'connectors', startsDraft('connectors', candidate))
+            : await saveDefinition(definitions, 'connectors', candidate, connector);
         if (!result.ok) return stop(result);
         changes.push(result.change);
         if (result.change.kind !== 'definition-deleted') saved = result.change.record as ConnectorDefinition;
@@ -898,32 +914,22 @@ export function ConnectorJourney(props: ConnectorJourneyProps): JSX.Element {
                             />
                           </td>
                           <td>
-                            <select
+                            <Select
                               aria-label={`position ${position.id} direction`}
-                              value={row.dir}
+                              value={toNone(row.dir)}
                               disabled={!pinoutEditable}
-                              onChange={(event) => setRow(position.id, { dir: event.target.value as PinoutRow['dir'] })}
-                            >
-                              {['', ...PIN_DIRS].map((dir) => (
-                                <option key={dir} value={dir}>
-                                  {DIR_LABEL[dir]}
-                                </option>
-                              ))}
-                            </select>
+                              onValueChange={(value) => setRow(position.id, { dir: fromNone(value) as PinoutRow['dir'] })}
+                              options={['', ...PIN_DIRS].map((dir) => ({ value: toNone(dir), label: DIR_LABEL[dir] ?? dir }))}
+                            />
                           </td>
                           <td>
-                            <select
+                            <Select
                               aria-label={`position ${position.id} confidence`}
-                              value={row.confidence}
+                              value={toNone(row.confidence)}
                               disabled={!pinoutEditable}
-                              onChange={(event) => setRow(position.id, { confidence: event.target.value as PinoutRow['confidence'] })}
-                            >
-                              {['', ...CONFIDENCES].map((c) => (
-                                <option key={c} value={c}>
-                                  {CONFIDENCE_LABEL[c]}
-                                </option>
-                              ))}
-                            </select>
+                              onValueChange={(value) => setRow(position.id, { confidence: fromNone(value) as PinoutRow['confidence'] })}
+                              options={['', ...CONFIDENCES].map((c) => ({ value: toNone(c), label: CONFIDENCE_LABEL[c] ?? c }))}
+                            />
                           </td>
                           <td>
                             <input
@@ -959,17 +965,20 @@ export function ConnectorJourney(props: ConnectorJourneyProps): JSX.Element {
                 wide
               />
 
-              <Field
-                label="Part number"
+              <PartNumberField
                 say="Your stock number for this connector. It may differ from the physical body’s number; leave blank to use the body’s."
                 value={identity.partNumber}
                 onChange={(value) => setIdentity((i) => ({ ...i, partNumber: value }))}
                 placeholder={body?.partNumber ?? 'e.g. CON-00012'}
-                mono
+                kind="connector"
+                target={() => {
+                  if (candidate === undefined) throw new Error('pick a body and a pinout first');
+                  return { kind: 'connector', def: candidate };
+                }}
               />
               <Pick
                 label="Construction"
-                say="How it is terminated — solder cup, PCB mount, crimp, moulded … Same pinout, another construction is another connector. Blank: the body's."
+                say="How it is terminated — solder cup, PCB mount, crimp, molded … Same pinout, another construction is another connector. Blank: the body's."
                 list="connector-constructions"
                 value={identity.construction}
                 clearable

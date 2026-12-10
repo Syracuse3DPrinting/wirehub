@@ -370,6 +370,11 @@
 .cs-ui-skip:focus { top: var(--space-sm); }
 .cs-ui-dt.cs-ui-dt-inline { flex: none; max-height: 60vh; border: 1px solid var(--line); border-radius: var(--r-md); }
 
+/* list search: the same box on every list toolbar */
+.cs-ui-searchbox { position: relative; display: flex; align-items: center; flex: 0 1 280px; min-width: 140px; }
+.cs-ui-searchbox .cs-ui-input { width: 100%; padding-left: 26px; }
+.cs-ui-searchbox-icon { position: absolute; left: var(--space-sm); color: var(--faint); pointer-events: none; }
+
 /* filter chips */
 .cs-ui-filter-chip {
   display: inline-flex; align-items: center; gap: var(--space-xs); flex-shrink: 0; height: var(--control-md); padding: 0 var(--space-sm); font: inherit; font-size: var(--fs-xs);
@@ -379,6 +384,7 @@
 .cs-ui-filter-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .cs-ui-filter-chip.is-active { color: var(--ink); background: var(--accent-soft); border: 1px solid var(--accent); }
 .cs-ui-filter-list { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 200px; max-height: 280px; overflow: auto; }
+.cs-ui-filter-range { display: flex; flex-direction: column; gap: var(--space-2xs); width: 180px; }
 .cs-ui-filter-row { padding: var(--space-3xs) var(--space-xs); font-size: var(--fs-xs); }
 .cs-ui-filter-none { margin: 0; padding: var(--space-sm); font-size: var(--fs-xs); color: var(--faint); }
 .cs-ui-filter-clear { align-self: flex-start; padding: var(--space-2xs) var(--space-xs); font: inherit; font-size: var(--fs-xs); color: var(--dim); text-decoration: underline; background: none; border: 0; cursor: pointer; }
@@ -442,3 +448,16 @@
 .cs-ui-findings-go { padding: 0; font: inherit; color: inherit; text-align: left; background: none; border: 0; cursor: pointer; }
 .cs-ui-findings-go:hover { text-decoration: underline; }
 .cs-ui-findings-go:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.cs-ui-term { text-decoration: underline dotted var(--line-field); text-underline-offset: 3px; cursor: help; }
+/* the column picker: pinned to the scroll box's top right, over the header row */
+.cs-ui-dt-corner { position: sticky; top: 0; left: 0; z-index: 4; display: flex; justify-content: flex-end; align-items: center; box-sizing: border-box; width: 100%; height: 28px; margin-bottom: -28px; padding-right: var(--space-2xs); pointer-events: none; }
+.cs-ui-dt-corner > * { pointer-events: auto; background: var(--raised); }
+.cs-ui-dt:has(.cs-ui-dt-corner) .cs-ui-dt-table th:last-child { padding-right: 32px; }
+
+/* lifecycle chip (LifecycleChip.tsx): the obsolete state reads muted; the menu trigger is the chip itself */
+.cs-ui-lifecycle[data-lifecycle='obsolete'] { color: var(--faint); }
+.cs-ui-lifecycle-rev { font-family: var(--font-mono); }
+.cs-ui-lifecycle-rev::before { content: '·'; margin-right: var(--space-2xs); }
+.cs-ui-lifecycle-btn { display: inline-flex; align-items: center; gap: var(--space-2xs); padding: 0; color: var(--dim); background: none; border: 0; border-radius: var(--r-xs); cursor: pointer; }
+.cs-ui-lifecycle-btn:hover { color: var(--ink); }
+.cs-ui-lifecycle-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

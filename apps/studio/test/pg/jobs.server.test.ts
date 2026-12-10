@@ -242,9 +242,14 @@ describePg('jobs on Postgres', () => {
       writeFileSync(join(backups, '.last-snapshot'), '');
       utimesSync(join(backups, '.last-snapshot'), old, old);
       expect((await runBlobGcJob(context, { db: handle.db, orgId, blobs, backupDir: backups, orphanDays: 0 })).result['deletedRecord']).toBe(0);
-      // one completed after it: the orphan goes, object and row
+      // one completed after it, but no mirror run copied the bucket into it: still kept
       const later = new Date(Date.now() + 60_000);
       utimesSync(join(backups, '.last-snapshot'), later, later);
+      expect((await runBlobGcJob(context, { db: handle.db, orgId, blobs, backupDir: backups, orphanDays: 0 })).result['deletedRecord']).toBe(0);
+      // a successful mirror run before that snapshot: the backup watch marks it backed up, and it goes, object and row
+      writeFileSync(join(backups, 'blob-mirror.history'), `ok ${new Date(Date.now() - 60_000).toISOString()} ${new Date().toISOString()}\n`);
+      expect((await runBackupJob({ ...context, job: { ...job, kind: 'backup' } }, { db: handle.db, orgId, dir: backups })).result['marked']).toBeGreaterThan(0);
+      rmSync(join(backups, 'blob-mirror.history'));
       expect((await runBlobGcJob(context, { db: handle.db, orgId, blobs, backupDir: backups, orphanDays: 0 })).result['deletedRecord']).toBe(1);
       expect(await blobs.has(blobObjectKey(orgId, sha('a')))).toBe(false);
       // the catalog's own blobs are never touched
@@ -292,6 +297,44 @@ describePg('jobs on Postgres', () => {
       expect(sent).toEqual(['high:unattributed-write']);
     } finally {
       await owner.end();
+      await handle.close();
+      await own.drop();
+    }
+  }, 120_000);
+
+  it('shows files nothing names as pending clean-up until the job deletes them', async () => {
+    const own = await freshDatabase();
+    const { runBackupJob, runBlobGcJob, readPendingCleanup } = await import('../../server/pg/gc.ts');
+    const { inOrg } = await import('../../server/pg/db.ts');
+    const { blobObjectKey } = await import('../../server/pg/keys.ts');
+    const { handle, orgId, blobs } = await starterOrg(own, 'pending');
+    try {
+      const sha = 'b'.repeat(64);
+      await blobs.put(blobObjectKey(orgId, sha), Buffer.from('abc'), 'application/octet-stream');
+      await inOrg(handle.db, orgId, async (tx) => {
+        await sql`INSERT INTO studio.blob (org_id, sha256, size, media_type, class, object_key, state, created_at)
+                  VALUES (${orgId}::uuid, ${sha}, 1500, 'application/octet-stream', 'record', ${blobObjectKey(orgId, sha)}, 'stored', now() - interval '3 days')`.execute(tx);
+      });
+      // removed by an update: still 'stored' in the table, but already pending clean-up, not yet marked
+      expect(await readPendingCleanup(handle.db, orgId, { orphanDays: 0 })).toMatchObject({ count: 1, bytes: 1500, marked: { count: 0 }, unmarked: { count: 1, bytes: 1500 } });
+      const backups = join(work, 'backups-pending');
+      mkdirSync(join(backups, 'postgres'), { recursive: true });
+      const job = { id: '00000000-0000-7000-8000-00000000000b', kind: 'blob-gc' as const, status: 'running' as const, request: {}, steps: [], createdAt: '' };
+      const context = { job, step: async () => {} };
+      // the run marks it (no backup yet, so it stays)
+      await runBlobGcJob(context, { db: handle.db, orgId, blobs, backupDir: backups, orphanDays: 0 });
+      const marked = await readPendingCleanup(handle.db, orgId, { orphanDays: 0 });
+      expect(marked).toMatchObject({ count: 1, marked: { count: 1, bytes: 1500 }, unmarked: { count: 0 } });
+      expect(marked.earliestDeleteAt).toBeDefined();
+      // a backup completes after, with a successful mirror run in it: the next run removes it and the pending count clears
+      writeFileSync(join(backups, '.last-snapshot'), '');
+      const later = new Date(Date.now() + 60_000);
+      utimesSync(join(backups, '.last-snapshot'), later, later);
+      writeFileSync(join(backups, 'blob-mirror.history'), `ok ${new Date(Date.now() - 60_000).toISOString()} ${new Date().toISOString()}\n`);
+      await runBackupJob({ ...context, job: { ...job, kind: 'backup' } }, { db: handle.db, orgId, dir: backups });
+      await runBlobGcJob(context, { db: handle.db, orgId, blobs, backupDir: backups, orphanDays: 0 });
+      expect(await readPendingCleanup(handle.db, orgId, { orphanDays: 0 })).toMatchObject({ count: 0, bytes: 0 });
+    } finally {
       await handle.close();
       await own.drop();
     }

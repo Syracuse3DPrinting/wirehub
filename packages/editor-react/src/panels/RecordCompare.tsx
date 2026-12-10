@@ -11,6 +11,7 @@
  * A module's compare view (`CompareViewContribution`) replaces it for the kinds the module declares.
  */
 
+import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
 import { lazy, Suspense, useEffect, useMemo, useState, type JSX } from 'react';
 import type { Db } from '@wirehub/model';
 
@@ -39,7 +40,17 @@ interface Loaded {
   missing?: string;
 }
 
-const sideText = (s: CompareSide): string => `${s.id}${s.version !== undefined ? ` in ${s.version.design} Rev ${s.version.rev}` : s.rev === undefined ? '' : ` rev ${s.rev}`}`;
+/** A record as people know it: its name and part number (the id only when the record is gone). */
+function recordName(db: Db, kind: string, id: string): string {
+  const r = libraryRecord(db, kind, id) as { label?: string; partNumber?: string; sku?: string } | undefined;
+  const name = r?.label === undefined || r.label === '' ? id : r.label;
+  const pn = r?.partNumber ?? r?.sku;
+  return pn === undefined || pn === '' || pn === name ? name : `${name} · ${pn}`;
+}
+
+/** A side as people read it: the record, and its revision by label (`Rev 2`, `Rev 3-PT1`), never the storage number. */
+const sideText = (s: CompareSide, db: Db, revs: readonly RevisionSummary[] = []): string =>
+  `${recordName(db, s.kind, s.id)}${s.version !== undefined ? ` in ${s.version.design} Rev ${s.version.rev}` : s.rev === undefined ? '' : ` ${revs.find((r) => r.rev === s.rev)?.label ?? `revision ${s.rev}`}`}`;
 
 /** Everything one side shows: its fields, its 2D art as an image source, its model's content address. */
 async function load(side: CompareSide, db: Db, adapters: { revisions?: RevisionsAdapter; artwork?: ArtworkAdapter; models?: ModelsAdapter; frozen?: FrozenRecordsAdapter }): Promise<Loaded> {
@@ -76,11 +87,11 @@ async function load(side: CompareSide, db: Db, adapters: { revisions?: Revisions
   return out;
 }
 
-function ArtSide({ side, loaded }: { side: CompareSide; loaded: Loaded }): JSX.Element {
+function ArtSide({ side, loaded, db, revs }: { side: CompareSide; loaded: Loaded; db: Db; revs: readonly RevisionSummary[] }): JSX.Element {
   return (
     <figure style={{ flex: 1, margin: 0 }}>
-      {loaded.art === undefined ? <p className="cs-modal-say">no drawn art</p> : <img src={loaded.art} alt={sideText(side)} style={{ width: '100%' }} />}
-      <figcaption className="cs-small">{sideText(side)}</figcaption>
+      {loaded.art === undefined ? <p className="cs-modal-say">no drawn art</p> : <img src={loaded.art} alt={sideText(side, db, revs)} style={{ width: '100%' }} />}
+      <figcaption className="cs-small">{sideText(side, db, revs)}</figcaption>
     </figure>
   );
 }
@@ -183,34 +194,26 @@ export function RecordCompare(props: {
         <h2>Compare</h2>
         <div className="cs-field">
           <span>
-            <code>
-              {a.kind}/{sideText(a)}
-            </code>{' '}
+            <strong>{sideText(a, props.db, revs)}</strong>{' '}
             with
           </span>
-          <select aria-label="Compare with" value={picked ?? ''} onChange={(e) => setPicked(e.target.value === '' ? undefined : e.target.value)}>
-            <option value="">choose a record or a revision…</option>
-            {a.rev === undefined && a.version === undefined ? null : <option value={compareSideId({ kind: a.kind, id: a.id })}>{a.id} as it is now</option>}
-            {revs.length === 0 ? null : (
-              <optgroup label={`Revisions of ${a.id}`}>
-                {revs
-                  .filter((r) => r.rev !== a.rev)
-                  .map((r) => (
-                    <option key={r.rev} value={compareSideId({ kind: a.kind, id: a.id, rev: r.rev })}>
-                      rev {r.rev}
-                      {r.label === undefined ? '' : ` (${r.label})`} — {r.note}
-                    </option>
-                  ))}
-              </optgroup>
-            )}
-            <optgroup label="Other records">
-              {others.map((r) => (
-                <option key={r.id} value={compareSideId({ kind: a.kind, id: r.id })}>
-                  {r.label} ({r.id})
-                </option>
-              ))}
-            </optgroup>
-          </select>
+          <Select
+            aria-label="Compare with"
+            value={picked ?? NONE}
+            onValueChange={(value) => setPicked(value === NONE ? undefined : value)}
+            options={[
+              { value: NONE, label: 'choose a record or a revision…' },
+              ...(a.rev === undefined && a.version === undefined ? [] : [{ value: compareSideId({ kind: a.kind, id: a.id }), label: `${recordName(props.db, a.kind, a.id)} as it is now` }]),
+              ...revs
+                .filter((r) => r.rev !== a.rev)
+                .map((r) => ({
+                  value: compareSideId({ kind: a.kind, id: a.id, rev: r.rev }),
+                  label: `${r.label ?? `revision ${r.rev}`} — ${r.note}`,
+                  group: `Revisions of ${recordName(props.db, a.kind, a.id)}`,
+                })),
+              ...others.map((r) => ({ value: compareSideId({ kind: a.kind, id: r.id }), label: recordName(props.db, a.kind, r.id), group: 'Other records' })),
+            ]}
+          />
         </div>
         {left?.missing === undefined ? null : <p className="cs-modal-say">{left.missing}.</p>}
         {right?.missing === undefined ? null : <p className="cs-modal-say">{right.missing}.</p>}
@@ -245,8 +248,8 @@ export function RecordCompare(props: {
                   <thead>
                     <tr>
                       <th>Field</th>
-                      <th>{sideText(a)}</th>
-                      <th>{sideText(b)}</th>
+                      <th>{sideText(a, props.db, revs)}</th>
+                      <th>{sideText(b, props.db, revs)}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -270,13 +273,13 @@ export function RecordCompare(props: {
                 </label>
                 {overlay && left.art !== undefined && right.art !== undefined ? (
                   <div style={{ position: 'relative', background: 'black', maxWidth: 480 }}>
-                    <img src={left.art} alt={sideText(a)} style={{ width: '100%', display: 'block', filter: 'invert(1)' }} />
-                    <img src={right.art} alt={sideText(b)} style={{ position: 'absolute', inset: 0, width: '100%', mixBlendMode: 'difference', filter: 'invert(1)' }} />
+                    <img src={left.art} alt={sideText(a, props.db, revs)} style={{ width: '100%', display: 'block', filter: 'invert(1)' }} />
+                    <img src={right.art} alt={sideText(b, props.db, revs)} style={{ position: 'absolute', inset: 0, width: '100%', mixBlendMode: 'difference', filter: 'invert(1)' }} />
                   </div>
                 ) : (
                   <div style={{ display: 'flex', gap: 12 }}>
-                    <ArtSide side={a} loaded={left} />
-                    <ArtSide side={b} loaded={right} />
+                    <ArtSide side={a} loaded={left} db={props.db} revs={revs} />
+                    <ArtSide side={b} loaded={right} db={props.db} revs={revs} />
                   </div>
                 )}
               </div>
@@ -293,14 +296,14 @@ export function RecordCompare(props: {
                 ) : (
                   <Suspense fallback={<p className="cs-modal-say">Loading the 3D view…</p>}>
                     {overlay ? (
-                      <ModelOverlay3d a={{ ...models.a, label: sideText(a) }} b={{ ...models.b, label: sideText(b) }} />
+                      <ModelOverlay3d a={{ ...models.a, label: sideText(a, props.db, revs) }} b={{ ...models.b, label: sideText(b, props.db, revs) }} />
                     ) : (
                       <div style={{ display: 'flex', gap: 12 }}>
                         <div style={{ flex: 1 }}>
-                          <ModelViewer3d bytes={models.a.bytes} mime={models.a.mime} label={sideText(a)} height={280} />
+                          <ModelViewer3d bytes={models.a.bytes} mime={models.a.mime} label={sideText(a, props.db, revs)} height={280} />
                         </div>
                         <div style={{ flex: 1 }}>
-                          <ModelViewer3d bytes={models.b.bytes} mime={models.b.mime} label={sideText(b)} height={280} />
+                          <ModelViewer3d bytes={models.b.bytes} mime={models.b.mime} label={sideText(b, props.db, revs)} height={280} />
                         </div>
                       </div>
                     )}

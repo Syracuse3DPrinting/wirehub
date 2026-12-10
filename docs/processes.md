@@ -15,8 +15,8 @@ An array of records in the catalog (`data/processes.json`); a pack may ship the 
 
 ```json
 [
-  { "id": "overmold", "label": "Overmolding", "description": "A boot moulded over the connector",
-    "derive": [{ "each": "mechanical", "where": { "eq": [{ "path": "kind" }, "boot"] }, "note": "a boot is moulded on" }],
+  { "id": "overmold", "label": "Overmolding", "description": "A boot molded over the connector",
+    "derive": [{ "each": "mechanical", "where": { "eq": [{ "path": "kind" }, "boot"] }, "note": "a boot is molded on" }],
     "src": "synthetic example" },
   { "id": "pcba-assembly", "label": "PCBA assembly", "derive": [{ "each": "pcba" }], "src": "synthetic example" },
   { "id": "jacket-print", "label": "Printed jacket",
@@ -88,6 +88,19 @@ least one, so older files keep their bytes). A revision's processes, issues and 
 entries, never the live vocabulary: changing or removing a process later leaves Rev N's list as it was.
 Editing an unlocked version keeps the entries it captured and takes a newly needed one from the live
 vocabulary. The version diff lists captured processes added, removed or changed.
+The working copy follows the live vocabulary: when the entries it needs today differ from the ones its
+base revision captured (a captured entry edited or switched off, a process it newly matches or no longer
+does), its status shows *inputs changed* naming those processes, and Save version captures them. A
+change to a process the design does not need is not a change to the design.
+
+A revision's inputs (`GET /api/designs/:id/versions/:rev/inputs`, the version view's **Inputs** panel)
+list each captured process as an input of kind `processes`: `{ kind: 'processes', id, label, hash }`
+(`hash` is `sha256:` over the captured entry; no `recordRev`, `artwork` or `cover`) with a `state`
+against today's vocabulary: `same`, `changed` (`changed: ['record']`, `fields` naming the top-level
+fields that differ from the captured copy) or `gone` (the vocabulary no longer has the id in force:
+removed, switched off or invalid). Only captured processes appear, and a revision saved before
+processes were inputs gets them added to its list from what it froze. The panel shows them as
+*Process* rows beside the other inputs; they have no library page to compare against.
 
 ## API
 

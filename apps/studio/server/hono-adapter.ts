@@ -16,6 +16,8 @@ import { compress } from 'hono/compress';
 
 import { handleWorkbenchRequest, transactingDepictionDeps, type WorkbenchDeps } from './api.ts';
 import { streamSSE } from 'hono/streaming';
+import { requestHost } from './env.ts';
+import { withoutApiVersion } from './canonical-path.ts';
 import type { StudioEvent } from './events.ts';
 import { signedInUser } from './auth/gate.ts';
 import { saveCommitFor, type StudioBackup } from './backup/backup.ts';
@@ -30,6 +32,7 @@ function isModulePath(path: string): boolean {
   return path.startsWith('/api/modules/');
 }
 import { isModelPath, MAX_MODEL_REQUEST_BYTES } from './models/api.ts';
+import { isCadPublishPath } from './auth/imports-grant.ts';
 import { isKnowledgeUploadPath } from './knowledge.ts';
 import { isPrintUploadPath } from './print/files.ts';
 import { runtimeEnv } from './runtime-settings.ts';
@@ -37,6 +40,7 @@ import { importUploadLimit, importUploadRefusal, isImportPath, startImportUpload
 import { parseModuleIoPath } from './module-io.ts';
 import {
   defaultDepictionDeps,
+  depictionFileHeaders,
   handleDepictionRequest,
   isDepictionPath,
   type DepictionDeps,
@@ -48,6 +52,7 @@ import {
   crossSiteRefusal,
   readLimited,
   tooLargeRefusal,
+  isDrawingArtPath,
 } from './request-guard.ts';
 
 function jsonResponse(status: number, body: unknown, headers?: Record<string, string>): Response {
@@ -152,7 +157,7 @@ async function handleDepiction(
     if ('bytes' in response) {
       return new Response(Buffer.from(response.bytes), {
         status: response.status,
-        headers: { 'content-type': response.contentType, 'cache-control': 'no-store' },
+        headers: depictionFileHeaders(response.contentType),
       });
     }
     return jsonResponse(response.status, response.body);
@@ -189,7 +194,7 @@ async function handleImportUpload(io: NonNullable<ReturnType<typeof parseModuleI
   try {
     const user = signedInUser(request);
     const response = await perform(backup, { method: 'PUT', path: `/api/modules/${io.module}/_import/${io.id}`, user }, () =>
-      startImportUpload({ method: 'PUT', path: new URL(request.url).pathname, fileName, bytes, query: new URL(request.url).searchParams, ...(user === undefined ? {} : { user }) }, io, deps),
+      startImportUpload({ method: 'PUT', path: withoutApiVersion(new URL(request.url).pathname), fileName, bytes, query: new URL(request.url).searchParams, ...(user === undefined ? {} : { user }) }, io, deps),
     );
     return jsonResponse(response.status, response.body, response.headers);
   } catch (error) {
@@ -208,7 +213,7 @@ async function handleJson(
   let text: string;
   try {
     // a model upload (50a.55) is a base64 file, bigger than any document
-    const limit = isModelPath(path) || isImportPath(path) || isKnowledgeUploadPath(path) || isPrintUploadPath(path) ? MAX_MODEL_REQUEST_BYTES : MAX_JSON_BODY_BYTES;
+    const limit = isModelPath(path) || isImportPath(path) || isCadPublishPath(path) || isKnowledgeUploadPath(path) || isPrintUploadPath(path) || isDrawingArtPath(path) ? MAX_MODEL_REQUEST_BYTES : MAX_JSON_BODY_BYTES;
     const read = await readLimited(request, limit);
     if (!read.ok) {
       const refusal = tooLargeRefusal(limit);
@@ -241,6 +246,8 @@ async function handleJson(
     const ifNoneMatch = request.headers.get('if-none-match');
     // the lock tokens a route that writes several designs checks itself (`design-tags.ts`)
     const lockHeader = request.headers.get(LOCK_HEADER);
+    // a safe retry of a POST (`idempotency.ts`)
+    const idempotencyKey = request.headers.get('idempotency-key');
     // the login gate (when mounted) recorded who this request is from
     const user = signedInUser(request);
     // edit locks: `/api/locks/*`, and the 423 for a
@@ -259,7 +266,7 @@ async function handleJson(
       for (const item of (body as { requests: { method?: unknown; path?: unknown; body?: unknown }[] }).requests) {
         if (typeof item?.method !== 'string' || typeof item.path !== 'string') continue;
         const held = await editLockGate(
-          { method: item.method, path: item.path, ...(item.body === undefined ? {} : { body: item.body }), lockHeader: request.headers.get(LOCK_HEADER) ?? undefined, user },
+          { method: item.method, path: withoutApiVersion(item.path), ...(item.body === undefined ? {} : { body: item.body }), lockHeader: request.headers.get(LOCK_HEADER) ?? undefined, user },
           { ...(deps.locks === undefined ? {} : { locks: deps.locks }), ...(deps.lockClock === undefined ? {} : { clock: deps.lockClock }) },
         );
         if (held !== undefined) return jsonResponse(held.status, held.body, held.headers);
@@ -272,7 +279,7 @@ async function handleJson(
           path,
           ...(body === undefined ? {} : { body }),
           ...(user === undefined ? {} : { user }),
-          ...(ifMatch === null && ifNoneMatch === null && lockHeader === null ? {} : { headers: { ...(ifMatch === null ? {} : { 'if-match': ifMatch }), ...(ifNoneMatch === null ? {} : { 'if-none-match': ifNoneMatch }), ...(lockHeader === null ? {} : { [LOCK_HEADER]: lockHeader }) } }),
+          ...(ifMatch === null && ifNoneMatch === null && lockHeader === null && idempotencyKey === null ? {} : { headers: { ...(ifMatch === null ? {} : { 'if-match': ifMatch }), ...(ifNoneMatch === null ? {} : { 'if-none-match': ifNoneMatch }), ...(lockHeader === null ? {} : { [LOCK_HEADER]: lockHeader }), ...(idempotencyKey === null ? {} : { 'idempotency-key': idempotencyKey }) } }),
         },
         deps,
       ),
@@ -318,7 +325,7 @@ export function mountWorkbenchApi(
       method,
       origin: c.req.header('origin'),
       secFetchSite: c.req.header('sec-fetch-site'),
-      host: c.req.header('x-forwarded-host') ?? c.req.header('host') ?? new URL(c.req.url).host,
+      host: requestHost(c.req.header('x-forwarded-host'), c.req.header('host')) ?? new URL(c.req.url).host,
     });
     if (crossSite !== undefined) return jsonResponse(crossSite.status, crossSite.body);
     if (isDepictionPath(path)) {

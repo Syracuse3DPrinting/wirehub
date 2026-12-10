@@ -120,6 +120,7 @@ export {
   DEFINITION_NOUNS,
   checkDefinition,
   createDefinition,
+  startsDraft,
   deleteDefinition as deleteDefinitionRecord,
   isDefinitionId,
   saveDefinition,
@@ -188,8 +189,12 @@ export type {
 } from './library.ts';
 export { Library } from './panels/Library.tsx';
 export type { LibraryProps } from './panels/Library.tsx';
+export type { ItemFilesAdapter } from './panels/ItemFilesSection.tsx';
 export { VocabularyBrowse } from './panels/VocabularyBrowse.tsx';
 /* the Library's tables and naming rule */
+export { designItemEntries, itemEntryMatches, itemSearchRank, libraryItemEntries, normalizePn, pnMatches, refOfEntry, searchItems, textMatches } from './item-search.ts';
+export type { ItemSearchEntry } from './item-search.ts';
+export { ShowObsoleteToggle, pickerLifecycle, useShowObsolete } from './picker-lifecycle.tsx';
 export { facetOptions, filterRows, isInferred, libraryColumns, libraryRows, loadColumnPrefs, partNumberCell, rowMatches, saveColumnPrefs, shellFits, sortRows, toggleColumn, visibleColumns } from './library-table.ts';
 export type { ColumnPrefs, LibraryCell, LibraryColumn, LibraryFlag, LibraryRow, LibrarySort, LibraryTableContext } from './library-table.ts';
 export { LibraryTable } from './panels/LibraryTable.tsx';
@@ -235,6 +240,8 @@ export { NewPartDialog, WireBuilder } from './panels/WireBuilder.tsx';
 export type { WireBuilderProps } from './panels/WireBuilder.tsx';
 export { WireSpecPane, WireStockDetail } from './panels/WireStockDetail.tsx';
 export type { WireDetailTab, WireStockDetailProps } from './panels/WireStockDetail.tsx';
+export { apiCutawayArt, CutawayArtContext, CutawayArtMenu } from './panels/CutawayArt.tsx';
+export type { CutawayArtAdapter, CutawayArtFormat, CutawayArtTarget } from './panels/CutawayArt.tsx';
 export {
   addCore,
   applyPartToAll,
@@ -256,7 +263,7 @@ export {
   addVendorDoc,
   removeVendorDoc,
 } from './wire-builder.ts';
-export type { LaySlot, VendorDocument, VendorDocumentsAdapter, WireLibraryAdapter } from './wire-builder.ts';
+export type { LaySlot, VendorDocument, VendorDocumentsAdapter, MarkingFontChoice, WireLibraryAdapter } from './wire-builder.ts';
 
 export {
   addInstance,
@@ -598,7 +605,7 @@ export {
   uncertainPads,
 } from './board-journey.ts';
 export type { BoardJourneyHost, BuildsAdapter, BuildsFileView, PadMapEdits, StepId, StepStatus } from './board-journey.ts';
-export { BoardJourneyStep, BoardJourneyStrip, starterBuilds, useBoardJourney } from './panels/BoardJourney.tsx';
+export { BoardJourneyChecklist, BoardJourneyStep, JourneyStateIcon, starterBuilds, useBoardJourney } from './panels/BoardJourney.tsx';
 export { BuildEditor, duplicateBuild } from './panels/BuildEditor.tsx';
 export type { BuildEditorProps } from './panels/BuildEditor.tsx';
 export { PadMapArt } from './panels/PadMapArt.tsx';
@@ -627,11 +634,15 @@ export { dbWithLibrary, mergeLibraries, missingDesigns, versionsOf } from './ass
 export type { AssembliesAdapter } from './assemblies.ts';
 export type { SubassemblyNodeData } from './derive.ts';
 export { RevisionsSection } from './panels/RevisionsSection.tsx';
+/* the record page every library kind shares: its fixed tabs */
+export { RECORD_TABS, RECORD_TAB_LABELS, RecordTabBar, isRecordTab } from './record-page/RecordTabs.tsx';
+export type { RecordTabId } from './record-page/RecordTabs.tsx';
 export { compareSideId, parseCompareSide } from './revisions.ts';
-export type { CompareSide, FrozenRecordsAdapter, RevisionSummary, RevisionsAdapter, RevisionsView, SaveRevisionInput } from './revisions.ts';
+export type { CompareSide, FrozenRecordsAdapter, FullRevision, RevisionStep, RevisionSummary, RevisionsAdapter, RevisionsView, SaveRevisionInput } from './revisions.ts';
 export { SourcingFields, sourcingOfExtra, withExtraSourcing, withSourcing } from './panels/SourcingFields.tsx';
 export * from './ui/index.ts';
 export type { DocumentReport } from './panels/Documents.tsx';
 
 export { CoverSlotContext, useCoverSlot, type CoverSlot, type CoverSlotKind } from './cover-slot.ts';
 export { announceRecordChange, useRecordRefresh } from './record-refresh.ts';
+export { GLOSSARY, glossaryEntry, glossaryTip, type GlossaryEntry } from './glossary.ts';

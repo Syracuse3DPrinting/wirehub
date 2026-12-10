@@ -66,7 +66,7 @@ A physical pad of a board terminal may be named on the landing (`TerminalRef.pad
 | `joint` | a joint lands on it directly |
 | `pigtail` | it is a member of a pigtail that has a landing |
 | `bonded` | another member of its set is terminated at that end, so the mass is (a cut drain) |
-| `through` | it passes uncut through a breakout mould and continues on a leg |
+| `through` | it passes uncut through a breakout mold and continues on a leg |
 
 The `screen-floating` warning reads this: a screen, or a whole bonded mass reported once, that
 is landed at one end and not the other is a warning asking for a design note naming the

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useMemo, type JSX } from 'react';
 import { Chip, type ComboboxOption } from '@wirehub/editor-react';
+import { itemTypeById } from '@wirehub/model';
 
 import { definitionRecord, designRecord } from '../locks/records.ts';
 import { describeRef, firmwareRecord, projectRecord } from '../knowledge.ts';
@@ -49,6 +50,15 @@ export function useItemRefs(): { resolve: (record: string) => ResolvedRef; optio
         options.push({ value: record, label: d.label || `Unnamed ${meta.noun.toLowerCase()}`, hint: meta.noun });
       }
     }
+    // custom items and assemblies: named by their type
+    const itemNoun = new Map<string, string>();
+    for (const item of db.items ?? []) {
+      const record = definitionRecord('items', item.id);
+      const noun = itemTypeById(db, item.type)?.label ?? 'Item';
+      itemNoun.set(record, noun);
+      defs.set(record, item.label || `Unnamed ${noun.toLowerCase()}`);
+      options.push({ value: record, label: item.label || `Unnamed ${noun.toLowerCase()}`, hint: noun });
+    }
     const designs = new Map((cables.data?.entries ?? []).map((e) => [designRecord(e.id), e.label]));
     for (const [record, label] of designs) options.push({ value: record, label, hint: 'Design' });
     const projects = new Map((knowledge.data?.projects ?? []).map((p) => [projectRecord(p.id), p.title]));
@@ -58,7 +68,7 @@ export function useItemRefs(): { resolve: (record: string) => ResolvedRef; optio
     const resolve = (record: string): ResolvedRef => {
       const ref = describeRef(record);
       if (ref.type === 'definition') {
-        const meta = KINDS[ref.kind ?? ''];
+        const meta = ref.kind === 'items' ? { url: 'items', noun: itemNoun.get(record) ?? 'Item' } : KINDS[ref.kind ?? ''];
         const label = defs.get(record);
         return { record, label: label ?? 'Removed item', noun: meta?.noun ?? ref.kind ?? 'Record', missing: label === undefined,
           ...(label === undefined || meta === undefined ? {} : { to: { kind: 'library' as const, urlKind: meta.url, id: ref.id } }) };

@@ -39,20 +39,34 @@ export async function designBatches(inventory: InventoryStore, design?: string):
   return inventory.read((tx) => tx.batches(design === undefined ? {} : { item: { kind: 'designs', id: design } }));
 }
 
+/** The built unit `<batch id>.<n>`, when that batch is a design batch with that many good units. */
+export async function unitRowById(inventory: InventoryStore, id: string, labels: Map<string, string> = new Map()): Promise<UnitRow | undefined> {
+  if (!UNIT_ID.test(id)) return undefined;
+  const batch = await inventory.read((tx) => tx.batch(id.slice(0, id.lastIndexOf('.'))));
+  if (batch === undefined || batch.item.kind !== 'designs') return undefined;
+  const n = Number(id.slice(id.lastIndexOf('.') + 1));
+  return n >= 1 && n <= Math.floor(batch.units) ? unitsOfBatches([batch], labels)[n - 1] : undefined;
+}
+
 /**
  * The built unit a loose reference names (a commissioning record's unit): a unit id, else a serial
- * that exactly one built unit carries. Undefined when none does, or the serial is ambiguous.
+ * that exactly one built unit carries. Undefined when none does, or the serial is ambiguous (the
+ * same serial on two designs). Both are lookups by key (the batch id; the serial index), never a
+ * walk over every batch.
  */
 export async function resolveUnitRef(deps: { inventory?: InventoryStore }, ref: string, serial?: string): Promise<string | undefined> {
-  if (deps.inventory === undefined) return undefined;
-  const batches = (await designBatches(deps.inventory)).filter((b) => b.item.kind === 'designs');
-  const units = unitsOfBatches(batches, new Map());
+  const inventory = deps.inventory;
+  if (inventory === undefined) return undefined;
   for (const key of [ref, serial]) {
     if (key === undefined || key === '') continue;
-    if (UNIT_ID.test(key) && units.some((u) => u.id === key)) return key;
-    const bySerial = units.filter((u) => u.serial === key);
-    if (bySerial.length === 1) return bySerial[0]!.id;
+    if (UNIT_ID.test(key) && (await unitRowById(inventory, key)) !== undefined) return key;
+    const units = (await inventory.read((tx) => tx.batchesWithSerial(key)))
+      .filter((b) => b.item.kind === 'designs')
+      .flatMap((b) => {
+        const n = b.serials.indexOf(key) + 1;
+        return n >= 1 && n <= Math.floor(b.units) ? [`${b.id}.${n}`] : [];
+      });
+    if (units.length === 1) return units[0];
   }
   return undefined;
 }
-

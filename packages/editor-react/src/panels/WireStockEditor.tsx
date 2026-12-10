@@ -16,6 +16,7 @@
  * pane instead with a sentence explaining why.
  */
 
+import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
 import { LAY_ARRANGEMENT_RING_COUNT, type WireDefinition, type WireLayOrder } from '@wirehub/model';
 import {
   INK,
@@ -49,6 +50,7 @@ import {
 import { distinctValues, useCatalogValues } from '../catalog-values.ts';
 import { CostFields } from './CostFields.tsx';
 import { MassPerLengthFields } from './MassFields.tsx';
+import { BendRadiusFields, LayPitchFields } from './StockFitFields.tsx';
 import { Choice, Field, FormSection, MmField, RowTools, SrcField } from './fields.tsx';
 import { PartNumberField } from './PartNumberField.tsx';
 import { Pick as VocabPick } from './Pick.tsx';
@@ -695,6 +697,25 @@ export function WireStockEditor(props: WireStockEditorProps): JSX.Element {
           />
         </FormSection>
 
+        <FormSection title="Fit" say="Optional. What a part made for this stock (a mold, a shell) has to respect; blank = not known.">
+          <BendRadiusFields
+            key={`bend-${draft.id}`}
+            value={draft.bendRadius}
+            onChange={(bendRadius) => {
+              const { bendRadius: _drop, ...rest } = draft;
+              onChange({ ...rest, ...(bendRadius === undefined ? {} : { bendRadius }) });
+            }}
+          />
+          <LayPitchFields
+            key={`lay-${draft.id}`}
+            value={draft.layPitch}
+            onChange={(layPitch) => {
+              const { layPitch: _drop, ...rest } = draft;
+              onChange({ ...rest, ...(layPitch === undefined ? {} : { layPitch }) });
+            }}
+          />
+        </FormSection>
+
         <FormSection
           title="Cores"
           say="Every conductor in the cable, one block each. Their order here is the order they are listed — the lay order below is what says where they physically sit."
@@ -880,38 +901,26 @@ export function WireStockEditor(props: WireStockEditorProps): JSX.Element {
                   {draft.lay.ring.map((member, index) => (
                     <label key={index} className="cs-field">
                       <span>{index + 1}</span>
-                      <select
-                        value={member}
+                      <Select
+                        value={toNone(member)}
                         aria-label={`lay position ${index + 1}`}
-                        onChange={(event) => {
+                        onValueChange={(value) => {
                           const ring = [...draft.lay!.ring];
-                          ring[index] = event.target.value;
+                          ring[index] = fromNone(value);
                           set('lay', { ...draft.lay!, ring });
                         }}
-                      >
-                        <option value="">— pick a core —</option>
-                        {paths.map((path) => (
-                          <option key={path} value={path}>
-                            {path}
-                          </option>
-                        ))}
-                      </select>
+                        options={[{ value: NONE, label: '— pick a core —' }, ...paths.map((path) => ({ value: path, label: path }))]}
+                      />
                     </label>
                   ))}
                   <label className="cs-field">
                     <span>centre</span>
-                    <select
-                      value={draft.lay.center}
+                    <Select
+                      value={toNone(draft.lay.center)}
                       aria-label="lay centre core"
-                      onChange={(event) => set('lay', { ...draft.lay!, center: event.target.value })}
-                    >
-                      <option value="">— none —</option>
-                      {paths.map((path) => (
-                        <option key={path} value={path}>
-                          {path}
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={(value) => set('lay', { ...draft.lay!, center: fromNone(value) })}
+                      options={[{ value: NONE, label: '— none —' }, ...paths.map((path) => ({ value: path, label: path }))]}
+                    />
                   </label>
                 </div>
                 <label

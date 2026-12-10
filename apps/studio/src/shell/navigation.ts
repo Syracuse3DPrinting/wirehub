@@ -1,9 +1,9 @@
 /** Shared destinations and page titles for desktop and mobile navigation. */
-import { IconBox, IconChecklist, IconCompass, IconCpu, IconFolders, IconHistory, IconKey, IconList, IconListNumbers, IconPackages, IconPuzzle, IconRoute, IconSettings, IconStack2, IconTool, IconUser } from '@tabler/icons-react';
+import { IconHome, IconBox, IconChecklist, IconGitPullRequest, IconCompass, IconCpu, IconFolders, IconHistory, IconKey, IconList, IconListNumbers, IconPackages, IconPuzzle, IconRoute, IconSettings, IconStack2, IconTool, IconUser } from '@tabler/icons-react';
 
 /**
  * The rail is grouped: Work (the hub's content), Activity (the workshop floor and what happened),
- * and at the bottom Extensions, Settings and the avatar menu. At most nine items plus the avatar;
+ * and at the bottom Extensions, Settings and the avatar menu. At most ten items plus the avatar;
  * a module's route joins the rail only when the owner allows it (`modules/placement.ts`).
  *
  * A rail item with `subs` is a section: it opens the sub-page last used (`sectionTarget`), and the
@@ -24,14 +24,20 @@ export const WORKSHOP_PAGES: readonly SubPage[] = [
   { to: '/jobs', title: 'Jobs', icon: IconChecklist, hint: 'Imports and native tool runs' },
 ];
 
+export const HISTORY_PAGES: readonly SubPage[] = [
+  { to: '/history', title: 'History', icon: IconHistory, hint: 'Who changed what, when' },
+  { to: '/changes', title: 'Changes', icon: IconGitPullRequest, hint: 'Change orders and deviations' },
+];
+
 export const NAV_LINKS = [
+  { to: '/', label: 'Home', title: 'Home', icon: IconHome, group: 'work' },
   { to: '/cables', label: 'Designs', title: 'Designs', icon: IconList, group: 'work' },
   { to: '/library', label: 'Library', title: 'Library', icon: IconBox, group: 'work' },
   { to: '/products', label: 'Products', title: 'Products', icon: IconPackages, group: 'work' },
   { to: '/projects', label: 'Projects', title: 'Projects', icon: IconFolders, group: 'work' },
   { to: '/resolver', label: 'Find', title: 'Find', icon: IconRoute, group: 'work', subs: FIND_PAGES },
   { to: '/inventory', label: 'Workshop', title: 'Workshop', icon: IconTool, group: 'activity', subs: WORKSHOP_PAGES },
-  { to: '/history', label: 'History', title: 'History', icon: IconHistory, group: 'activity' },
+  { to: '/history', label: 'History', title: 'History', icon: IconHistory, group: 'activity', subs: HISTORY_PAGES },
   { to: '/extensions', label: 'Extensions', title: 'Extensions', icon: IconPuzzle, group: 'bottom' },
   { to: '/settings', label: 'Settings', title: 'Settings', icon: IconSettings, group: 'bottom' },
 ] as const satisfies readonly { to: string; label: string; title: string; icon: unknown; group: NavGroup; subs?: readonly SubPage[] }[];
@@ -76,11 +82,13 @@ export function navActive(pathname: string, to: string): boolean {
   if (link !== undefined && 'subs' in link) return link.subs.some((s) => subActive(pathname, s.to));
   if (to === '/library') return pathname.startsWith('/library');
   if (to === '/settings') return pathname.startsWith('/settings');
+  if (to === '/') return pathname === '/';
   return pathname === to || pathname.startsWith(`${to}/`);
 }
 
 export function pageTitle(pathname: string): string {
   if (pathname === '/setup') return 'Set up WireHub';
+  if (pathname === '/help' || pathname.startsWith('/help/')) return 'Help';
   const other = OTHER_PAGES.find((page) => pathname === page.to);
   if (other !== undefined) return other.title;
   const sub = sectionOf(pathname)?.subs.find((s) => subActive(pathname, s.to));

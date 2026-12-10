@@ -20,18 +20,22 @@ export type {
   SheetSettings,
   DrawingPlug,
   DrawingPort,
+  LeadTable,
+  Connection,
   LengthVariant,
   PinState,
   Remark,
   WireRow,
 } from './model.ts';
-export { drawingToSvg, faceArtMarkup, renderDrawingSheet, textWidth, SHEET_HEIGHT, SHEET_WIDTH } from './render.ts';
+export { drawingSheetsSvg, drawingToSvg, faceArtMarkup, renderDrawingSheet, textWidth, SHEET_HEIGHT, SHEET_WIDTH } from './render.ts';
 export type { DrawingSheetOptions, DrawingSvgOptions } from './render.ts';
 export { faceEdgeTop, faceEdgeX, faceFor, flattenPath, genericFace, materialFromLabel, plugFor, tracedFaceIds, tracedPlugIds } from './faces.ts';
 export type { FaceArt, FaceArtPath, FacePin, FaceSource, PlugGeometry } from './faces.ts';
 export { drawnFace } from './drawn-faces.ts';
-export { cutawayFor, drawCutaway, hasCutawayArt } from './cutaway.ts';
+export { cutawayFor, drawCutaway, hasCutawayArt, type CutawayOptions } from './cutaway.ts';
 export type { Cutaway } from './cutaway.ts';
-export { drawingArtProblems, registerDrawingArt, registeredBrandFont, registeredLabelTemplate, registeredLabelTemplates } from './assets.ts';
-export type { BrandFace, BrandFont, CutawayArt, DrawingArt, LogoArt, TitleBlockText } from './assets.ts';
+export { drawingArtProblems, registerDrawingArt, registeredBrandFont, registeredLabelTemplate, registeredLabelTemplates, registeredMarkingFont } from './assets.ts';
+export { markingFamily } from './brand-font.ts';
+export type { BrandFace, BrandFont, CutawayArt, DrawingArt, LogoArt, ProfileArt, ProfileView, TitleBlockText } from './assets.ts';
+export { pathBox, profileView } from './assets.ts';
 export { depictedCutaway, depictedFace, faceFromDepiction } from './depiction-art.ts';

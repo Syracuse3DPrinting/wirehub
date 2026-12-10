@@ -26,6 +26,19 @@ import { categoryOfRef, componentKindOf, displayValue, kebab, packageOf } from '
  * CSV
  * ------------------------------------------------------------------ */
 
+/**
+ * A CSV file's text: UTF-16 (what a spreadsheet's "Unicode text" export writes, with its byte
+ * order mark) or UTF-8; a file that is neither (a binary spreadsheet) is refused with a sentence.
+ */
+export function csvText(bytes: Uint8Array, fileName: string): string {
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b) throw new Error(`${fileName} is a spreadsheet workbook, not CSV text: save it as CSV first.`);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+  const text = new TextDecoder().decode(bytes);
+  if (text.includes('\u0000')) throw new Error(`${fileName} is not CSV text: save it as CSV (UTF-8) first.`);
+  return text;
+}
+
 export function parseCsv(text: string): string[][] {
   const clean = text.replace(/^﻿/, '');
   const firstLines = clean.split(/\r?\n/).slice(0, 10).join('\n');

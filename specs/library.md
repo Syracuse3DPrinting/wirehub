@@ -56,22 +56,36 @@ without a DOM.
 
 ## 3. The record page
 
-One frame for every kind (`RecordOverview`), so nothing has to be looked for twice:
+One template for every kind (connectors, components, wire stocks, boards, shells & hardware,
+kits), so nothing has to be looked for twice:
 
-1. **Head**: PN, name, kind chip, id, flag chips, and the kind's actions (edit, duplicate,
-   delete, history, fork for a pack record), plus the kits a part is in with a control to add
-   it to another.
-2. **Views**: kind-specific, mounted by the Library: a connector's face, a board's art, a
-   wire stock's builder and cutaway, a 3D model viewer when a model is linked.
-3. **Properties**: a grid in the table's own column order.
-4. **Where used**: the designs and definitions that reference it, as links, and for a
-   connector its mounting summary.
-5. **Source**: the `src` citation, collapsed by default (`SourceBlock`).
-
-A wire stock's page has its own tabs (builder, cutaway, 3D). A kind that can have art grows an
-**Artwork** tab beside Definition, and a board also has tabs for importing its board data, its
-pads and its builds, with a **journey** strip that guides a board's art, pads and builds to a
-usable state.
+1. **Head**: PN · name · lifecycle chip (`record-page/lifecycle-slot.tsx`: `status` /
+   `lifecycle` read as Draft, Released, Superseded, Obsolete) · revision picker (the record's own
+   revision; other revisions of the same part number to open; saved revisions to compare with;
+   All revisions) · flag chips that no tab shows (Pack, Importer, Inferred, Make/CM/Buy) ·
+   findings · actions: **Edit** (one; it opens Definition with the caret in the name), New
+   variant / Duplicate / Fork to edit, **Compare with…**.
+2. **Tabs**, fixed and always in this order, the active one in the URL (`?tab=`, Overview when
+   absent): **Overview** | **Definition** | **Where used** | **Revisions** | **Files** |
+   **Stock** | **History**. A tab with nothing to show for a kind is left out, never reordered
+   (Revisions where the kind keeps none, Files with no vendor documents or outputs, Stock on a
+   kit). Where used, Revisions and Files carry their count.
+   - **Overview**: the properties grid (the table's columns, without what the head or a tab
+     count says: lifecycle, revision, released, used), a board's setup checklist (Import, Pads,
+     Connector, Builds, Artwork & guides; a step opens in Definition) and its source file, the
+     cover, the views (3D model, a wire stock's 3D and cross-section), a board's components,
+     the host's sections (firmware, enclosures, print, notes, with one Add row for the empty
+     ones), Reference (`src`, collapsed) and module panels.
+   - **Definition**: the record's form; a connector's or board's Artwork beside its Fields,
+     and a board's setup steps; a wire stock's builder and spec sheet. It stays mounted once
+     opened, so a tab switch keeps unsaved edits. A pack or importer record shows it read-only.
+   - **Where used**: the designs and records that use it, and the kits a part is in.
+   - **Revisions**: **Compare … with …** over the working copy, its saved revisions and the
+     other revisions of the same part number (the compare view: fields, 2D overlay, 3D
+     overlay), the saved revisions with Save a revision, and designs on an older revision
+     (Adopt).
+   - **Files**: vendor documents, a board's native outputs.
+   - **Stock**: stock and supplier offers. **History**: the record's change history and restore.
 
 ## 4. Editing
 
@@ -123,9 +137,9 @@ Every refusal is a sentence plus a hint, with the validator's issue list for the
 
 - **Models.** A record may link a 3D model (an uploaded file, or a library's); the page shows
   it in a viewer. Wire stocks render parametrically in 3D from their definition.
-- **Compare.** Boards and mechanical parts compare revisions side by side (`RecordCompare`),
-  where a deployment keeps more than one revision of a record.
-- **History.** The History button opens the record's change history (who, when, a diff).
+- **Compare.** Any record compares with another of its kind or with one of its revisions
+  (`RecordCompare`): from the head's Compare with…, the revision picker, or the Revisions tab.
+- **History.** The History tab lists the record's change history (who, when, a diff, restore).
 - **Store.** `/library/store` browses the packs a trusted store indexes and installs or
   updates them through the pack lifecycle (`docs/modules.md`, `docs/catalog-store.md`).
 - **Quick open.** Ctrl+K opens any record by PN, name or id.

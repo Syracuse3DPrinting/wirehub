@@ -353,7 +353,9 @@ export function anchorOf(node: PlacedNode, handleId: string): Anchor | undefined
       return rowAnchor(node, index, endFacing(end, data.flipped));
     }
     case 'connector': {
-      if (data.art !== undefined) {
+      // the drawing's pins only while the drawing is what the node shows (docked,
+      // or its face on request); a pin list's pins are its rows, whatever art it has
+      if (data.art !== undefined && (data.dock !== undefined || data.face === true)) {
         const colon = handleId.indexOf(':');
         if (handleId.slice(0, colon) !== node.id) return undefined;
         const terminal = handleId.slice(colon + 1);
@@ -399,7 +401,7 @@ export function anchorOf(node: PlacedNode, handleId: string): Anchor | undefined
       return rowAnchor(node, 0, index === 0 ? 'left' : 'right');
     }
     case 'breakout': {
-      // a mould (`moulds.ts`): the trunk comes in on the left, runs leave on the right
+      // a mold (`molds.ts`): the trunk comes in on the left, runs leave on the right
       const index = data.rows.findIndex((row) => row.inHandle === handleId || row.outHandle === handleId);
       const row = data.rows[index];
       if (row === undefined) return undefined;

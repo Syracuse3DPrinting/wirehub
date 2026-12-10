@@ -4,7 +4,10 @@
  * Validation only warns about a duplicate (`pn-duplicate`); a save that would
  * newly *create* one is refused, so a number is never reused by accident. A number
  * the record already had is left alone: an old duplicate never blocks an unrelated
- * edit. Who counts as "another part" is `part-number-health.ts` — twins and a
+ * edit. Race: the read-then-write is safe because every write request runs its handler (this check)
+ * and its commit inside `withWriteLock` (one app process). Postgres's `catalog_head FOR UPDATE`
+ * only orders the commits, and runs after this check, so it would not stop two app processes;
+ * only one process writes. Who counts as "another part" is `part-number-health.ts` — twins and a
  * design's own two copies (product reference, drawing) are one part.
  */
 

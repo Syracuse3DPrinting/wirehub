@@ -7,6 +7,7 @@
  * a resistor has no + leg, and offering one invites a wrong answer.
  */
 
+import { Select, fromNone, toNone } from '../ui/Select.tsx';
 import type { ComponentDefinition } from '@wirehub/model';
 import { useMemo, type JSX } from 'react';
 
@@ -267,21 +268,22 @@ export function ComponentEditor(props: ComponentEditorProps): JSX.Element {
                   </td>
                   {polarised ? (
                     <td>
-                      <select
-                        value={terminal.polarity}
+                      <Select
+                        value={toNone(terminal.polarity)}
                         aria-label={`terminal ${index + 1} polarity`}
-                        onChange={(event) =>
+                        onValueChange={(value) =>
                           terminals({
                             type: 'update',
                             index,
-                            patch: { polarity: event.target.value as TerminalRow['polarity'] },
+                            patch: { polarity: fromNone(value) as TerminalRow['polarity'] },
                           })
                         }
-                      >
-                        <option value="">not polarised</option>
-                        <option value="+">+ (positive)</option>
-                        <option value="-">− (negative)</option>
-                      </select>
+                        options={[
+                          { value: toNone(''), label: 'not polarised' },
+                          { value: '+', label: '+ (positive)' },
+                          { value: '-', label: '− (negative)' },
+                        ]}
+                      />
                     </td>
                   ) : null}
                   <td>

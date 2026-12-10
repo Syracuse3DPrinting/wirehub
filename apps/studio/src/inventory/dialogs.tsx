@@ -1,7 +1,10 @@
 /** The inventory forms: receive, move, adjust, return. Each one request; a refusal stays in the dialog. */
 
 import { Button, Combobox, Dialog, Field, Input, NumberInput, Select, type ComboboxOption } from '@wirehub/editor-react';
+import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState, type JSX, type ReactNode } from 'react';
+
+import { engineeringQuery } from '../settings.browser.ts';
 
 import { useStudio } from '../studio-context.tsx';
 import { NEW_SPOOL, NEW_SPOOL_OPTION, useCreateSpool } from './spool.tsx';
@@ -88,6 +91,10 @@ export function ReceiveDialog({ open, onClose, onDone, locations, item: fixed, l
   const [supplier, setSupplier] = useState('');
   const [supplierRef, setSupplierRef] = useState('');
   const [unitCost, setUnitCost] = useState<number | null>(null);
+  // the price's currency sits beside it: the hub's currency unless the person types another
+  const hubCurrency = useQuery(engineeringQuery).data?.costing?.currency ?? '';
+  const [currencyTyped, setCurrency] = useState<string>();
+  const currency = (currencyTyped ?? hubCurrency).trim().toUpperCase();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const pickDim = (next: Dimension) => {
@@ -101,7 +108,7 @@ export function ReceiveDialog({ open, onClose, onDone, locations, item: fixed, l
         ...(lotCode.trim() === '' ? {} : { lotCode: lotCode.trim() }),
         ...(supplier.trim() === '' ? {} : { supplier: supplier.trim() }),
         ...(supplierRef.trim() === '' ? {} : { supplierRef: supplierRef.trim() }),
-        ...(unitCost === null ? {} : { unitCost }),
+        ...(unitCost === null ? {} : { unitCost, ...(currency === '' ? {} : { currency }) }),
       });
       setBusy(false);
       if ('error' in made) return setError(made.error);
@@ -120,7 +127,7 @@ export function ReceiveDialog({ open, onClose, onDone, locations, item: fixed, l
       ...(lotCode.trim() === '' ? {} : { lotCode: lotCode.trim() }),
       ...(supplier.trim() === '' ? {} : { supplier: supplier.trim() }),
       ...(supplierRef.trim() === '' ? {} : { supplierRef: supplierRef.trim() }),
-      ...(unitCost === null ? {} : { unitCost }),
+      ...(unitCost === null ? {} : { unitCost, ...(currency === '' ? {} : { currency }) }),
     });
     setBusy(false);
     if (!out.ok) return setError(`${out.message}${out.hint === undefined ? '' : ` ${out.hint}`}`);
@@ -148,7 +155,12 @@ export function ReceiveDialog({ open, onClose, onDone, locations, item: fixed, l
         <Field label="Lot / reel code"><Input value={lotCode} onChange={(e) => setLotCode(e.target.value)} /></Field>
         <Field label="Supplier"><Input value={supplier} onChange={(e) => setSupplier(e.target.value)} /></Field>
         <Field label="Supplier ref"><Input value={supplierRef} onChange={(e) => setSupplierRef(e.target.value)} /></Field>
-        <Field label={`Unit cost (per ${unit})`}><NumberInput aria-label="Unit cost" value={unitCost} onChange={setUnitCost} min={0} /></Field>
+        <Field label={`Unit cost (per ${unit})`}>
+          <span className="flex gap-1">
+            <NumberInput aria-label="Unit cost" value={unitCost} onChange={setUnitCost} min={0} />
+            <Input aria-label="Currency" title="The price's currency (the hub's by default)" placeholder="USD" value={currencyTyped ?? hubCurrency} maxLength={3} onChange={(e) => setCurrency(e.target.value)} className="w-16 shrink-0" />
+          </span>
+        </Field>
       </div>
     </Shell>
   );

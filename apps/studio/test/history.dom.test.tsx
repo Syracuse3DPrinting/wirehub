@@ -17,7 +17,6 @@ import { handleWorkbenchRequest, type WorkbenchDeps } from '../server/api.ts';
 import { contentETag } from '../server/etag.ts';
 import { NO_HISTORY, noHistorySource, type HistoryQuery, type HistorySource } from '../server/history/source.ts';
 import { DATABASE_HISTORY } from '../server/history/pg.ts';
-import { pickOption } from './ui-helpers.ts';
 import { RecordHistory } from '../src/history/HistoryPanel.tsx';
 import { known, type HistoryEntry } from '../src/history/types.ts';
 import { HistoryRoute } from '../src/routes/HistoryRoute.tsx';
@@ -127,8 +126,14 @@ describe('the History page', () => {
     render(<HistoryRoute />);
     await waitFor(() => expect(screen.getByTestId('history').querySelectorAll('[data-entry]').length).toBe(2));
     // one Who list (people seen, and agents); filters apply at once
-    await pickOption('Who', 'Alice');
-    await pickOption('Kind', 'Designs');
+    const pickFilter = async (chip: string, option: string): Promise<void> => {
+      fireEvent.click(await screen.findByTitle(`Filter by ${chip}`));
+      const menu = await screen.findByLabelText(new RegExp(`^${chip} filter$`, 'i'));
+      fireEvent.click(within(menu).getByRole('checkbox', { name: option }));
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    };
+    await pickFilter('who', 'Alice');
+    await pickFilter('kind', 'Designs');
     await waitFor(() => expect(screen.getByTestId('history').querySelectorAll('[data-entry]').length).toBe(1));
     expect(stub.queries[stub.queries.length - 1]).toMatchObject({ person: 'alice@example.com', kind: 'design' });
     // the entry left names Alice (the Who select above it shows her too)

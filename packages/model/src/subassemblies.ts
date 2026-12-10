@@ -48,6 +48,7 @@ import {
   type WireDefinition,
 } from './model.ts';
 import type { FrozenDefinitions } from './versions.ts';
+import { overlayVocab, type Vocab } from './vocab.ts';
 import { breakoutsOf, segmentElectricalPaths } from './breakouts.ts';
 import { pigtailsAt } from './bonds.ts';
 
@@ -143,6 +144,7 @@ function frozenDb(definitions: FrozenDefinitions, live: Db): Db {
     mechanicals: overlay(definitions.mechanicals, live.mechanicals),
     bodies: overlay(definitions.bodies, live.bodies),
     interfaces: overlay(definitions.interfaces, live.interfaces),
+    ...(definitions.vocab === undefined ? {} : { vocab: overlayVocab(definitions.vocab, live.vocab) as Vocab }),
     ...(definitions.tags === undefined
       ? {}
       : {
@@ -571,10 +573,13 @@ function flatten(design: CableDesign, db: Db, stack: readonly string[]): FlatDes
     const ref = (r: TerminalRef): TerminalRef => ({ ...r, instance: id(r.instance) });
     const suffix = `@${placed.design.id}.${placed.rev ?? 'working'}`;
 
-    /** the def id to use in the flat db for child def `defId` of `list` */
-    const carry = (list: DefList, defId: string): string => {
+    /**
+     * the def id to use in the flat db for child def `defId` of `list`; `as` is the pinned
+     * record with its own references already carried (renamed), when they were
+     */
+    const carry = (list: DefList, defId: string, as?: { id: string }): string => {
       const source = (list === 'mechanicals' ? inner.db.mechanicals : (inner.db[list] as { id: string }[] | undefined)) ?? [];
-      const def = source.find((d) => d.id === defId);
+      const def = as ?? source.find((d) => d.id === defId);
       if (def === undefined) return defId;
       const target = lists[list];
       const same = target.find((d) => d.id === defId);
@@ -590,10 +595,11 @@ function flatten(design: CableDesign, db: Db, stack: readonly string[]): FlatDes
 
     const fi = inner.design.instances;
     for (const c of fi.connectors) {
-      const defId = carry('connectors', c.def);
       const connector = (inner.db.connectors as ConnectorDefinition[]).find((d) => d.id === c.def);
-      if (connector?.body !== undefined) carry('bodies', connector.body);
-      if (connector?.interface !== undefined) carry('interfaces', connector.interface);
+      const body = connector?.body === undefined ? undefined : carry('bodies', connector.body);
+      const iface = connector?.interface === undefined ? undefined : carry('interfaces', connector.interface);
+      const renamed = connector !== undefined && (body !== connector.body || iface !== connector.interface);
+      const defId = carry('connectors', c.def, renamed ? { ...connector, ...(body === undefined ? {} : { body }), ...(iface === undefined ? {} : { interface: iface }) } : undefined);
       instances.connectors.push({
         ...c,
         id: id(c.id),
@@ -614,8 +620,16 @@ function flatten(design: CableDesign, db: Db, stack: readonly string[]): FlatDes
     for (const c of fi.components) instances.components.push({ ...c, id: id(c.id), def: carry('components', c.def) });
     for (const p of fi.pcbas) {
       const pcba = (inner.db.pcbas as PcbaDefinition[]).find((d) => d.id === p.def);
-      for (const integrated of pcba?.integratedConnectors ?? []) carry('connectors', integrated.connectorDefId);
-      instances.pcbas.push({ ...p, id: id(p.id), def: carry('pcbas', p.def) });
+      // an integrated connector resolves against the pinned revision's connector: when that one
+      // differs from the parent's (renamed `…@design.rev`), the carried board points at it
+      let renamed = false;
+      const integratedConnectors = pcba?.integratedConnectors?.map((integrated) => {
+        const connectorDefId = carry('connectors', integrated.connectorDefId);
+        if (connectorDefId === integrated.connectorDefId) return integrated;
+        renamed = true;
+        return { ...integrated, connectorDefId };
+      });
+      instances.pcbas.push({ ...p, id: id(p.id), def: carry('pcbas', p.def, renamed && pcba !== undefined ? ({ ...pcba, integratedConnectors } as PcbaDefinition) : undefined) });
     }
     for (const m of fi.mechanical ?? []) {
       (instances.mechanical ??= []).push({ ...m, id: id(m.id), def: carry('mechanicals', m.def), ...(m.attachedTo === undefined ? {} : { attachedTo: id(m.attachedTo) }) });

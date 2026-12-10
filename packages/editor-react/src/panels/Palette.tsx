@@ -4,13 +4,15 @@
  * like any other, so it goes through the validator before it exists.
  */
 
-import type { Db, InstanceKind } from '@wirehub/model';
+import type { Db, InstanceKind, LifecycleState } from '@wirehub/model';
 import { wireDisplayName } from '@wirehub/docs';
 import { useMemo, useState, type DragEvent, type JSX } from 'react';
 
 import { useCoverSlot } from '../cover-slot.ts';
 import { PALETTE_MECHANICAL_KINDS } from '../mechanical-add.ts';
 import { useEditorApi } from '../context.ts';
+import { pickerLifecycle, ShowObsoleteToggle, useShowObsolete } from '../picker-lifecycle.tsx';
+import { LifecycleChip } from '../ui/LifecycleChip.tsx';
 
 export const PART_MIME = 'application/x-wirehub-part';
 
@@ -19,6 +21,10 @@ export interface PaletteEntry {
   def: string;
   label: string;
   detail: string;
+  /** set when the record is not Released: Obsolete rows are hidden unless shown, Superseded carry a chip */
+  lifecycle?: LifecycleState;
+  /** `Superseded by …`, `Obsolete` */
+  lifecycleNote?: string;
 }
 
 /** A palette row: an instance kind, or `mechanical` — a shell or hardware part (no canvas node; BOM and device). */
@@ -28,7 +34,7 @@ export interface PaletteItem extends Omit<PaletteEntry, 'kind'> {
 
 /** Every definition in the library, flattened into palette entries. */
 export function paletteEntries(db: Db): PaletteEntry[] {
-  return [
+  return withLifecycleOf(db, [
     ...db.connectors.map((definition) => ({
       kind: 'connector' as const,
       def: definition.id,
@@ -54,17 +60,38 @@ export function paletteEntries(db: Db): PaletteEntry[] {
       label: definition.partNumber || definition.label,
       detail: [definition.partNumber ? definition.label : undefined, definition.revision, definition.build].filter((w) => w !== undefined && w !== '').join(' · '),
     })),
-  ];
+  ]);
+}
+
+/** Each entry with its record's lifecycle when that is not Released (`picker-lifecycle.tsx`). */
+function withLifecycleOf<T extends PaletteItem>(db: Db, entries: T[]): T[] {
+  const lists: Record<string, readonly { id: string }[] | undefined> = { connector: db.connectors, segment: db.wires, component: db.components, pcba: db.pcbas, mechanical: db.mechanicals };
+  return entries.map((e) => {
+    const record = lists[e.kind]?.find((r) => r.id === e.def);
+    if (record === undefined) return e;
+    const { lifecycle, note } = pickerLifecycle(db, record as Parameters<typeof pickerLifecycle>[1]);
+    return lifecycle === 'released' || lifecycle === 'draft' ? e : { ...e, lifecycle, ...(note === undefined ? {} : { lifecycleNote: note }) };
+  });
+}
+
+/** Obsolete entries are left out unless the person shows them. */
+export function visibleLifecycle<T extends { lifecycle?: LifecycleState }>(entries: readonly T[], showObsolete: boolean): T[] {
+  return showObsolete ? [...entries] : entries.filter((e) => e.lifecycle !== 'obsolete');
+}
+
+/** A Superseded or Obsolete row's chip, with the successor in its tooltip. */
+export function EntryLifecycle({ entry }: { entry: { lifecycle?: LifecycleState; lifecycleNote?: string } }): JSX.Element | null {
+  return entry.lifecycle === undefined ? null : <LifecycleChip lifecycle={entry.lifecycle} {...(entry.lifecycleNote === undefined ? {} : { title: entry.lifecycleNote })} />;
 }
 
 /** Shells and hardware, for the palette only: they are no canvas node, so the node picker never offers them. */
 export function mechanicalEntries(db: Db): PaletteItem[] {
-  return (db.mechanicals ?? []).filter((definition) => PALETTE_MECHANICAL_KINDS.has(definition.kind)).map((definition) => ({
+  return withLifecycleOf(db, (db.mechanicals ?? []).filter((definition) => PALETTE_MECHANICAL_KINDS.has(definition.kind)).map((definition) => ({
     kind: 'mechanical' as const,
     def: definition.id,
     label: definition.label,
     detail: [definition.kind, definition.partNumber].filter((w) => w !== undefined && w !== '').join(' · '),
-  }));
+  })));
 }
 
 export function matchesQuery(entry: PaletteItem, query: string): boolean {
@@ -96,10 +123,11 @@ export function Palette({ db, designs, current }: { db: Db; designs?: readonly {
   const { dispatch, placeSubassembly } = useEditorApi();
   const cover = useCoverSlot();
   const [query, setQuery] = useState('');
+  const [showObsolete] = useShowObsolete();
   const entries = useMemo((): PaletteItem[] => [...paletteEntries(db), ...subassemblyEntries(designs ?? [], current), ...mechanicalEntries(db)], [db, designs, current]);
   const visible = useMemo(
-    () => entries.filter((entry) => matchesQuery(entry, query)),
-    [entries, query],
+    () => visibleLifecycle(entries, showObsolete).filter((entry) => matchesQuery(entry, query)),
+    [entries, query, showObsolete],
   );
 
   const onDragStart = (entry: PaletteItem) => (event: DragEvent<HTMLDivElement>) => {
@@ -119,6 +147,7 @@ export function Palette({ db, designs, current }: { db: Db; designs?: readonly {
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
+      <ShowObsoleteToggle />
       <div className="cs-scroll">
         {GROUPS.map((group) => {
           const items = visible.filter((entry) => entry.kind === group.kind);
@@ -139,6 +168,7 @@ export function Palette({ db, designs, current }: { db: Db; designs?: readonly {
                   {entry.kind === 'subassembly' && cover !== undefined ? <span className="cs-part-cover">{cover('designs', entry.def, entry.label)}</span> : null}
                   <span className="cs-part-label">{entry.label}</span>
                   <span className="cs-part-detail">{entry.detail}</span>
+                  <EntryLifecycle entry={entry} />
                   <button
                     type="button"
                     className="cs-add"

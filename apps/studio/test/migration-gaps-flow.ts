@@ -345,7 +345,7 @@ export async function runBrandingFlow(call: FlowCall): Promise<void> {
   for (const kind of ['bom', 'test-spec']) expect(textOf(await doc(kind, 'html'))).toContain("font-family:'CS Brand'");
   const drawing = textOf(await doc('drawing', 'html'));
   expect(drawing).toContain("font-family:'CS Brand'");
-  expect(drawing).toContain(`font-family="'CS Brand','CS Sans'`);
+  expect(drawing).toMatch(/font-family="(?:'|&#39;)CS Brand(?:'|&#39;),/);
   expect(textOf(await doc('formboard', 'html'))).toContain("font-family:'CS Brand'");
   // the drawing's PDF without a browser engine (rasterised) still draws, and the formboard's vector PDF embeds the face as a subset
   const rasterPdf = await doc('drawing', 'pdf');
@@ -370,7 +370,8 @@ export async function runBrandingFlow(call: FlowCall): Promise<void> {
   expect(reread.body.ownArt.cutaways['shielded-2pair-24awg'].svg).toContain('zz-art-mark');
   expect(reread.body.art.cutaways['shielded-2pair-24awg']).toBeDefined();
   expect(((await call('GET', '/api/db')).body as Db).drawingArt?.faces?.['de9-female']).toBeDefined();
-  const artDoc = await doc('drawing', 'html');
+  // the drawing sheet no longer carries the cable cutaway; the stock's cutaway download draws the art
+  const artDoc = await call('GET', '/api/definitions/wires/shielded-2pair-24awg/cutaway?format=svg');
   expect(artDoc.status, JSON.stringify(artDoc.body)).toBe(200);
   const withArt = textOf(artDoc);
   expect(withArt).toContain('zz-art-mark');

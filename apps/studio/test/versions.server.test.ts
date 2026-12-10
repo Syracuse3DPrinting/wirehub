@@ -16,7 +16,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { handleWorkbenchRequest, type ApiRequest, type WorkbenchDeps } from '../server/api.ts';
 import { formatDesignJson, type DesignStore } from '../server/designs.ts';
 import { memoryDrawingStore } from '../server/drawings.ts';
-import { contentETag } from '../server/etag.ts';
 import { fileVersionStore, memoryVersionStore, type VersionListing } from '../server/versions.ts';
 import { withLoadedVersion } from './loaded-version.ts';
 import { ENGINEERING_PATH } from '../server/settings.ts';
@@ -76,7 +75,8 @@ describe('save version', () => {
     expect(((await call('GET', base)).body as VersionListing).working.unreleased).toBe(true);
     const second = await call('POST', base, { note: ' ' });
     expect(second.body.version).toMatchObject({ rev: 2, basedOnRev: 1, note: 'label changed' });
-    expect((await deps.drawings?.read(ID))?.meta.revision).toBe('2');
+    // the drawing's revision is its own: saving never rewrites it
+    expect((await deps.drawings?.read(ID))?.meta.revision).toBe('1');
     const file = (await call('GET', `${base}/1`)).body as DesignVersionFile;
     expect(file.design.label).toBe(loadDesign(ID).label);
     expect(file.definitions.connectors.length).toBeGreaterThan(0);
@@ -89,22 +89,24 @@ describe('save version', () => {
     expect(file.design.kind).toBe('subassembly');
   });
 
-  it('hands back the drawing\'s fresh ETag exactly when this save rewrote it', async () => {
-    // the first save's revision already matches the drawing's seeded one —
-    // nothing to rewrite, so nothing for an open drawing form to catch up on
-    const first = await call('POST', base, { note: 'first release' });
-    expect(first.body.drawingTag).toBeUndefined();
-
-    const edited = { ...loadDesign(ID), label: 'changed' };
-    deps.designs.write(ID, edited);
-    const second = await call('POST', base, { note: 'renamed' });
-    expect(second.body.version).toMatchObject({ rev: 2 });
-    // this save just bumped the drawing's `revision` behind whichever
-    // browser has it open — the tag it hands back is exactly what that form
-    // would see from a fresh GET, so its next save does not 409 over it
-    const drawingNow = await deps.drawings?.read(ID);
-    expect(drawingNow?.meta.revision).toBe('2');
-    expect(second.body.drawingTag).toBe(contentETag(drawingNow));
+  it('releases as a recorded step; a released version never changes', async () => {
+    await call('POST', base, { note: 'first release' });
+    // saved is not released: no released revision, the label belongs to the next release
+    let listing = (await call('GET', base)).body as VersionListing;
+    expect(listing.revisions[0]).toMatchObject({ rev: 1, released: false, label: 'Rev 1-dev.1' });
+    expect(listing.working.releasedRev).toBeUndefined();
+    const released = await call('POST', `${base}/1/release`, { comment: 'first batch' }, 'Alex');
+    expect(released.status).toBe(200);
+    expect(released.body.version).toMatchObject({ rev: 1, released: true, label: 'Rev 1', release: { by: 'Alex', label: 'Rev 1' } });
+    expect(released.body.working).toMatchObject({ releasedRev: 1, releasedLabel: 'Rev 1' });
+    expect((await call('POST', `${base}/1/unlock`, { reason: 'typo' })).status).toBe(409);
+    expect((await call('POST', `${base}/1/release`, {}, 'Alex')).status).toBe(409);
+    // the next one: a plain save, then a working target
+    deps.designs.write(ID, { ...loadDesign(ID), label: 'changed' });
+    await call('POST', base, { note: 'second' });
+    expect((await call('POST', `${base}/2/target`, {})).body.version).toMatchObject({ label: 'Rev 2-PT1', released: false });
+    listing = (await call('GET', base)).body as VersionListing;
+    expect(listing.revisions.map((r) => r.label)).toEqual(['Rev 1', 'Rev 2-PT1']);
   });
 
   it('a changed record the design uses is a change: Save is allowed and its note names it', async () => {
@@ -208,7 +210,7 @@ describe('the file store', () => {
     await call('POST', base, { note: 'first release' });
     const text = readFileSync(join(dir, ID, '1.json'), 'utf8');
     expect(text.endsWith('}\n')).toBe(true);
-    expect(JSON.parse(text)).toMatchObject({ format: 'wirehub/design-version@2', rev: 1 });
+    expect(JSON.parse(text)).toMatchObject({ format: 'wirehub/design-version@3', rev: 1 });
     expect(readFileSync(join(dir, ID, 'working.json'), 'utf8')).toBe('{\n  "basedOnRev": 1\n}\n');
     expect(store.revisions(ID)).toEqual([1]);
   });
@@ -257,7 +259,7 @@ describe('release approvals (cs-5k1.11)', () => {
     expect((await as('owner', 'POST', `${base}/1/submit`, { comment: 'again' })).status).toBe(409);
   });
 
-  it('a rejected version can be resubmitted; an edit sends an approved one back to draft; editors may approve when allowed', async () => {
+  it('a rejected version can be resubmitted; an approved one is released and stays as it is; editors may approve when allowed', async () => {
     await turnOn(['owner', 'editor']);
     await call('POST', base, { note: 'first' });
     await as('owner', 'POST', `${base}/1/submit`, { comment: 'go' });
@@ -265,12 +267,19 @@ describe('release approvals (cs-5k1.11)', () => {
     expect(rej.body.version.approval.state).toBe('rejected');
     expect((await as('owner', 'POST', `${base}/1/submit`, { comment: 'fixed' })).status).toBe(200);
     expect((await as('editor', 'POST', `${base}/1/approve`, { comment: 'good' })).body.version.approval.state).toBe('approved');
-    await call('POST', `${base}/1/unlock`, { reason: 'typo' });
-    const design = (await call('GET', `${base}/1`)).body.design;
-    await call('PUT', `${base}/1`, { design: { ...design, notes: ['edited'] } });
+    expect((await call('POST', `${base}/1/unlock`, { reason: 'typo' })).status).toBe(409);
     const listing = (await call('GET', base)).body as VersionListing;
-    expect(listing.revisions[0]!.approval).toBeUndefined();
-    expect(listing.working.releasedRev).toBeUndefined();
+    expect(listing.revisions[0]).toMatchObject({ released: true, label: 'Rev 1' });
+    expect(listing.working.releasedRev).toBe(1);
+  });
+
+  it('whoever submitted a version does not approve it, unless the hub allows it', async () => {
+    await turnOn();
+    await call('POST', base, { note: 'first' });
+    await as('owner', 'POST', `${base}/1/submit`, { comment: 'go' });
+    expect((await as('owner', 'POST', `${base}/1/approve`, { comment: 'ok' })).status).toBe(403);
+    await deps.docs!.write(ENGINEERING_PATH, { approvals: { enabled: true, selfApproval: true }, src: 'test' });
+    expect((await as('owner', 'POST', `${base}/1/approve`, { comment: 'ok' })).status).toBe(200);
   });
 
   it('documents of a version say it is approved by whom, and an unapproved one is marked', async () => {
@@ -281,7 +290,7 @@ describe('release approvals (cs-5k1.11)', () => {
     let html = await text();
     expect(html).toContain('UNAPPROVED');
     expect(html).toContain('not approved');
-    await as('owner', 'POST', `${base}/1/submit`, { comment: 'go' });
+    await as('editor', 'POST', `${base}/1/submit`, { comment: 'go' });
     await as('owner', 'POST', `${base}/1/approve`, { comment: 'ok' });
     html = await text();
     expect(html).toContain('approved by owner-person');
@@ -312,6 +321,55 @@ describe('captured engineering facts', () => {
     deps.loadDb = () => ({ ...db, processes: [{ ...shells, label: 'Renamed', derive: [{ each: 'mechanical' as const, where: { eq: [{ path: 'kind' }, 'boot'] as [{ path: string }, string] } }] }] });
     expect(await exported('processes.json', 1)).toBe(rev1);
     expect(JSON.parse(await exported('processes.json'))).toMatchObject({ vocabulary: 'live', processes: [] });
+  });
+
+  it('a version lists the processes it captured as inputs, against today\'s vocabulary', async () => {
+    const shells = { id: 'synthetic-backshell-fit', label: 'Backshell fit', derive: [{ each: 'mechanical' as const, where: { eq: [{ path: 'kind' }, 'shell'] as [{ path: string }, string] } }], src: 'synthetic example' };
+    const unused = { id: 'synthetic-overmold', label: 'Overmold', derive: [{ each: 'mechanical' as const, where: { eq: [{ path: 'kind' }, 'boot'] as [{ path: string }, string] } }], src: 'synthetic example' };
+    const processInputs = async () => {
+      const out = (await call('GET', `${base}/1/inputs`)).body as { inputs: { kind: string; id: string; label?: string; state: string; changed?: string[]; fields?: string[] }[]; stale: number };
+      return out.inputs.filter((i) => i.kind === 'processes');
+    };
+    deps.loadDb = () => ({ ...db, processes: [shells, unused] });
+    expect((await call('POST', base, { note: 'first' })).status).toBe(201);
+    // only the process the design needs is an input
+    expect(await processInputs()).toEqual([expect.objectContaining({ id: 'synthetic-backshell-fit', label: 'Backshell fit', state: 'same' })]);
+    deps.loadDb = () => ({ ...db, processes: [{ ...shells, label: 'Backshell fit and torque' }, unused] });
+    expect(await processInputs()).toEqual([expect.objectContaining({ state: 'changed', changed: ['record'], fields: ['label'] })]);
+    // switched off or removed: gone from the vocabulary; the version keeps its copy
+    deps.loadDb = () => ({ ...db, processes: [{ ...shells, enabled: false }, unused] });
+    expect(await processInputs()).toEqual([expect.objectContaining({ state: 'gone' })]);
+    deps.loadDb = () => ({ ...db, processes: [unused] });
+    expect(await processInputs()).toEqual([expect.objectContaining({ state: 'gone' })]);
+  });
+
+  it('a required-process vocabulary change the design is affected by marks the working copy inputs changed', async () => {
+    const shells = { id: 'synthetic-backshell-fit', label: 'Backshell fit', derive: [{ each: 'mechanical' as const, where: { eq: [{ path: 'kind' }, 'shell'] as [{ path: string }, string] } }], src: 'synthetic example' };
+    const unused = { id: 'synthetic-overmold', label: 'Overmold', derive: [{ each: 'mechanical' as const, where: { eq: [{ path: 'kind' }, 'boot'] as [{ path: string }, string] } }], src: 'synthetic example' };
+    const working = async () => ((await call('GET', base)).body as VersionListing).working;
+    deps.loadDb = () => ({ ...db, processes: [shells, unused] });
+    expect((await call('POST', base, { note: 'first' })).status).toBe(201);
+    expect(await working()).toMatchObject({ unreleased: false });
+    expect((await working()).inputsChanged).toBeUndefined();
+    // a process the design does not need changes: not an input
+    deps.loadDb = () => ({ ...db, processes: [shells, { ...unused, label: 'Overmold (2-shot)' }] });
+    expect(await working()).toMatchObject({ unreleased: false });
+    // the entry it captured is edited
+    deps.loadDb = () => ({ ...db, processes: [{ ...shells, label: 'Backshell fit and torque' }, unused] });
+    expect(await working()).toMatchObject({ unreleased: true, inputsChanged: ['Backshell fit and torque'] });
+    // switched off: the captured one is gone (named as it was saved)
+    deps.loadDb = () => ({ ...db, processes: [{ ...shells, enabled: false }, unused] });
+    expect(await working()).toMatchObject({ unreleased: true, inputsChanged: ['Backshell fit'] });
+    // a new process the design now matches
+    const fitted = { id: 'synthetic-shell-check', label: 'Shell check', derive: [{ each: 'mechanical' as const, where: { eq: [{ path: 'kind' }, 'shell'] as [{ path: string }, string] } }], src: 'synthetic example' };
+    deps.loadDb = () => ({ ...db, processes: [shells, unused, fitted] });
+    expect(await working()).toMatchObject({ unreleased: true, inputsChanged: ['Shell check'] });
+    // saving captures it; the copy is current again
+    const second = await call('POST', base, {});
+    expect(second.status).toBe(201);
+    expect(second.body.version).toMatchObject({ rev: 2, note: 'Changed Shell check' });
+    expect(((await call('GET', `${base}/2`)).body as DesignVersionFile).definitions.processes?.map((p) => p.id)).toEqual(['synthetic-backshell-fit', 'synthetic-shell-check']);
+    expect(await working()).toMatchObject({ unreleased: false });
   });
 
   it('Rev 1 mass.json stays as saved after a live record mass changes; the working copy follows', async () => {

@@ -4,18 +4,39 @@
  * and the scheme's next variant number. The studio's adapter speaks `/api/revisions/…`.
  */
 
-import type { ExternalRevision, RecordRevision, RevisionArt, RevisionWhereUsed } from '@wirehub/model';
+import type { ExternalRevision, ItemRevisionFile, ItemRevisionSummary, RevisionArt, RevisionState, RevisionWhereUsed, VersionLabel } from '@wirehub/model';
 
 import type { Outcome } from './persistence.ts';
 
-export type RevisionSummary = Omit<RecordRevision, 'record' | 'art'> & { hasArt: boolean };
+/** A saved revision in the list: labelled by the hub's scheme (`revisionLabels`), with its derived state. */
+export type RevisionSummary = ItemRevisionSummary & {
+  label: string;
+  labelKind: VersionLabel['kind'];
+  released: boolean;
+  state: RevisionState;
+  /** its content tag: what a release or an approval quotes as If-Match */
+  tag: string;
+  /** submitted, and the viewer may not take these steps on it: why (the server refuses them too) */
+  blocked?: { approve?: string; reject?: string };
+};
+
+/** One revision in full, labelled. */
+export type FullRevision = ItemRevisionFile & { label?: string; labelKind?: VersionLabel['kind']; released?: boolean; state?: RevisionState; revisionTag?: string };
+
+/** The release steps of a revision (`POST /api/revisions/:kind/:id/:rev/<step>`). */
+export type RevisionStep = 'release' | 'target' | 'submit' | 'approve' | 'reject';
 
 export interface RevisionsView {
   kind: string;
   id: string;
   label: string;
-  current: { record?: Record<string, unknown>; partNumber?: string; rev?: number; changedSince?: number; gone?: boolean };
+  current: { record?: Record<string, unknown>; partNumber?: string; rev?: number; label?: string; changedSince?: number; changedSinceLabel?: string; gone?: boolean };
   revisions: RevisionSummary[];
+  /** the latest released revision */
+  releasedRev?: number;
+  scheme?: 'rev' | 'semver';
+  /** release approvals are on: a revision is released by approving it */
+  approvals?: boolean;
   external: { module: string; source: string; label: string; revisions: ExternalRevision[]; error?: string }[];
   whereUsed: RevisionWhereUsed;
   etag: string;
@@ -23,17 +44,22 @@ export interface RevisionsView {
 
 export interface SaveRevisionInput {
   note: string;
+  /** an outside system's name for it (`Rev6`): kept as its source label, and used as its label */
   label?: string;
   art?: RevisionArt;
   model?: { asset: string; mime?: string };
   /** give the record the scheme's next variant number first */
   renumber?: boolean;
+  /** save it although nothing changed since the last revision */
+  force?: boolean;
 }
 
 export interface RevisionsAdapter {
   list(kind: string, id: string): Promise<Outcome<RevisionsView>>;
-  read(kind: string, id: string, rev: number): Promise<Outcome<RecordRevision>>;
+  read(kind: string, id: string, rev: number): Promise<Outcome<FullRevision>>;
   save(kind: string, id: string, input: SaveRevisionInput): Promise<Outcome<RevisionsView>>;
+  /** release, mark a target, or an approval step; `tag` is the revision's (`RevisionSummary.tag`). Optional: a host without it shows no release actions. */
+  step?(kind: string, id: string, rev: number, step: RevisionStep, input: { comment?: string; bump?: 'major' | 'minor' | 'patch' }, tag: string): Promise<Outcome<RevisionsView>>;
   nextNumber(kind: string, id: string): Promise<Outcome<{ suggestion: { pn: string; explanation?: string } }>>;
 }
 

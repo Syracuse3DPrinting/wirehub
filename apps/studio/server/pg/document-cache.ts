@@ -1,7 +1,7 @@
 /**
  * Released document renders as derived blobs (`document-cache.ts`): `derived_blob` rows with
  * cache `document`, key = the render key, part `''`, builder = `DOCUMENT_CACHE_VERSION`, inputs
- * `[{kind:'design-revision', ref:'<id>@<rev>'}, {kind:'meta', mediaType, fileName, renderer?, fallback?, renderedAt}]`.
+ * `[{kind:'design-revision', ref:'<id>@<rev>'}, {kind:'meta', mediaType, fileName, renderer?, fallback?, caveats?, renderedAt}]`.
  * Writing one is not catalog state: no change set, no catalog version. The row is inserted only
  * when the key is free, so the first render stored wins a race; the blob GC keeps rows until
  * `DOCUMENT_CACHE_VERSION` changes (`gc.ts`). Derived blobs are not backed up.
@@ -12,7 +12,7 @@ import { sql } from 'kysely';
 import type { BlobStore } from '../blobs.ts';
 import { DOCUMENT_CACHE_VERSION, sha256Hex, type CachedDocument, type DocumentCache } from '../document-cache.ts';
 import { inOrg, type Db } from './db.ts';
-import { derivedObjectKey } from './keys.ts';
+import { putDerivedBlob } from './blob-put.ts';
 
 /** media types the blob table's CHECK allows (migration 0031); others are stored as octet-stream */
 const BLOB_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml', 'application/pdf', 'application/zip', 'model/gltf-binary', 'model/stl', 'model/step', 'model/3mf', 'font/ttf', 'font/otf', 'font/woff2', 'application/octet-stream']);
@@ -25,6 +25,7 @@ interface MetaInput {
   fileName: string;
   renderer?: string;
   fallback?: string;
+  caveats?: string[];
   renderedAt: string;
 }
 
@@ -53,6 +54,7 @@ export function pgDocumentCache(db: Db, orgId: string, blobs: BlobStore): Docume
       fileName: meta.fileName,
       ...(meta.renderer === undefined ? {} : { renderer: meta.renderer }),
       ...(meta.fallback === undefined ? {} : { fallback: meta.fallback }),
+      ...(Array.isArray(meta.caveats) ? { caveats: meta.caveats.filter((c): c is string => typeof c === 'string') } : {}),
       renderedAt: meta.renderedAt,
     };
   }
@@ -64,17 +66,10 @@ export function pgDocumentCache(db: Db, orgId: string, blobs: BlobStore): Docume
       if (stored !== undefined) return stored;
       const inputs = [
         { kind: 'design-revision', ref: `${ref.design}@${ref.rev}` },
-        { kind: 'meta', mediaType: doc.mediaType, fileName: doc.fileName, ...(doc.renderer === undefined ? {} : { renderer: doc.renderer }), ...(doc.fallback === undefined ? {} : { fallback: doc.fallback }), renderedAt: doc.renderedAt },
+        { kind: 'meta', mediaType: doc.mediaType, fileName: doc.fileName, ...(doc.renderer === undefined ? {} : { renderer: doc.renderer }), ...(doc.fallback === undefined ? {} : { fallback: doc.fallback }), ...(doc.caveats === undefined ? {} : { caveats: doc.caveats }), renderedAt: doc.renderedAt },
       ];
-      await inOrg(db, orgId, async (tx) => {
-        const existing = (await sql<{ object_key: string }>`SELECT object_key FROM studio.blob WHERE sha256 = ${doc.sha256}`.execute(tx)).rows[0];
-        const objectKey = existing?.object_key ?? derivedObjectKey(orgId, doc.sha256);
-        const blobType = BLOB_MEDIA_TYPES.has(doc.mediaType) ? doc.mediaType : 'application/octet-stream'; // the real type is in the meta input
-        if (!(await blobs.has(objectKey))) await blobs.put(objectKey, Buffer.from(doc.bytes), blobType);
-        await sql`
-          INSERT INTO studio.blob (org_id, sha256, size, media_type, class, object_key, state)
-          VALUES (${orgId}::uuid, ${doc.sha256}, ${doc.bytes.byteLength}, ${blobType}, 'derived', ${objectKey}, 'stored')
-          ON CONFLICT (org_id, sha256) DO NOTHING`.execute(tx);
+      const blobType = BLOB_MEDIA_TYPES.has(doc.mediaType) ? doc.mediaType : 'application/octet-stream'; // the real type is in the meta input
+      await putDerivedBlob(db, orgId, blobs, { sha256: doc.sha256, bytes: doc.bytes, contentType: blobType, size: doc.bytes.byteLength, mediaType: blobType }, async (tx) => {
         // first render wins: a row already there (a racing writer, or an old version's) is left alone
         await sql`
           INSERT INTO studio.derived_blob (org_id, cache, key, part, sha256, builder_version, inputs)

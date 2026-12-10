@@ -18,6 +18,7 @@ import { massGapCount, type LineMass } from '../mass.ts';
 import { sheetHeader } from '../bench/header.ts';
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds } from '../supplied.ts';
+import { cutWithRuns, runSegmentIds, runsOfTrunk } from '../runs.ts';
 import { compareStrings } from '../text.ts';
 import { num } from '../units.ts';
 import type { Table } from './table.ts';
@@ -163,7 +164,9 @@ const MM_PER_INCH = 25.4;
 /**
  * One row per stock, piece and length: the trunk once per orderable length
  * variation, every other piece at its own length, equal pieces folded into a
- * quantity. A segment the contract manufacturer supplies is not cut here.
+ * quantity. A segment the contract manufacturer supplies is not cut here. A run that passes
+ * through a breakout uncut is no piece of its own: its trunk is cut longer by the longest run, and
+ * the row names the runs among its segments.
  */
 export function cutListTable(design: CableDesign, db: Db, options: ExportOptions = {}): Table {
   const header = sheetHeader(design, db, {
@@ -177,10 +180,12 @@ export function cutListTable(design: CableDesign, db: Db, options: ExportOptions
   const covered = new Set(suppliedEnds(design, db).flatMap((s) => [...s.covers]));
   interface Fold { key: string; cells: (string | number)[]; quantity: number; segments: string[] }
   const folds = new Map<string, Fold>();
+  const runIds = runSegmentIds(design, db);
   for (const segment of design.instances.segments) {
-    if (covered.has(segment.id)) continue;
+    if (covered.has(segment.id) || runIds.has(segment.id)) continue;
     const wire = findWire(db, segment.def);
     const isTrunk = segment.id === trunk?.id;
+    const runs = runsOfTrunk(design, db, segment.id);
     const piece = isTrunk ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '');
     const lengths =
       isTrunk && header.variation !== undefined
@@ -188,18 +193,19 @@ export function cutListTable(design: CableDesign, db: Db, options: ExportOptions
         : isTrunk && header.variations.length > 0
           ? header.variations.map((v) => ({ pn: v.pn, mm: v.mm as number | undefined }))
           : [{ pn: '', mm: segment.lengthMm }];
-    for (const length of lengths) {
+    for (const each of lengths) {
+      const length = { pn: each.pn, mm: cutWithRuns(each.mm, runs) };
       const key = [wire?.id ?? segment.def, piece, length.mm ?? '', length.pn].join('|');
       const found = folds.get(key);
       if (found !== undefined) {
         found.quantity += 1;
-        found.segments.push(segment.id);
+        found.segments.push(segment.id, ...runs.ids);
         continue;
       }
       folds.set(key, {
         key,
         quantity: 1,
-        segments: [segment.id],
+        segments: [segment.id, ...runs.ids],
         cells: [
           wire?.partNumber ?? '',
           wire?.label ?? segment.def,

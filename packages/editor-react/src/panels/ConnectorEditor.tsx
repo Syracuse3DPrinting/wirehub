@@ -31,6 +31,7 @@ import { signalRefOf, useVocab } from '../vocab.ts';
 import { Choice, Field, FormSection, RowTools, SrcField } from './fields.tsx';
 import { CostFields, costOfExtra, withExtraCost } from './CostFields.tsx';
 import { MassFields, massOfExtra, withExtraMass } from './MassFields.tsx';
+import { ConnectorGeometryFields, envelopeOfExtra, matingOfExtra, withExtraField } from './ConnectorGeometryFields.tsx';
 import { SourcingFields, sourcingOfExtra, withExtraSourcing } from './SourcingFields.tsx';
 import { Pick } from './Pick.tsx';
 import { PartNumberField } from './PartNumberField.tsx';
@@ -138,6 +139,24 @@ export function ConnectorEditor(props: ConnectorEditorProps): JSX.Element {
           mass={massOfExtra(draft.extra)}
           onChange={(mass) => {
             const extra = withExtraMass(draft.extra, mass);
+            const { extra: _drop, ...rest } = draft;
+            onChange({ ...rest, ...(extra === undefined ? {} : { extra }) });
+          }}
+        />
+      </FormSection>
+
+      <FormSection title="Fit" say="Optional. The body envelope and mating face, in the frame of the connector's 3D model: a shell or mold made around it reads them through the fit context.">
+        <ConnectorGeometryFields
+          key={`geometry-${draft.id}`}
+          envelope={envelopeOfExtra(draft.extra)}
+          mating={matingOfExtra(draft.extra)}
+          onEnvelope={(envelope) => {
+            const extra = withExtraField(draft.extra, 'envelope', envelope);
+            const { extra: _drop, ...rest } = draft;
+            onChange({ ...rest, ...(extra === undefined ? {} : { extra }) });
+          }}
+          onMating={(mating) => {
+            const extra = withExtraField(draft.extra, 'mating', mating);
             const { extra: _drop, ...rest } = draft;
             onChange({ ...rest, ...(extra === undefined ? {} : { extra }) });
           }}

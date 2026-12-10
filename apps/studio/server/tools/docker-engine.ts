@@ -103,6 +103,9 @@ export function demuxLogs(buffer: Buffer): string {
   return Buffer.concat(parts).toString('utf8');
 }
 
+/** The longest an image pull may take before the run gives up (the pack's ops start after it). */
+export const IMAGE_PULL_TIMEOUT_MS = 20 * 60_000;
+
 export function dockerEngine(host = process.env.DOCKER_HOST?.trim() || 'unix:///var/run/docker.sock'): DockerEngine {
   const target = endpoint(host);
   const call = (method: string, path: string, body?: unknown, timeoutMs = 30_000, extraHeaders: Record<string, string> = {}, signal?: AbortSignal): Promise<{ status: number; bytes: Buffer }> =>
@@ -194,7 +197,7 @@ export function dockerEngine(host = process.env.DOCKER_HOST?.trim() || 'unix:///
       const query = `fromImage=${encodeURIComponent(fromImage)}${tag === undefined ? '' : `&tag=${encodeURIComponent(tag)}`}`;
       const headers: Record<string, string> = auth === undefined ? {} : { 'X-Registry-Auth': Buffer.from(JSON.stringify(auth)).toString('base64url') };
       // A first download may be large, but cancellation and a hard deadline must still stop waiting.
-      const deadline = AbortSignal.timeout(20 * 60_000);
+      const deadline = AbortSignal.timeout(IMAGE_PULL_TIMEOUT_MS);
       const res = await call('POST', `/images/create?${query}`, undefined, 60_000, headers, signal === undefined ? deadline : AbortSignal.any([signal, deadline]));
       // the daemon answers 200 and streams progress; a failed pull ends with an {"error": …} line
       const lines = res.bytes.toString('utf8').split('\n').filter((line) => line.trim() !== '');

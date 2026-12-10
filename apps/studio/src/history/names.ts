@@ -78,6 +78,17 @@ export function useRecordNames(): RecordNames {
         return pn === undefined ? text(r['label']) : rev === undefined ? pn : `${pn} ${rev}`;
       },
       firmware: (id) => text(fw.get(id)),
+      buildFile: (name) => {
+        const pcbas = (byKind.get('pcbas') ?? new Map()).values();
+        for (const r of pcbas) {
+          const pn = text(r['partNumber']);
+          const rev = text(r['revision']);
+          if (pn === undefined) continue;
+          if (name === `${pn}-${rev ?? ''}`.toLowerCase()) return `${pn} ${rev}`;
+          if (name === pn.toLowerCase()) return pn;
+        }
+        return undefined;
+      },
       knowledge: (type, id) => text((type === 'note' ? notes : kprojects).get(id)),
     };
   }, [db, designs, projects, knowledge]);

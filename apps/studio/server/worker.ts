@@ -44,7 +44,7 @@ let running: RunningWorker | undefined;
 async function shutdown(signal: string, code = 0): Promise<void> {
   if (stopping) return;
   stopping = true;
-  console.log(`[worker] ${signal}: stopping (a running job finishes first, up to 30 s)`);
+  console.log(`[worker] ${signal}: stopping (a running job finishes first, up to 20 s)`);
   await running?.stop();
   if (code === RESTART_EXIT_CODE) console.log(`[worker] exiting with code ${RESTART_EXIT_CODE} (restart requested, not a crash)`);
   process.exit(code);

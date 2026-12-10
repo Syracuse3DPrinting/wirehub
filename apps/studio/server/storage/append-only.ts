@@ -10,6 +10,7 @@
 import { isCommissionDocPath } from '../firmware/paths.ts';
 import type { WorkbenchDeps } from '../api.ts';
 import { CommitRefusedError, type RecordChange } from './change-set.ts';
+import { refuseItemRevisionRewrites } from './item-revision-store.ts';
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -25,4 +26,6 @@ export async function refuseAppendOnlyRewrites(base: Pick<WorkbenchDeps, 'docs'>
     const kept = Array.isArray(before) && Array.isArray(after) && after.length >= before.length && same(after.slice(after.length - before.length), before);
     if (!kept) throw new CommitRefusedError(403, 'Commissioning records are append-only; nothing was saved.', `${key} can only gain records (POST /api/firmware/:id/commissions); a correction is a new record.`);
   }
+  // saved revisions of library items: never removed, changed only by a release step
+  await refuseItemRevisionRewrites(base, changes);
 }

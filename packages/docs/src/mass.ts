@@ -41,7 +41,8 @@ import {
 import { deriveBom, type Bom, type BomCategory, type BomLine } from './bom.ts';
 
 /** What a line's mass is read from: grams per metre of a stock, or grams per piece (a sub-assembly: its own total). */
-export type MassRate = { gPerM: number; from: string } | { gEach: number; bound?: MassBound; from: string };
+/** `bound: 'floor'` on a stock's rate: its grams per metre are a lower bound (`massPerLength.basis`). */
+export type MassRate = { gPerM: number; bound?: MassBound; from: string } | { gEach: number; bound?: MassBound; from: string };
 
 /** The mass of one BOM line (or one printed line: a length family's trunk per variation). */
 export interface LineMass {
@@ -131,6 +132,7 @@ function wireLine(ctx: Context, line: BomLine): LineMass {
   }
   const rate = wireMassPerMetre(ctx.db, line.ref);
   if (rate === undefined) gaps.push(missing('no-mass', record, line.provenance));
+  else if (rate.lowerBound === true) gaps.push(missing('lower-bound', record, line.provenance, 'its grams per metre are a lower bound'));
 
   // the length that is known: the whole cut, or per trunk its own length plus the longest known run
   let knownMm: number | null = null;
@@ -157,7 +159,7 @@ function wireLine(ctx: Context, line: BomLine): LineMass {
   const g = rate === undefined || knownMm === null ? null : roundMass((rate.gPerM * knownMm) / 1000);
   return {
     ...withLength,
-    rate: rate === undefined ? null : { gPerM: rate.gPerM, from: rate.from },
+    rate: rate === undefined ? null : { gPerM: rate.gPerM, ...(rate.lowerBound === true ? { bound: 'floor' as const } : {}), from: rate.from },
     g,
     bound: bounded(g, gaps),
     ...(gaps.length === 0 ? {} : { missing: gaps }),

@@ -235,7 +235,7 @@ function xlr(mesh: Mesh, spec: ParametricSpec, p: Params): void {
   }
 }
 
-/** Chamfered moulding; the short diagonal faces are real edge breaks, not voxel blocks. */
+/** Chamfered molding; the short diagonal faces are real edge breaks, not voxel blocks. */
 function chamferedRect(w: number, h: number, c: number): Poly {
   return [[-w / 2 + c, -h / 2], [w / 2 - c, -h / 2], [w / 2, -h / 2 + c], [w / 2, h / 2 - c], [w / 2 - c, h / 2], [-w / 2 + c, h / 2], [-w / 2, h / 2 - c], [-w / 2, -h / 2 + c]];
 }

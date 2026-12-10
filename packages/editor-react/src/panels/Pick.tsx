@@ -16,6 +16,7 @@
  * itself, marked as not in the list.
  */
 
+import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
 import type { SignalKind } from '@wirehub/model';
 import { signalKinds } from '@wirehub/model';
 import { IconCheck, IconChevronDown, IconPlus, IconX } from '@tabler/icons-react';
@@ -365,17 +366,13 @@ export function Pick(props: PickProps): JSX.Element {
               {props.list === 'signals' ? (
                 <label title="The family of signal — what a rule with nothing more specific treats it as">
                   <span>Kind</span>
-                  <select
+                  <Select
                     className="cs-input"
+                    aria-label="Kind"
                     value={adding.kind}
-                    onChange={(event) => setAdding({ ...adding, kind: event.target.value as SignalKind })}
-                  >
-                    {signalKinds(scope.vocab).map((kind) => (
-                      <option key={kind} value={kind}>
-                        {kind}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={(value) => setAdding({ ...adding, kind: value as SignalKind })}
+                    options={signalKinds(scope.vocab).map((kind) => ({ value: kind, label: kind }))}
+                  />
                 </label>
               ) : null}
               <label title="Where this entry comes from — the spec sheet, board silkscreen or standard. Required.">

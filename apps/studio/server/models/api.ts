@@ -33,6 +33,7 @@ import type { Awaitable } from '../storage/change-set.ts';
 import { withWriteLock } from '../storage/write-lock.ts';
 import type { DepictionStore } from '../depictions.ts';
 import { boardLibraryRefs } from './assembly.ts';
+import { unfittedOf, withUnfitted } from './unfitted.ts';
 import { boardArtFiles } from './board-art.ts';
 import { sha256Hex, sourceKey, type ModelBuild, type ModelCache, type SourceFile, type BoardTextureProfile } from './cache.ts';
 import { MAX_MODEL_TRIANGLES } from './finish.ts';
@@ -509,7 +510,8 @@ async function uploadBoardFile(
   const sha = sha256Hex(stored);
   const path = `${MODEL_SOURCES_DIR}/${sha}.kicad_pcb.txt`;
   const files: SourceFile[] = [{ path, sha256: sha }, ...(await boardArtFiles(deps.depictions, upload.id))];
-  const build: ModelBuild = { kind: 'assembly', library: KICAD_LIBRARY.commit };
+  // the build's unfitted parts are left off the board file's model (`unfitted.ts`)
+  const build: ModelBuild = withUnfitted({ kind: 'assembly', library: KICAD_LIBRARY.commit }, unfittedOf((await deps.loadDb()).pcbas.find((p) => p.id === upload.id)));
   const refs = boardLibraryRefs(board);
   const current = await deps.links!.get(upload.record);
   const early = checkIfMatch(request.ifMatch, linkETag(current), '3D model link', upload.record);

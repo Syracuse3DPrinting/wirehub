@@ -20,6 +20,7 @@
  * a data edit. Pure types and checks; nothing here reads a file.
  */
 
+import { ownStatus } from './items.ts';
 import type { Issue, PcbaDefinition } from './model.ts';
 import type { Interface } from './interfaces.ts';
 import { signalIds, vocabEntry, type SignalRef, type Vocab } from './vocab.ts';
@@ -355,7 +356,7 @@ export function oneBoardPerFork<T extends Pick<PcbaDefinition, 'id' | 'derivedFr
 /** The definitions a build produced: same part number (and revision, if the file names one), same `build` string. */
 export function definitionsOfBuild(file: BoardBuilds, build: BoardBuild, pcbas: readonly PcbaDefinition[]): PcbaDefinition[] {
   return pcbas.filter(
-    (p) => p.status !== 'retired' && p.partNumber === file.board && (file.revision === undefined || p.revision === file.revision) && p.build === build.build,
+    (p) => ownStatus(p) !== 'retired' && p.partNumber === file.board && (file.revision === undefined || p.revision === file.revision) && p.build === build.build,
   );
 }
 
@@ -422,7 +423,7 @@ export function validateBoardBuilds(files: readonly BoardBuilds[], library: Buil
         issues.push(issue('footprint-interface-unknown', `footprint '${fp.prefix}' names unknown interface '${fp.interface}'`, at));
         continue;
       }
-      const defs = library.pcbas.filter((p) => p.status !== 'retired' && p.partNumber === file.board && (file.revision === undefined || p.revision === file.revision));
+      const defs = library.pcbas.filter((p) => ownStatus(p) !== 'retired' && p.partNumber === file.board && (file.revision === undefined || p.revision === file.revision));
       for (const def of defs) {
         const terminals = [
           ...def.terminals.map((t) => t.id),

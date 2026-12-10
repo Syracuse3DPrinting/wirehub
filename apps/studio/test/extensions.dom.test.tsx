@@ -59,4 +59,18 @@ describe('Extensions › Installed', () => {
     const toggle = await screen.findByRole('switch', { name: 'Show Rail module in the rail' });
     expect(toggle.hasAttribute('disabled')).toBe(true);
   });
+
+  it('is read-only on a phone, with a hint to use a larger screen', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: query === '(max-width: 639px)', media: query, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, dispatchEvent: () => false, onchange: null }) as unknown as MediaQueryList) as typeof window.matchMedia;
+    try {
+      serve({ name: 'Ada', source: 'local', role: 'owner' });
+      mount('/extensions?tab=installed');
+      const toggle = await screen.findByRole('switch', { name: 'Show Rail module in the rail' });
+      expect(toggle.closest('fieldset')?.disabled).toBe(true);
+      expect(screen.getByTestId('phone-readonly').textContent).toContain('larger screen');
+    } finally {
+      window.matchMedia = original;
+    }
+  });
 });

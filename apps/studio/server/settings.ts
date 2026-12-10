@@ -26,7 +26,7 @@
  *   `art.drawing` has, as this hub's own file; a data pack may ship one too, and the two layer.
  */
 
-import { costingRulesProblems, electricalRulesProblems, type CostingRules, DEFAULT_AMPACITY, DEFAULT_ELECTRICAL_RULES, type ElectricalRules } from '@wirehub/model';
+import { REVISION_LABEL_SCHEMES, stableJson, type RevisionLabelScheme, costingRulesProblems, electricalRulesProblems, type CostingRules, DEFAULT_AMPACITY, DEFAULT_ELECTRICAL_RULES, type ElectricalRules } from '@wirehub/model';
 import { FILE_PREFIX_PATTERN, LABEL_PRESET_IDS, LBX_PRINTER_IDS, TEMPLATE_ID, PAPER_IDS, TITLE_BLOCK_STANDARDS, isPaperId, isTitleBlockStandard, readTestParameters, type PaperId, type TestParameters, type TitleBlockStandard } from '@wirehub/docs';
 import { stripUnsafeSvg } from '@wirehub/catalog/src/depictions/index.ts';
 
@@ -43,11 +43,12 @@ import { svgToPng } from './render/raster.ts';
 import type { Awaitable } from './storage/change-set.ts';
 import type { DocStore } from './storage/doc-store.ts';
 import { handleStoreSources, isStoreSourcesPath, type StoreSourceDeps } from './store-settings.ts';
+import { profileSha, readOwnArt, writeOwnArt } from './drawing-art-store.ts';
 
 export const BRANDING_PATH = 'data/settings/branding.json';
 
-/** This hub's own drawing art (a data pack's layers under it). */
-export const DRAWING_ART_PATH = 'data/drawing-art.json';
+/** This hub's own drawing art (a data pack's layers under it); its profiles are documents of their own (`drawing-art-store.ts`). */
+export { DRAWING_ART_PATH } from './drawing-art-store.ts';
 
 export const ENGINEERING_PATH = 'data/settings/engineering.json';
 
@@ -57,6 +58,10 @@ export const HUB_PATH = 'data/settings/hub.json';
 export const SETTINGS_ROUTES = [
   'GET    /api/settings/branding',
   'PUT    /api/settings/branding',
+  'GET    /api/settings/branding/profiles',
+  'GET    /api/settings/branding/profiles/:id',
+  'PUT    /api/settings/branding/profiles/:id',
+  'DELETE /api/settings/branding/profiles/:id',
   'GET    /api/settings/engineering',
   'PUT    /api/settings/engineering',
   'GET    /api/settings/hub',
@@ -81,8 +86,15 @@ export interface EngineeringRecord {
   electrical?: ElectricalRules;
   /** the organisation's currency and labour rate for the BOM cost roll-up (cs-5k1.17) */
   costing?: CostingRules;
-  /** release approvals on saved versions */
-  approvals?: { enabled: boolean; approverRoles?: ApproverRole[] };
+  /**
+   * release approvals on saved versions; `selfApproval`: whether whoever submitted a version may approve it
+   * (absent: only on a hub without sign-in, where there is one person)
+   */
+  approvals?: { enabled: boolean; approverRoles?: ApproverRole[]; selfApproval?: boolean };
+  /** how saved versions are labelled (`revisionLabels`, @wirehub/model); absent: `rev` (Rev N, Rev N+1-PT1 …) */
+  revisionLabels?: { scheme: RevisionLabelScheme };
+  /** change control (`specs/change-orders.md`): `required` — a revision is released only through an approved change order */
+  changeControl?: { required: boolean };
   src: string;
 }
 
@@ -104,9 +116,24 @@ export async function effectiveTestDefaults(deps: { docs?: DocStore; testDefault
 }
 
 /** Whether approvals are on, and who may approve. */
-export async function approvalPolicy(docs: DocStore | undefined): Promise<{ enabled: boolean; approverRoles: ApproverRole[] }> {
+export async function approvalPolicy(docs: DocStore | undefined): Promise<{ enabled: boolean; approverRoles: ApproverRole[]; selfApproval?: boolean }> {
   const a = (await readEngineering(docs))?.approvals;
-  return { enabled: a?.enabled === true, approverRoles: a?.approverRoles !== undefined && a.approverRoles.length > 0 ? a.approverRoles : ['owner'] };
+  return {
+    enabled: a?.enabled === true,
+    approverRoles: a?.approverRoles !== undefined && a.approverRoles.length > 0 ? a.approverRoles : ['owner'],
+    ...(a?.selfApproval === undefined ? {} : { selfApproval: a.selfApproval }),
+  };
+}
+
+/** Whether a revision may be released only through a change order (Settings › Engineering; default off). */
+export async function changeControlRequired(docs: DocStore | undefined): Promise<boolean> {
+  return (await readEngineering(docs))?.changeControl?.required === true;
+}
+
+/** The revision-label scheme in force (Settings › Engineering, Releases). */
+export async function revisionLabelScheme(docs: DocStore | undefined): Promise<RevisionLabelScheme> {
+  const scheme = (await readEngineering(docs))?.revisionLabels?.scheme;
+  return scheme !== undefined && REVISION_LABEL_SCHEMES.includes(scheme) ? scheme : 'rev';
 }
 
 /** What is kept in the document. Every field optional: unset = the generic text. */
@@ -121,6 +148,10 @@ export interface BrandingRecord {
   paper?: PaperId;
   /** the title-block layout of every sheet, `ansi` or `iso`; unset = the paper's own convention */
   titleBlock?: TitleBlockStandard;
+  /** the studio block (a classic three-row block) on every sheet instead of the standard one; unset = the standard */
+  studioBlock?: boolean;
+  /** the organisation's website, under the rights line in the studio block */
+  website?: string;
   /** the label stock the wire labels print on (a `label-presets.ts` id); unset = the paper's own sheet grid */
   labelPreset?: string;
   /** a QR code on each wire label */
@@ -155,6 +186,8 @@ export interface BrandingView extends Omit<BrandingRecord, 'logo' | 'font'> {
   font?: { regular: BrandFaceView; bold?: BrandFaceView };
   /** the drawing art in force: this hub's own file, with its packs' under it */
   art?: DrawingArtData;
+  /** the faces the library's wire stocks print their jacket markings in (`jacketMarking.font`), by font id; a font the hub no longer holds is left out */
+  markingFonts?: Record<string, BrandFaceView>;
 }
 
 /** Where the settings read what is not in the asset library: a pack's fonts by content address, the catalog loaded with the packs' data. */
@@ -170,6 +203,7 @@ const TEXT_FIELDS = [
   ['filePrefix', 16],
   ['standard', 80],
   ['rights', 160],
+  ['website', 120],
   ['designer', 80],
   ['labelQrUrl', 200],
 ] as const;
@@ -213,6 +247,29 @@ async function fontBytes(id: string, assets: AssetStore | undefined, context: Br
   return packed?.mediaType.startsWith('font/') === true ? packed.bytes : undefined;
 }
 
+/** The font ids the library's wire stocks name for their jacket markings, sorted, each once. */
+function markingFontIds(db: Db | undefined): string[] {
+  const ids = new Set<string>();
+  for (const wire of db?.wires ?? []) {
+    const id = wire.jacketMarking?.font;
+    if (typeof id === 'string' && id !== '') ids.add(id);
+  }
+  return [...ids].sort();
+}
+
+/**
+ * Whether a wire stock's jacket marking names a font this hub does not hold (`listFonts`): the sentence
+ * that refuses the save, or `undefined` when it names none or one the hub holds.
+ */
+export async function unknownMarkingFont(wire: { jacketMarking?: { font?: unknown } }, deps: Pick<SettingsDeps, 'assets' | 'blob' | 'installedPacks'>): Promise<{ error: string; hint: string } | undefined> {
+  const id = wire.jacketMarking?.font;
+  if (id === undefined) return undefined;
+  if (typeof id !== 'string' || id === '' || !(await listFonts(deps)).some((c) => c.id === id)) {
+    return { error: 'The marking font is not one this hub holds.', hint: 'Pick one from the fonts in Settings › Branding (upload it there first, or install the pack that ships it), or leave it empty for the sheet font.' };
+  }
+  return undefined;
+}
+
 /** The branding as the API answers it: the record, the logo's bytes as a data URI, the typeface and the art. */
 export async function brandingView(record: BrandingRecord | undefined, assets: AssetStore | undefined, context: BrandingContext = {}): Promise<BrandingView> {
   const art = context.db?.drawingArt;
@@ -231,10 +288,16 @@ export async function brandingView(record: BrandingRecord | undefined, assets: A
   };
   const regular = await face(fontRecord?.regular);
   const bold = regular === undefined ? undefined : await face(fontRecord?.bold);
+  const markingFonts: Record<string, BrandFaceView> = {};
+  for (const id of markingFontIds(context.db)) {
+    const found = await face(id);
+    if (found !== undefined) markingFonts[id] = found;
+  }
   return {
     ...rest,
     ...(found === undefined ? {} : { logoDataUri: assetDataUri(found.record.mime, found.bytes) }),
     ...(regular === undefined ? {} : { font: { regular, ...(bold === undefined ? {} : { bold }) } }),
+    ...(Object.keys(markingFonts).length === 0 ? {} : { markingFonts }),
     ...(art === undefined ? {} : { art }),
   };
 }
@@ -259,7 +322,7 @@ function engineeringView(record: EngineeringRecord | undefined, envDefaults: Tes
   };
 }
 
-async function handleEngineering(method: string, body: unknown, deps: SettingsDeps, ifMatch: string | undefined): Promise<ApiResponse> {
+async function handleEngineering(method: string, body: unknown, deps: SettingsDeps, ifMatch: string | undefined, user?: StudioUser): Promise<ApiResponse> {
   if (deps.docs === undefined) return fail(501, 'This hub does not keep catalog documents by path.', 'Hub settings are stored with the catalog.');
   const current = await readEngineering(deps.docs);
   const etag = contentETag(current ?? null);
@@ -302,10 +365,32 @@ async function handleEngineering(method: string, body: unknown, deps: SettingsDe
   }
   const ap = input['approvals'];
   if (ap !== undefined && ap !== null) {
-    if (typeof ap !== 'object' || Array.isArray(ap) || typeof (ap as { enabled?: unknown }).enabled !== 'boolean') return fail(400, 'approvals is { enabled: true or false, approverRoles? }.');
+    if (typeof ap !== 'object' || Array.isArray(ap) || typeof (ap as { enabled?: unknown }).enabled !== 'boolean') return fail(400, 'approvals is { enabled: true or false, approverRoles?, selfApproval? }.');
     const roles = (ap as { approverRoles?: unknown }).approverRoles;
     if (roles !== undefined && (!Array.isArray(roles) || roles.some((r) => r !== 'owner' && r !== 'editor'))) return fail(400, 'approverRoles is a list of owner and editor.');
-    next.approvals = { enabled: (ap as { enabled: boolean }).enabled, ...(roles === undefined || (roles as string[]).length === 0 ? {} : { approverRoles: [...new Set(roles as ApproverRole[])].sort() }) };
+    const self = (ap as { selfApproval?: unknown }).selfApproval;
+    if (self !== undefined && typeof self !== 'boolean') return fail(400, 'approvals.selfApproval is true or false.');
+    next.approvals = {
+      enabled: (ap as { enabled: boolean }).enabled,
+      ...(roles === undefined || (roles as string[]).length === 0 ? {} : { approverRoles: [...new Set(roles as ApproverRole[])].sort() }),
+      ...(self === undefined ? {} : { selfApproval: self }),
+    };
+  }
+  const rl = input['revisionLabels'];
+  if (rl !== undefined && rl !== null) {
+    const scheme = (rl as { scheme?: unknown }).scheme;
+    if (typeof rl !== 'object' || Array.isArray(rl) || !REVISION_LABEL_SCHEMES.includes(scheme as RevisionLabelScheme)) return fail(400, `revisionLabels is { scheme: ${REVISION_LABEL_SCHEMES.join(' or ')} }.`);
+    if (scheme !== 'rev') next.revisionLabels = { scheme: scheme as RevisionLabelScheme };
+  }
+  const cc = input['changeControl'];
+  if (cc !== undefined && cc !== null) {
+    if (typeof cc !== 'object' || Array.isArray(cc) || typeof (cc as { required?: unknown }).required !== 'boolean') return fail(400, 'changeControl is { required: true or false }.');
+    if ((cc as { required: boolean }).required) next.changeControl = { required: true };
+  }
+  // who may release and how (approvals, approver roles, self-approval, change orders required) is the owner's call
+  const releaseRules = (r: EngineeringRecord | undefined): string => stableJson({ approvals: r?.approvals ?? null, changeControl: r?.changeControl ?? null });
+  if (user?.role !== undefined && user.role !== 'owner' && releaseRules(next) !== releaseRules(current)) {
+    return fail(403, 'Only an owner changes release approvals, self-approval and change control.', 'Nothing was saved. Send them as they are, or ask an owner.');
   }
   const empty = Object.keys(next).every((k) => k === 'src');
   if (empty) await deps.docs.remove(ENGINEERING_PATH);
@@ -456,7 +541,7 @@ async function uploadFont(body: unknown, deps: SettingsDeps, user: StudioUser | 
  */
 function layeredArt(merged: DrawingArtData | undefined, before: DrawingArtData | undefined, after: DrawingArtData | undefined): { drawingArt?: DrawingArtData } {
   const out: DrawingArtData = {};
-  for (const section of ['faces', 'plugs', 'cutaways', 'labelTemplates'] as const) {
+  for (const section of ['faces', 'plugs', 'profiles', 'cutaways', 'labelTemplates'] as const) {
     const packs = Object.fromEntries(Object.entries(merged?.[section] ?? {}).filter(([id]) => before?.[section]?.[id] === undefined));
     const all = { ...packs, ...(after?.[section] ?? {}) };
     if (Object.keys(all).length > 0) out[section] = all;
@@ -464,18 +549,30 @@ function layeredArt(merged: DrawingArtData | undefined, before: DrawingArtData |
   return Object.keys(out).length === 0 ? {} : { drawingArt: out };
 }
 
-const MAX_ART_BYTES = 2 * 1024 * 1024;
+/**
+ * Size caps on the drawing art. They are not a storage limit (profiles are stored apart, one file each,
+ * `drawing-art-store.ts`); they keep one mistaken upload (a raster traced to vectors, an unjoined mesh)
+ * from being parsed, held in memory and read on every render. 16 MiB is far above any real part.
+ */
+const MAX_ART_BYTES = 16 * 1024 * 1024;
+const MAX_PROFILE_BYTES = 16 * 1024 * 1024;
 const MAX_ART_ENTRIES = 500;
-const ART_SECTIONS = ['faces', 'plugs', 'cutaways', 'labelTemplates'] as const;
+const ART_SECTIONS = ['faces', 'plugs', 'profiles', 'cutaways', 'labelTemplates'] as const;
 const ART_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /** This hub's drawing art as entered: only the three sections, ids and SVG checked, every cutaway's SVG stripped of anything active. */
-function cleanArt(input: unknown): { art?: DrawingArtData; error?: string } {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return { error: 'art is an object with faces, plugs, cutaways and labelTemplates.' };
+function cleanArt(input: unknown): { art?: DrawingArtData; error?: string; hint?: string } {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return { error: 'art is an object with faces, plugs, profiles, cutaways and labelTemplates.' };
   const raw = input as Record<string, unknown>;
   const stray = Object.keys(raw).filter((k) => k !== 'src' && !(ART_SECTIONS as readonly string[]).includes(k));
-  if (stray.length > 0) return { error: `art has only faces, plugs, cutaways and labelTemplates, not '${stray[0]}'.` };
-  if (JSON.stringify(raw).length > MAX_ART_BYTES) return { error: `The drawing art is larger than ${MAX_ART_BYTES / 1024 / 1024} MiB.` };
+  if (stray.length > 0) return { error: `art has only faces, plugs, profiles, cutaways and labelTemplates, not '${stray[0]}'.` };
+  // the profiles are kept one document each: each has its own cap, the rest of the art one together
+  const { profiles: rawProfiles, ...inline } = raw;
+  if (JSON.stringify(inline).length > MAX_ART_BYTES) return { error: `The drawing art other than its profiles is larger than ${MAX_ART_BYTES / 1024 / 1024} MiB.` };
+  if (typeof rawProfiles === 'object' && rawProfiles !== null && !Array.isArray(rawProfiles)) {
+    const big = Object.entries(rawProfiles).find(([, p]) => JSON.stringify(p).length > MAX_PROFILE_BYTES);
+    if (big !== undefined) return { error: `The profile '${big[0]}' is larger than ${MAX_PROFILE_BYTES / 1024 / 1024} MiB.`, hint: 'Join collinear segments and round the coordinates (0.05 mm is finer than the sheet prints).' };
+  }
   const out: DrawingArtData = {};
   let entries = 0;
   for (const section of ART_SECTIONS) {
@@ -494,7 +591,7 @@ function cleanArt(input: unknown): { art?: DrawingArtData; error?: string } {
     }
     if (Object.keys(kept).length > 0) out[section] = kept;
   }
-  if (entries > MAX_ART_ENTRIES) return { error: `At most ${MAX_ART_ENTRIES} faces, plugs and cutaways in all.` };
+  if (entries > MAX_ART_ENTRIES) return { error: `At most ${MAX_ART_ENTRIES} faces, plugs, profiles and cutaways in all.` };
   const problems = drawingArtProblems(out);
   if (problems.length > 0) return { error: `The drawing art cannot be used: ${problems.join('; ')}.` };
   return { art: { src: SRC, ...out } };
@@ -503,18 +600,24 @@ function cleanArt(input: unknown): { art?: DrawingArtData; error?: string } {
 export async function handleSettingsRequest(method: string, parts: string[], body: unknown, deps: SettingsDeps, ifMatch: string | undefined, user?: StudioUser): Promise<ApiResponse | undefined> {
   if (parts[0] !== 'api' || parts[1] !== 'settings') return undefined;
   if (isStoreSourcesPath(parts)) return await handleStoreSources(method, body, deps, ifMatch, user);
-  if (parts[2] === 'engineering' && parts.length === 3) return await handleEngineering(method, body, deps, ifMatch);
+  if (parts[2] === 'engineering' && parts.length === 3) return await handleEngineering(method, body, deps, ifMatch, user);
   if (parts[2] === 'hub' && parts.length === 3) return await handleHub(method, body, deps, user);
   if (parts[2] === 'branding' && parts[3] === 'fonts' && parts.length === 4) {
     if (method === 'GET') return { status: 200, body: { fonts: await listFonts(deps), limits: { bytes: MAX_FONT_BYTES, formats: ['ttf', 'otf', 'woff2'] }, licence: LICENCE_PROMPT } };
     if (method !== 'POST') return fail(405, `${method} is not something this address accepts.`, 'It answers GET (the fonts you may choose) and POST (upload one).');
     return await uploadFont(body, deps, user);
   }
+  if (parts[2] === 'branding' && parts[3] === 'profiles' && parts.length <= 5) {
+    if (deps.docs === undefined) return fail(501, 'This hub does not keep catalog documents by path.', 'Hub settings are stored with the catalog.');
+    return await handleProfiles(method, parts[4], body, deps.docs, ifMatch);
+  }
   if (parts[2] !== 'branding' || parts.length !== 3) return undefined;
   if (deps.docs === undefined) return fail(501, 'This hub does not keep catalog documents by path.', 'Hub settings are stored with the catalog.');
   const current = (await deps.docs.read(BRANDING_PATH)) as BrandingRecord | undefined;
-  const ownArt = (await deps.docs.read(DRAWING_ART_PATH)) as DrawingArtData | undefined;
-  const etag = contentETag({ branding: current ?? null, art: ownArt ?? null });
+  const own = await readOwnArt(deps.docs);
+  const ownArt = own.view;
+  // over the stored file: a profile's ref is its content address, so a changed profile changes the tag
+  const etag = contentETag({ branding: current ?? null, art: own.stored ?? null });
   const context = async (): Promise<BrandingContext> => {
     const db = await libraryOf(deps);
     return { ...(deps.blob === undefined ? {} : { blob: deps.blob }), ...(db === undefined ? {} : { db }) };
@@ -557,6 +660,8 @@ export async function handleSettingsRequest(method: string, parts: string[], bod
   }
   if (input['labelQr'] !== undefined && input['labelQr'] !== null && typeof input['labelQr'] !== 'boolean') return fail(400, 'labelQr is true or false.');
   if (input['labelQr'] === true) next.labelQr = true;
+  if (input['studioBlock'] !== undefined && input['studioBlock'] !== null && typeof input['studioBlock'] !== 'boolean') return fail(400, 'studioBlock is true or false.');
+  if (input['studioBlock'] === true) next.studioBlock = true;
   if (next.labelQrUrl !== undefined && !/^https?:\/\/\S+$/.test(next.labelQrUrl)) return fail(400, 'labelQrUrl must be an http or https address, with no spaces.', 'For example https://hub.example/parts/{pn}?rev={rev}.');
   if (next.filePrefix !== undefined && !FILE_PREFIX_PATTERN.test(next.filePrefix)) {
     return fail(400, 'filePrefix may use letters, digits, dot, dash and underscore, up to 16 characters.', 'For example WSS_ or ACME-WS-.');
@@ -607,7 +712,7 @@ export async function handleSettingsRequest(method: string, parts: string[], bod
     if (input['art'] === null) nextArt = undefined;
     else {
       const checked = cleanArt(input['art']);
-      if (checked.error !== undefined) return fail(400, checked.error);
+      if (checked.error !== undefined) return fail(400, checked.error, checked.hint);
       nextArt = checked.art;
     }
   }
@@ -650,12 +755,59 @@ export async function handleSettingsRequest(method: string, parts: string[], bod
   const empty = Object.keys(next).every((k) => k === 'src');
   if (empty) await deps.docs.remove(BRANDING_PATH);
   else await deps.docs.write(BRANDING_PATH, next);
-  if (nextArt === undefined) {
-    if (ownArt !== undefined) await deps.docs.remove(DRAWING_ART_PATH);
-  } else if (nextArt !== ownArt) await deps.docs.write(DRAWING_ART_PATH, nextArt);
+  const storedArt = nextArt === ownArt ? own.stored : await writeOwnArt(deps.docs, own.stored, nextArt);
   const saved = empty ? undefined : next;
   // the answer shows the art as it will draw: this hub's own over what its packs add (the library as read before this save, less the keys this hub's file held)
   const library = await libraryOf(deps);
   const view = await brandingView(saved, deps.assets, { ...(deps.blob === undefined ? {} : { blob: deps.blob }), ...(library === undefined ? {} : { db: { ...library, ...layeredArt(library.drawingArt, ownArt, nextArt) } }) });
-  return { status: 200, body: { ...view, ...(nextArt === undefined ? {} : { ownArt: nextArt }) }, headers: { ETag: contentETag({ branding: saved ?? null, art: nextArt ?? null }) } };
+  return { status: 200, body: { ...view, ...(nextArt === undefined ? {} : { ownArt: nextArt }) }, headers: { ETag: contentETag({ branding: saved ?? null, art: storedArt ?? null }) } };
+}
+
+/**
+ * One assembly-view profile of this hub's own art, apart from the rest (`drawing-art-store.ts`):
+ *
+ *   GET    /api/settings/branding/profiles       every own profile: id, label, sha256, bytes; ETag of the art
+ *   GET    /api/settings/branding/profiles/:id   the profile, ETag its sha256
+ *   PUT    /api/settings/branding/profiles/:id   set it (If-Match: its ETag, or * to create or replace)
+ *   DELETE /api/settings/branding/profiles/:id   remove it (If-Match as for PUT)
+ *
+ * So an import sends one part at a time, however large the art grows, and leaves every other entry alone.
+ */
+async function handleProfiles(method: string, id: string | undefined, body: unknown, docs: DocStore, ifMatch: string | undefined): Promise<ApiResponse> {
+  const own = await readOwnArt(docs);
+  const profiles = (own.view?.profiles ?? {}) as Record<string, unknown>;
+  if (id === undefined) {
+    if (method !== 'GET') return fail(405, `${method} is not something this address accepts.`, 'It answers GET; PUT or DELETE one profile at /api/settings/branding/profiles/<id>.');
+    const list = Object.keys(profiles)
+      .sort()
+      .map((key) => {
+        const p = profiles[key] as { label?: unknown };
+        return { id: key, ...(typeof p?.label === 'string' ? { label: p.label } : {}), sha256: profileSha(p), bytes: JSON.stringify(p).length };
+      });
+    return { status: 200, body: { profiles: list, limits: { bytes: MAX_PROFILE_BYTES, entries: MAX_ART_ENTRIES } }, headers: { ETag: contentETag(own.stored ?? null) } };
+  }
+  if (!ART_ID.test(id)) return fail(400, `'${id}' is not a definition id (lowercase letters, digits, dot, dash).`);
+  const existing = profiles[id];
+  const etag = existing === undefined ? '"absent"' : `"${profileSha(existing)}"`;
+  if (method === 'GET') return existing === undefined ? fail(404, `This hub has no profile '${id}' of its own.`) : { status: 200, body: existing, headers: { ETag: etag } };
+  if (method !== 'PUT' && method !== 'DELETE') return fail(405, `${method} is not something this address accepts.`, 'It answers GET, PUT and DELETE.');
+  const guard = checkIfMatch(ifMatch, etag, 'profile', id);
+  if (guard !== undefined) return guard;
+  const base: DrawingArtData = own.view ?? { src: SRC };
+  if (method === 'DELETE') {
+    if (existing === undefined) return fail(404, `This hub has no profile '${id}' of its own.`);
+    const { [id]: _gone, ...rest } = profiles;
+    const { profiles: _all, ...others } = base;
+    await writeOwnArt(docs, own.stored, { ...others, ...(Object.keys(rest).length === 0 ? {} : { profiles: rest }) });
+    return { status: 200, body: { removed: id } };
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return fail(400, 'Send the profile as a JSON object.');
+  if (JSON.stringify(body).length > MAX_PROFILE_BYTES) return fail(400, `The profile is larger than ${MAX_PROFILE_BYTES / 1024 / 1024} MiB.`, 'Join collinear segments and round the coordinates (0.05 mm is finer than the sheet prints).');
+  if (existing === undefined && Object.keys(profiles).length + ART_SECTIONS.filter((k) => k !== 'profiles').reduce((n, k) => n + Object.keys((base[k] as object | undefined) ?? {}).length, 0) >= MAX_ART_ENTRIES) {
+    return fail(400, `At most ${MAX_ART_ENTRIES} faces, plugs, profiles and cutaways in all.`);
+  }
+  const problems = drawingArtProblems({ profiles: { [id]: body } });
+  if (problems.length > 0) return fail(400, `The profile cannot be used: ${problems.join('; ')}.`);
+  await writeOwnArt(docs, own.stored, { src: SRC, ...base, profiles: { ...profiles, [id]: body } });
+  return { status: 200, body: { id, sha256: profileSha(body) }, headers: { ETag: `"${profileSha(body)}"` } };
 }

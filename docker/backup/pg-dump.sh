@@ -9,7 +9,8 @@
 # The connection is DATABASE_URL, or the file DATABASE_URL_FILE names: the
 # read-only role studio_ro (BYPASSRLS, SELECT only), whose URL the bootstrap
 # service writes. Beside each dump, <dump>.counts holds every table's row
-# count, which a restore and the weekly restore check compare against.
+# count, taken in the dump's own snapshot, which a restore and the weekly
+# restore check compare against.
 #
 # The weekly restore check (BACKUP_CHECK_DAY, 0-6 with 0 = Sunday; default 0)
 # restores the newest dump into a scratch database and compares the counts —
@@ -28,21 +29,49 @@ if [ -z "$url" ]; then
 fi
 mkdir -p "$out"
 
+# One transaction holds an exported snapshot while pg_dump (--snapshot) and the
+# row counts both read it: the counts are of exactly what the dump holds, even
+# while the app writes. Sets $snapshot (empty on failure); the session stays open
+# on fd 3/4 until close_snapshot (not called in a subshell: the session would end with it).
+open_snapshot() {
+  snapshot=""
+  coproc SNAP { psql -d "$url" -XAtq -v ON_ERROR_STOP=1; }
+  exec 3>&"${SNAP[1]}" 4<&"${SNAP[0]}"
+  echo "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();" >&3
+  read -r -t 30 snapshot <&4 || snapshot=""
+}
+close_snapshot() {
+  { echo "COMMIT;"; echo '\q'; } >&3 2>/dev/null || true
+  exec 3>&- 4<&-
+  wait "${SNAP_PID:-}" 2>/dev/null || true
+}
+
 dump() {
   local stamp file
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   file="$out/wirehub-$stamp.dump"
-  if pg_dump -d "$url" -Fc -f "$file.partial"; then
+  open_snapshot
+  if [ -z "$snapshot" ]; then
+    close_snapshot
+    rm -f "$file.partial"
+    echo "failed $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$out/dump.status"
+    echo "backup-dump: could not export a snapshot to dump from" >&2
+    return
+  fi
+  if pg_dump -d "$url" -Fc --snapshot="$snapshot" -f "$file.partial" \
+    && bash "$(dirname "$0")/pg-counts.sh" "$url" "$snapshot" > "$file.counts.partial"; then
+    close_snapshot
     mv -f "$file.partial" "$file"
-    bash "$(dirname "$0")/pg-counts.sh" "$url" > "$file.counts" || echo "backup-dump: could not count rows" >&2
+    mv -f "$file.counts.partial" "$file.counts"
     ln -sfn "$(basename "$file")" "$out/latest.dump"
     ln -sfn "$(basename "$file").counts" "$out/latest.dump.counts"
     echo "ok $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$out/dump.status"
     echo "backup-dump: wrote $(basename "$file") ($(stat -c %s "$file") bytes, $(wc -l < "$file.counts") tables counted)"
   else
-    rm -f "$file.partial"
+    close_snapshot
+    rm -f "$file.partial" "$file.counts.partial"
     echo "failed $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$out/dump.status"
-    echo "backup-dump: pg_dump failed" >&2
+    echo "backup-dump: pg_dump or the row counts failed" >&2
   fi
   # newest first; drop everything after the first $keep
   ls -1t "$out"/wirehub-*.dump 2>/dev/null | tail -n +"$((keep + 1))" | while read -r old; do rm -f "$old" "$old.counts"; done

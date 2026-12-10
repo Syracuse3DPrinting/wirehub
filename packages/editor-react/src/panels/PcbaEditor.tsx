@@ -19,7 +19,7 @@
  * read-only and says so.
  */
 
-import type { Db } from '@wirehub/model';
+import { LIFECYCLE_LABELS, LIFECYCLE_STATES, lifecycleOf, withLifecycle, type Db, type LifecycleState } from '@wirehub/model';
 import { IconInfoCircle } from '@tabler/icons-react';
 import { useMemo, type JSX } from 'react';
 
@@ -42,8 +42,13 @@ import { Field, FormSection, RowTools, SrcField } from './fields.tsx';
 import { MassFields, massOfExtra, withExtraMass } from './MassFields.tsx';
 import { Pick } from './Pick.tsx';
 import { PartNumberField } from './PartNumberField.tsx';
-import { Select } from '../ui/Select.tsx';
-import { STATUS_LABELS } from '../library-table.ts';
+import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
+
+/** Who fits a board's own connector (`IntegratedConnector.fitted`). */
+const FITTING_OPTIONS = [
+  { value: 'on-board', label: 'Connector comes fitted on the board' },
+  { value: 'separately', label: 'Fitted separately when the cable is built' },
+] as const;
 
 /** One copper path, read for a person: the pad end first. */
 export interface CopperPath {
@@ -144,8 +149,8 @@ function CopperPaths(props: { groups: CopperPathGroup[] }): JSX.Element {
   );
 }
 
-/** A board's production status (`PcbaDefinition.status`; absent = active, shown as Released). */
-const PCBA_STATUS_OPTIONS = (['active', 'development', 'legacy', 'retired'] as const).map((value) => ({ value, label: STATUS_LABELS[value] ?? value }));
+/** A board's lifecycle (`lifecycleOf`: its `lifecycle`, else its old `status`; absent = Released). */
+const PCBA_STATUS_OPTIONS = LIFECYCLE_STATES.map((value) => ({ value, label: LIFECYCLE_LABELS[value] }));
 
 export interface PcbaEditorProps {
   draft: PcbaDraft;
@@ -217,15 +222,22 @@ export function PcbaEditor(props: PcbaEditorProps): JSX.Element {
             options={values.pcbaBuilds}
             placeholder="Standard"
           />
+          <Field
+            label="Not fitted"
+            say="Reference designators this build leaves off (U3, R12, C7): its 3D model built from the board file, and its native 3D outputs, leave those parts out."
+            value={draft.unfitted}
+            onChange={(value) => set('unfitted', value)}
+            placeholder="none — every part fitted"
+            wide
+          />
           <label className="cs-field" title="Released: the revision production builds. A board read from its files starts in development until you release it.">
             <span>Status</span>
             <Select
               aria-label="Status"
-              value={typeof draft.extra?.['status'] === 'string' ? (draft.extra['status'] as string) : 'active'}
+              value={lifecycleOf(draft.extra ?? {})}
               onValueChange={(value) => {
-                // absent = released (active): releasing drops the field rather than writing the default
-                const { status: _old, ...rest } = draft.extra ?? {};
-                const extra = value === 'active' ? rest : { ...rest, status: value };
+                // the editor writes `lifecycle` and drops the old `status`
+                const extra = withLifecycle(draft.extra ?? {}, value as LifecycleState);
                 const { extra: _extra, ...base } = draft;
                 onChange(Object.keys(extra).length === 0 ? base : { ...base, extra });
               }}
@@ -367,7 +379,7 @@ export function PcbaEditor(props: PcbaEditorProps): JSX.Element {
 
       <FormSection
         title="Connectors soldered to the board"
-        say="A board sold with its connector already on it exposes that connector’s pins as terminals. The prefix is what they are called here: `j1` makes pin 15 into `j1.15`."
+        say="A board with a connector footprint exposes that connector’s pins as terminals. The prefix is what they are called here: `j1` makes pin 15 into `j1.15`. A connector the board arrives without is fitted separately: the BOM and the drawing list it as a part of its own."
         right={<span className="cs-count">{draft.integrated.length}</span>}
       >
         <table className="cs-rows">
@@ -375,6 +387,7 @@ export function PcbaEditor(props: PcbaEditorProps): JSX.Element {
             <tr>
               <th scope="col">Connector</th>
               <th scope="col">Called here</th>
+              <th scope="col">Fitted</th>
               <th scope="col">
                 <span className="cs-visually-hidden">Remove</span>
               </th>
@@ -384,24 +397,21 @@ export function PcbaEditor(props: PcbaEditorProps): JSX.Element {
             {draft.integrated.map((row, index) => (
               <tr key={index}>
                 <td>
-                  <select
-                    value={row.connectorDefId}
+                  <Select
+                    value={toNone(row.connectorDefId)}
                     aria-label={`soldered connector ${index + 1}`}
-                    onChange={(event) =>
+                    onValueChange={(value) =>
                       integrated({
                         type: 'update',
                         index,
-                        patch: { connectorDefId: event.target.value },
+                        patch: { connectorDefId: fromNone(value) },
                       })
                     }
-                  >
-                    <option value="">— pick a connector —</option>
-                    {props.db.connectors.map((connector) => (
-                      <option key={connector.id} value={connector.id}>
-                        {connector.id} — {connector.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: NONE, label: '— pick a connector —' },
+                      ...props.db.connectors.map((connector) => ({ value: connector.id, label: `${connector.id} — ${connector.label}` })),
+                    ]}
+                  />
                 </td>
                 <td>
                   <input
@@ -415,6 +425,19 @@ export function PcbaEditor(props: PcbaEditorProps): JSX.Element {
                         patch: { terminalPrefix: event.target.value },
                       })
                     }
+                  />
+                </td>
+                <td>
+                  <Select
+                    aria-label={`soldered connector ${index + 1} fitted`}
+                    value={row.fitted ?? 'on-board'}
+                    options={FITTING_OPTIONS}
+                    onValueChange={(value) => {
+                      // on the board is the default: choosing it drops the field
+                      const { fitted: _old, ...rest } = row;
+                      const next: IntegratedRow = value === 'separately' ? { ...rest, fitted: 'separately' } : rest;
+                      integrated({ type: 'set', rows: draft.integrated.map((r, i) => (i === index ? next : r)) });
+                    }}
                   />
                 </td>
                 <td>

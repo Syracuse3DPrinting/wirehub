@@ -5,7 +5,7 @@
  *   GET    /api/code-modules/browser         the browser entries the page should load (content-addressed, with integrity)
  *   GET    /api/code-modules/files/<sha>.mjs|.css   a loaded module's browser file (immutable)
  *   POST   /api/code-modules/<id>/enable     owner: trial-load, then enable (live, or at the next start)
- *   POST   /api/code-modules/<id>/disable    owner
+ *   POST   /api/code-modules/<id>/disable    owner (also a switchable built-in module: suppliers, fx-rates, standard-work)
  *   PUT    /api/code-modules/settings        owner: { allow }
  *   POST   /api/code-modules/keys            owner: pin a publisher key { key, label? }
  *   DELETE /api/code-modules/keys/<keyId>    owner
@@ -119,6 +119,8 @@ export async function handleCodeModulesRequest(request: { method: string; path: 
       apiVersion: MODULE_API_VERSION,
       allowed: { env, settings: settings.allow !== false, effective: env && settings.allow !== false },
       builtins: host.builtins,
+      switchable: host.switchable,
+      off: host.off(),
       supervised: deps.system?.supervised ?? false,
       generation: host.generation,
       modules: host.status(),
@@ -205,6 +207,16 @@ export async function handleCodeModulesRequest(request: { method: string; path: 
     if (method !== 'POST') return refuse(405, `${method} is not something this address accepts.`, 'It answers POST.');
     if (!isOwner(user)) return notOwner(`${verb} a code module`);
     await host.sync();
+    if (host.switchable.includes(id)) {
+      // a built-in an owner may switch off: the same choice a runtime module's is, no trial (it is the image's own code)
+      const failed = await writeSettings(deps, (s) => {
+        s.modules[id] = { enabled: verb === 'enable', by, on: now };
+      });
+      if (failed !== undefined) return failed;
+      await host.sync();
+      return json(200, { builtin: id, enabled: !host.off().includes(id), apply: 'live', changed: true });
+    }
+    if (host.builtins.includes(id)) return refuse(409, `${id} is built into this hub and always on.`);
     const status = host.status().find((s) => s.id === id);
     if (status === undefined) return refuse(404, `No code module '${id}' is installed.`, 'GET /api/code-modules lists them; install one as a pack.');
     if (verb === 'enable') {

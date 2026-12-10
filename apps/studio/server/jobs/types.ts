@@ -186,6 +186,20 @@ export interface JobService {
   cancel?: (id: string, by?: string) => Promise<JobRun | undefined>;
   /** the worker's last heartbeat (pg), for `GET /api/jobs` */
   worker?: () => Awaitable<WorkerBeat | undefined>;
+  /** files nothing names any more, waiting for the clean-up job (pg), for `GET /api/jobs/cleanup` */
+  cleanup?: () => Awaitable<CleanupPending | undefined>;
+}
+
+/** Files removed from the library (by a pack update, an edit) and not yet deleted by the clean-up job. */
+export interface CleanupPending {
+  count: number;
+  bytes: number;
+  marked: { count: number; bytes: number };
+  unmarked: { count: number; bytes: number };
+  earliestDeleteAt?: string;
+  retentionDays: number;
+  /** when the job next runs, from its schedule (absent when the schedule is not a daily time) */
+  nextRunAt?: string;
 }
 
 export interface WorkerBeat {

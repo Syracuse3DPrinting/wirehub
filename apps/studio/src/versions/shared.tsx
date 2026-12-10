@@ -38,7 +38,18 @@ export function useVersionListing(id: string | undefined): {
   return { listing: query.data, error: query.error === null ? undefined : query.error.message, refresh };
 }
 
-export type VersionFileWithArt = DesignVersionFile & { artworkChanged?: string[] };
+/** A design's saved version as people name it: its label (`revisionLabels`), else `Rev <n>`. */
+export function useRevName(design: string | undefined): (rev: number | string | undefined) => string {
+  const { listing } = useVersionListing(design);
+  return (rev) => listing?.revisions.find((r) => String(r.rev) === String(rev))?.label ?? `Rev ${String(rev)}`;
+}
+
+export function RevName({ design, rev }: { design: string | undefined; rev: number | string | undefined }): JSX.Element {
+  return <>{useRevName(design)(rev)}</>;
+}
+
+/** a revision as `GET …/versions/:rev` answers it: with the artwork changed since and its content tag (what an approval quotes) */
+export type VersionFileWithArt = DesignVersionFile & { artworkChanged?: string[]; versionTag?: string };
 
 export function useVersionFile(id: string, rev: number | undefined): {
   file: VersionFileWithArt | undefined;
@@ -86,6 +97,9 @@ const ACTION_LABEL: Record<VersionHistoryEntry['action'], string> = {
   submit: 'submitted for approval',
   approve: 'approved',
   reject: 'rejected',
+  release: 'released',
+  standing: 'marked',
+  target: 'marked as working target',
 };
 
 export function HistoryList(props: { history: VersionHistoryEntry[] }): JSX.Element {

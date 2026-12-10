@@ -14,7 +14,9 @@
  * (both backends). A change raises `product.changed` for each family it touches (webhooks).
  */
 
-import { deriveBomSheet } from '@wirehub/docs';
+import { createHash } from 'node:crypto';
+
+import { deriveBomSheet, type CostPricing } from '@wirehub/docs';
 import {
   findProduct,
   knownPartNumbers,
@@ -25,6 +27,7 @@ import {
   productIssues,
   splitProduct,
   suggestVariantNumber,
+  versionDb,
   type CableDesign,
   type Db,
   type ProductFamily,
@@ -35,7 +38,11 @@ import { withDesignLibrary } from './assemblies.ts';
 import { readAllDesigns } from './designs.ts';
 import { checkIfMatch, contentETag } from './etag.ts';
 import { partNumberSchemeOf } from './part-number-scheme.ts';
-import { workingStatus } from './versions.ts';
+import { childRevisionReader } from './item-structure.ts';
+import { designReleases } from './releases.ts';
+import type { Offer } from './sourcing/offers.ts';
+import { livePricing, pricingFromOffers } from './sourcing/pricing.ts';
+import { memoised } from './storage/read-memo.ts';
 import type { DomainEvent } from './webhooks/events.ts';
 
 export const PRODUCTS_PATH = 'data/products.json';
@@ -67,23 +74,38 @@ async function packOwners(deps: WorkbenchDeps): Promise<Map<string, string>> {
   return owners;
 }
 
-/** Each design's released revision: the approved one when approvals are on, else the latest saved. */
+/** Each design's released revision (`isReleased`, `releases.ts`). */
 export async function releasedOf(deps: WorkbenchDeps, designs: readonly CableDesign[]): Promise<Map<string, number | undefined>> {
-  const out = new Map<string, number | undefined>();
-  for (const d of designs) {
-    const status = await workingStatus(deps, d.id, d, { inputs: false });
-    out.set(d.id, status.approvals === true ? status.releasedRev : status.latestRev);
-  }
-  return out;
+  return (await releasesOf(deps, designs)).released;
 }
 
-/** Each design's cost roll-up for one cable (the BOM's), when anything in it is priced. */
-async function costsOf(deps: WorkbenchDeps, db: Db, designs: readonly CableDesign[]): Promise<Map<string, { total: number; currency?: string } | undefined>> {
-  const out = new Map<string, { total: number; currency?: string } | undefined>();
+/** Each design's released revision and its label. */
+async function releasesOf(deps: WorkbenchDeps, designs: readonly CableDesign[]): Promise<{ released: Map<string, number | undefined>; labels: Map<string, string | undefined> }> {
+  const released = new Map<string, number | undefined>();
+  const labels = new Map<string, string | undefined>();
+  for (const d of designs) {
+    const r = await designReleases(deps, deps.versions, d.id);
+    released.set(d.id, r.releasedRev);
+    labels.set(d.id, r.summaries.find((s) => s.rev === r.releasedRev)?.label);
+  }
+  return { released, labels };
+}
+
+/**
+ * Each design's cost roll-up for one cable (the BOM's, at planning prices), when anything in it is priced: of its released
+ * revision's content (its design and frozen definitions, as its BOM document prints it); a design with
+ * no released revision costs its working copy, said so (`basis: 'working'`).
+ */
+async function costsOf(deps: WorkbenchDeps, db: Db, designs: readonly CableDesign[], released: ReadonlyMap<string, number | undefined>, pricing: CostPricing): Promise<Map<string, { total: number; currency?: string; basis?: 'working' } | undefined>> {
+  const out = new Map<string, { total: number; currency?: string; basis?: 'working' } | undefined>();
   for (const d of designs) {
     try {
-      const cost = deriveBomSheet(d, await withDesignLibrary(deps, d, db)).cost;
-      out.set(d.id, cost === undefined ? undefined : { total: cost.total, ...(cost.currency === undefined ? {} : { currency: cost.currency }) });
+      const rev = released.get(d.id);
+      const file = rev === undefined ? undefined : await deps.versions?.read(d.id, rev);
+      const design = file === undefined ? d : { ...file.design, id: d.id };
+      const base = file === undefined ? db : versionDb(file.definitions, db);
+      const cost = deriveBomSheet(design, await withDesignLibrary(deps, design, base), { depictions: false, pricing }).cost;
+      out.set(d.id, cost === undefined ? undefined : { total: cost.total, ...(cost.currency === undefined ? {} : { currency: cost.currency }), ...(file === undefined ? { basis: 'working' as const } : {}) });
     } catch {
       out.set(d.id, undefined);
     }
@@ -91,12 +113,25 @@ async function costsOf(deps: WorkbenchDeps, db: Db, designs: readonly CableDesig
   return out;
 }
 
-async function context(deps: WorkbenchDeps, products: readonly ProductFamily[]): Promise<{ db: Db; designs: CableDesign[]; named: CableDesign[]; released: Map<string, number | undefined> }> {
+/** The assemblies a variant may name in place of a design. */
+const assembliesOf = (db: Db): Set<string> => new Set((db.items ?? []).filter((i) => i.type === 'assembly').map((i) => i.id));
+
+async function context(deps: WorkbenchDeps, products: readonly ProductFamily[]): Promise<{ db: Db; designs: CableDesign[]; named: CableDesign[]; released: Map<string, number | undefined>; releasedLabels: Map<string, string | undefined>; assemblyReleased: Map<string, { rev?: number; label?: string }> }> {
   const db = await deps.loadDb();
   const designs = await readAllDesigns(deps.designs);
   const wanted = new Set(products.flatMap((p) => p.variants.map((v) => v.design)));
   const named = designs.filter((d) => wanted.has(d.id));
-  return { db, designs, named, released: await releasedOf(deps, named) };
+  const r = await releasesOf(deps, named);
+  // a variant built as an assembly: the assembly's released revision, by the same rule as any item's
+  const assemblyReleased = new Map<string, { rev?: number; label?: string }>();
+  const revisionsOf = childRevisionReader(deps, db);
+  const known = assembliesOf(db);
+  for (const id of new Set(products.flatMap((p) => p.variants.map((v) => v.assembly ?? '')).filter((a) => known.has(a)))) {
+    const revs = await revisionsOf({ type: 'assembly', id });
+    const label = revs.revs.find((x) => x.rev === revs.released)?.label;
+    assemblyReleased.set(id, { ...(revs.released === undefined ? {} : { rev: revs.released }), ...(label === undefined ? {} : { label }) });
+  }
+  return { db, designs, named, released: r.released, releasedLabels: r.labels, assemblyReleased };
 }
 
 async function view(deps: WorkbenchDeps, products?: ProductFamily[]): Promise<{ body: Record<string, unknown>; etag: string }> {
@@ -111,7 +146,7 @@ async function view(deps: WorkbenchDeps, products?: ProductFamily[]): Promise<{ 
     body: {
       products: all.map((p) => ({ ...p, origin: owners.has(p.id) ? 'pack' : 'local', ...(owners.has(p.id) ? { pack: owners.get(p.id) } : {}) })),
       local,
-      issues: productIssues(all, { designs: ctx.designs, scheme, released: ctx.released }),
+      issues: productIssues(all, { designs: ctx.designs, scheme, released: ctx.released, assemblies: assembliesOf(ctx.db) }),
       etag,
     },
   };
@@ -155,24 +190,40 @@ async function productPage(deps: WorkbenchDeps, id: string): Promise<ApiResponse
   const product = findProduct(all, id);
   if (product === undefined) return fail(404, `There is no product '${id}'.`, 'GET /api/products lists them.');
   const ctx = await context(deps, [product]);
-  const costs = await costsOf(deps, ctx.db, ctx.named);
+  const costs = await costsOf(deps, ctx.db, ctx.named, ctx.released, await livePricing(deps.offers, new Date().toISOString().slice(0, 10)));
   const scheme = await partNumberSchemeOf(deps);
-  const rows = lineupRows([product], { designs: ctx.named, released: ctx.released, costs }, { retired: true });
+  const rows = lineupRows([product], { designs: ctx.named, released: ctx.released, releasedLabels: ctx.releasedLabels, assemblyReleased: ctx.assemblyReleased, costs }, { retired: true });
   return {
     status: 200,
     body: {
       product,
       rows,
-      issues: productIssues(all, { designs: ctx.designs, scheme, released: ctx.released }).filter((i) => i.where?.startsWith(`products/${id}`)),
+      issues: productIssues(all, { designs: ctx.designs, scheme, released: ctx.released, assemblies: assembliesOf(ctx.db) }).filter((i) => i.where?.startsWith(`products/${id}`)),
     },
   };
 }
 
+/** Today's pricing over the offers on file (as `livePricing`), and a key for both: the offers live outside the catalog. */
+async function todaysOffers(deps: WorkbenchDeps): Promise<{ pricing: CostPricing; key: string }> {
+  const today = new Date().toISOString().slice(0, 10);
+  let list: Offer[] = [];
+  try {
+    list = (await deps.offers?.list()) ?? [];
+  } catch {
+    list = [];
+  }
+  return { pricing: pricingFromOffers(list, today), key: createHash('sha256').update(`${today}\n${JSON.stringify(list)}`).digest('hex') };
+}
+
 async function lineup(deps: WorkbenchDeps, csv: boolean, retired: boolean): Promise<ApiResponse> {
-  const all = (await deps.loadDb()).products ?? [];
-  const ctx = await context(deps, all);
-  const costs = await costsOf(deps, ctx.db, ctx.named);
-  const rows = lineupRows(all, { designs: ctx.named, released: ctx.released, costs }, { retired });
+  const { pricing, key } = await todaysOffers(deps);
+  // the rows depend on the catalog and on the offers: the offers are part of the key
+  const rows = await memoised(deps, `lineup:${retired}:${key}`, async () => {
+    const all = (await deps.loadDb()).products ?? [];
+    const ctx = await context(deps, all);
+    const costs = await costsOf(deps, ctx.db, ctx.named, ctx.released, pricing);
+    return lineupRows(all, { designs: ctx.named, released: ctx.released, releasedLabels: ctx.releasedLabels, assemblyReleased: ctx.assemblyReleased, costs }, { retired });
+  });
   if (!csv) return { status: 200, body: { rows } };
   return { status: 200, body: null, bytes: new TextEncoder().encode(lineupCsv(rows)), contentType: 'text/csv; charset=utf-8', headers: { 'content-disposition': 'attachment; filename="lineup.csv"' } };
 }
@@ -188,7 +239,7 @@ export async function handleProductsRequest(method: string, parts: string[], pat
   const action = parts[3];
   if (id === undefined) {
     if (method === 'GET') {
-      const v = await view(deps);
+      const v = await memoised(deps, 'products', () => view(deps));
       return { status: 200, body: v.body, headers: { ETag: v.etag } };
     }
     if (method !== 'PUT') return fail(405, `${method} is not something this address accepts.`, 'It answers GET and PUT.');

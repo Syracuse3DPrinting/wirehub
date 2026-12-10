@@ -102,30 +102,32 @@ export async function writeScenario(backend: WriteBackend): Promise<{ log: strin
 
   // versions: save, unlock, edit (relocks), branch a draft
   const base = '/api/designs/de9-crossover/versions';
-  await call('save version', { method: 'POST', path: base, body: { note: 'first release' } }, 201);
-  await call('locked edit refused', { method: 'PUT', path: `${base}/0`, body: { design: saved.body } }, 409);
-  await call('unlock', { method: 'POST', path: `${base}/0/unlock`, body: { reason: 'fix a note' } }, 200);
-  await call('edit version', { method: 'PUT', path: `${base}/0`, body: { design: { ...(saved.body as object), notes: ['contract note'] } } }, 200);
-  await call('save rev 1', { method: 'POST', path: base, body: { note: 'second' } }, 201);
+  await call('save version', { method: 'POST', path: base, body: { note: 'first release' }, headers: { 'if-match': '*' } }, 201);
+  const rev0 = await call('read rev 0', { method: 'GET', path: `${base}/0` }, 200);
+  await call('locked edit refused', { method: 'PUT', path: `${base}/0`, body: { design: saved.body }, headers: { 'if-match': etag(rev0) } }, 409);
+  await call('unlock unquoted', { method: 'POST', path: `${base}/0/unlock`, body: { reason: 'fix a note' } }, 428);
+  const unlocked = await call('unlock', { method: 'POST', path: `${base}/0/unlock`, body: { reason: 'fix a note' }, headers: { 'if-match': etag(rev0) } }, 200);
+  await call('edit version', { method: 'PUT', path: `${base}/0`, body: { design: { ...(saved.body as object), notes: ['contract note'] } }, headers: { 'if-match': etag(unlocked) } }, 200);
+  await call('save rev 1', { method: 'POST', path: base, body: { note: 'second' }, headers: { 'if-match': '*' } }, 201);
   await call('branch', { method: 'POST', path: `${base}/0/branch`, body: { confirm: 0, reason: 'try the first again' } }, 200);
   await call('versions list', { method: 'GET', path: base }, 200);
-  // release approvals (cs-5k1.11): off, then on through the engineering settings; submit, reject, resubmit, approve
+  // release approvals (cs-5k1.11): off, then on through the engineering settings (one person here, so self-approval on); submit, reject, resubmit, approve
   await call('approval off', { method: 'POST', path: `${base}/1/submit`, body: { comment: 'early' } }, 409);
   const engineering = await call('read engineering', { method: 'GET', path: '/api/settings/engineering' }, 200);
-  await call('save engineering', { method: 'PUT', path: '/api/settings/engineering', body: { testDefaults: { isolationVolts: 250 }, electrical: { maxDropV: 0.4 }, approvals: { enabled: true, approverRoles: ['owner', 'editor'] } }, headers: { 'if-match': etag(engineering) } }, 200);
+  await call('save engineering', { method: 'PUT', path: '/api/settings/engineering', body: { testDefaults: { isolationVolts: 250 }, electrical: { maxDropV: 0.4 }, approvals: { enabled: true, approverRoles: ['owner', 'editor'], selfApproval: true } }, headers: { 'if-match': etag(engineering) } }, 200);
   await call('submit', { method: 'POST', path: `${base}/1/submit`, body: { comment: 'ready for review' } }, 200);
   await call('reject', { method: 'POST', path: `${base}/1/reject`, body: { comment: 'note is wrong' } }, 200);
   await call('resubmit', { method: 'POST', path: `${base}/1/submit`, body: { comment: 'note fixed' } }, 200);
-  await call('approve', { method: 'POST', path: `${base}/1/approve`, body: { comment: 'checked' } }, 200);
+  await call('approve', { method: 'POST', path: `${base}/1/approve`, body: { comment: 'checked' }, headers: { 'if-match': '*' } }, 200);
   await call('approved listing', { method: 'GET', path: base }, 200);
 
   // sub-assemblies (cs-5k1.9): where used, a refused delete, a version freezing its leads to their approved revision
   await call('used in', { method: 'GET', path: '/api/designs/dc-pigtail-lead/used-in' }, 200);
   await call('delete a placed lead', { method: 'DELETE', path: '/api/designs/dc-pigtail-lead', body: { confirm: 'dc-pigtail-lead' } }, 409);
-  await call('save lead version', { method: 'POST', path: '/api/designs/dc-pigtail-lead/versions', body: { note: 'lead released' } }, 201);
+  await call('save lead version', { method: 'POST', path: '/api/designs/dc-pigtail-lead/versions', body: { note: 'lead released' }, headers: { 'if-match': '*' } }, 201);
   await call('submit lead', { method: 'POST', path: '/api/designs/dc-pigtail-lead/versions/0/submit', body: { comment: 'ready' } }, 200);
-  await call('approve lead', { method: 'POST', path: '/api/designs/dc-pigtail-lead/versions/0/approve', body: { comment: 'checked' } }, 200);
-  await call('save Y version', { method: 'POST', path: '/api/designs/dc-y-from-leads/versions', body: { note: 'Y released' } }, 201);
+  await call('approve lead', { method: 'POST', path: '/api/designs/dc-pigtail-lead/versions/0/approve', body: { comment: 'checked' }, headers: { 'if-match': '*' } }, 200);
+  await call('save Y version', { method: 'POST', path: '/api/designs/dc-y-from-leads/versions', body: { note: 'Y released' }, headers: { 'if-match': '*' } }, 201);
   await call('Y frozen', { method: 'GET', path: '/api/designs/dc-y-from-leads/versions/0' }, 200);
   await call('library', { method: 'GET', path: '/api/assemblies?designs=dc-y-from-leads' }, 200);
   await call('Y BOM at its revision', { method: 'GET', path: '/api/designs/dc-y-from-leads/exports/bom.csv?rev=0' }, 200);

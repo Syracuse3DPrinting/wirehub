@@ -31,7 +31,7 @@
  * strings of at most 64 characters. Pure and deterministic.
  */
 
-import { PN_KINDS, type KnownPartNumber, type PartNumberScheme, type PnIssue, type PnKind, type PnSubject, type PnSuggestion } from './part-numbers.ts';
+import { PN_KINDS, isPnKind, type KnownPartNumber, type PartNumberScheme, type PnIssue, type PnKind, type PnSubject, type PnSuggestion } from './part-numbers.ts';
 
 /* ------------------------------------------------------------------ *
  * The definition
@@ -292,8 +292,8 @@ export function declarativeSchemeProblems(json: unknown): string[] {
           const key = v['value'].toUpperCase();
           if (seen.has(key)) problems.push(`${id}: the value '${v['value']}' is listed twice`);
           seen.add(key);
-          if (v['kinds'] !== undefined && (!Array.isArray(v['kinds']) || v['kinds'].some((k) => !(PN_KINDS as readonly unknown[]).includes(k)))) {
-            problems.push(`${id}: kinds of '${v['value']}' must be among ${PN_KINDS.join(', ')}`);
+          if (v['kinds'] !== undefined && (!Array.isArray(v['kinds']) || v['kinds'].some((k) => !isPnKind(k)))) {
+            problems.push(`${id}: kinds of '${v['value']}' must be part-number kinds (${PN_KINDS.join(', ')}, or a custom item type's)`);
           }
         }
         if (raw['default'] !== undefined && !seen.has(String(raw['default']).toUpperCase())) problems.push(`${id}: the default '${String(raw['default'])}' is not one of its values`);
@@ -366,7 +366,7 @@ export function declarativeSchemeProblems(json: unknown): string[] {
         }
       }
       if (raw['optional'] !== undefined && typeof raw['optional'] !== 'boolean') problems.push(`${id}: optional is true or false`);
-      if (raw['kinds'] !== undefined && (!Array.isArray(raw['kinds']) || raw['kinds'].some((k) => !(PN_KINDS as readonly unknown[]).includes(k)))) problems.push(`${id}: kinds must be among ${PN_KINDS.join(', ')}`);
+      if (raw['kinds'] !== undefined && (!Array.isArray(raw['kinds']) || raw['kinds'].some((k) => !isPnKind(k)))) problems.push(`${id}: kinds must be part-number kinds (${PN_KINDS.join(', ')}, or a custom item type's)`);
     } else {
       problems.push(`${id}: type must be choice, counter or variant`);
     }

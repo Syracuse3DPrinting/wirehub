@@ -296,10 +296,9 @@ export function treeWorkbenchDeps(tree: CatalogTree, options: { orgId: string; b
       ...pgDefinitionStore(context),
       write: (kind, records) => {
         const c = tree.catalog;
-        const stored =
-          kind === 'connectors'
-            ? (records as ConnectorDefinition[]).map((r) => decomposeConnector(r, { bodies: c.loadBodies(), interfaces: c.loadInterfaces(), vocab: c.loadVocab() }))
-            : records;
+        // the library is parsed once per write, not once per record (the catalog over the tree re-reads files on every call)
+        const library = kind === 'connectors' ? { bodies: c.loadBodies(), interfaces: c.loadInterfaces(), vocab: c.loadVocab() } : undefined;
+        const stored = library !== undefined ? (records as ConnectorDefinition[]).map((r) => decomposeConnector(r, library)) : records;
         return { changed: tree.writeJson(`data/${kind}.json`, stored as DefinitionRecord[]) };
       },
     },

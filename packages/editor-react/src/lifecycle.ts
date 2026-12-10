@@ -18,7 +18,7 @@
  *   without guessing from the id it happened to pass in.
  */
 
-import type { CableDesign } from '@wirehub/model';
+import { withLifecycle, type CableDesign } from '@wirehub/model';
 
 import {
   blankDesign,
@@ -207,10 +207,10 @@ export async function renameDesign(
 
 /** Retire: a design with saved versions is kept, marked out of use. Saves the design as it stands. */
 export async function retireDesign(adapter: PersistenceAdapter, design: CableDesign): Promise<LifecycleResult> {
-  return settle(await adapter.save({ ...design, status: 'retired' }), (saved) => ({
+  return settle(await adapter.save(withLifecycle(design, 'obsolete')), (saved) => ({
     ok: true,
     change: { kind: 'saved', design: saved },
-    status: 'retired',
+    status: 'marked obsolete',
   }));
 }
 

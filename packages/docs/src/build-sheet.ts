@@ -27,13 +27,14 @@ import type { CableDesign, Db, KnownPartNumber, PartNumberScheme } from '@wirehu
 import type { DepictionSource } from '@wirehub/render-svg';
 
 import { headerFrame, type DocumentFacts } from './bench/header.ts';
-import type { PaperId, TitleBlockStandard } from './frame/index.ts';
+import type { PaperId, TitleBlockLayoutId } from './frame/index.ts';
 import { sheetHeaderOf } from './bom-sheet.ts';
 import { standaloneDocument } from './standalone.ts';
 import type { TestParameters } from './exports/test-params.ts';
 import { benchSheetBody, type BenchSheetOptions } from './bench/render.ts';
 import type { DrawingMeta } from './drawing/model.ts';
 import type { GroundLanding } from './landings.ts';
+import type { CostPricing } from './cost.ts';
 
 /* ------------------------------------------------------------------ *
  * Options
@@ -54,8 +55,8 @@ export interface DocumentIdentity {
 export interface SheetOptions {
   /** the paper (`frame/paper.ts`): A4 by default, or the organisation's setting — the `@page` size and the frame */
   paper?: PaperId;
-  /** the title-block layout (`ansi` or `iso`); default: the organisation's setting, else the paper's convention */
-  titleBlock?: TitleBlockStandard;
+  /** the title-block layout (`ansi`, `iso` or `studio`), for this render; default: the organisation's setting (its studio block first), else the paper's convention */
+  titleBlock?: TitleBlockLayoutId;
   /** who checked the document, for the title block (the approver, when approvals are on) */
   checked?: string;
   /** override the sheet title (defaults to `design.label`) */
@@ -96,6 +97,8 @@ export interface BuildSheetOptions extends SheetOptions {
   explode?: boolean;
   /** cables in the build: the BOM's quantity breaks are read at this (default 1) */
   buildQty?: number;
+  /** planning prices for the BOM's cost (`CostPricing`): live documents only */
+  pricing?: CostPricing;
 }
 
 /* ------------------------------------------------------------------ *
@@ -175,6 +178,7 @@ export function benchOptions(options: BuildSheetOptions): BenchSheetOptions {
     ...(options.testDefaults === undefined ? {} : { testDefaults: options.testDefaults }),
     ...(options.explode === undefined ? {} : { explode: options.explode }),
     ...(options.buildQty === undefined ? {} : { buildQty: options.buildQty }),
+    ...(options.pricing === undefined ? {} : { pricing: options.pricing }),
   };
 }
 

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CableEditor } from '../src/CableEditor.tsx';
 import type { AssembliesAdapter } from '../src/assemblies.ts';
+import { choose } from './choose.ts';
 import { loadDbFromDisk, loadDesignFromDisk } from './fixture.ts';
 
 const db: Db = loadDbFromDisk();
@@ -78,9 +79,9 @@ describe('a sub-assembly on the canvas', () => {
     await waitFor(() => expect(container.querySelector('[data-terminal="lead-1:j1:1"]')).not.toBeNull());
     fireEvent.click(container.querySelector('.cs-node-subassembly .cs-node-head')!);
     await waitFor(() => expect(screen.getByLabelText('pinned version')).toBeTruthy());
-    fireEvent.click(screen.getByText('open dc-pigtail-lead in its own editor'));
+    fireEvent.click(screen.getByTitle(/^open .+ in its own editor \(dc-pigtail-lead\)$/));
     expect(onOpenDesign).toHaveBeenCalledWith('dc-pigtail-lead');
-    fireEvent.change(screen.getByLabelText('pinned version'), { target: { value: '1' } });
+    await choose('pinned version', /^Rev 1/);
     await waitFor(() => expect(onDesignChange).toHaveBeenCalled());
     const pinned = onDesignChange.mock.calls.at(-1)![0];
     expect(pinned.instances.subassemblies[0]).toMatchObject({ id: 'lead-1', rev: 1 });

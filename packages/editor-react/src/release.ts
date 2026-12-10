@@ -33,6 +33,18 @@ export interface DocumentRelease {
    * server render does. Absent: approvals are off.
    */
   approvals?: (rev: number) => { approval?: PrintedApproval } | undefined;
+  /** a saved revision's label as its title block prints it (`Rev 3` → `3`); absent: its number */
+  labels?: (rev: number) => string | undefined;
+  /** a saved revision's recorded release (approvals off), so the preview prints RELEASED as the server does */
+  released?: (rev: number) => { by: string; at: string } | undefined;
+  /** a saved revision released before sheets printed the drawing's own revision in REV: it keeps its design label there */
+  legacyRev?: (rev: number) => boolean;
+  /** a saved revision released before the documents spelled it mold: its sheets keep "mould", as the server prints them */
+  legacyMould?: (rev: number) => boolean;
+  /** a saved revision released before drawings carried the assembly illustration: its drawing stays one sheet */
+  legacyAssembly?: (rev: number) => boolean;
+  /** a saved revision released before the three-band drawing: its drawing and BOM keep the layout they were released with */
+  legacyLayout?: (rev: number) => 'before-bands' | 'bands-1' | 'bands-2' | 'bands-3' | 'bands-4' | 'bands-5' | 'bands-6' | 'bands-7' | undefined;
   load: (rev: number) => Promise<{ design: CableDesign; db: Db; depictions?: DepictionSource } | undefined>;
 }
 
@@ -47,9 +59,9 @@ export function defaultDocumentTarget(release: DocumentRelease | undefined): Doc
   return latest ?? 'working';
 }
 
-/** The title-block revision for a target: the saved number, or a dash for the working copy. */
-export function targetRevision(target: DocumentTarget): string {
-  return target === 'working' ? '—' : String(target);
+/** The title-block revision for a target: the saved revision's label (else its number), or a dash for the working copy. */
+export function targetRevision(target: DocumentTarget, release?: Pick<DocumentRelease, 'labels'>): string {
+  return target === 'working' ? '—' : (release?.labels?.(target) ?? String(target));
 }
 
 /** The drawing's revision table for a target: the saved revisions up to it, a working copy as its own row. */
@@ -58,7 +70,11 @@ export function revisionTable(release: DocumentRelease | undefined, target: Docu
   const known = new Map((release.rows ?? []).map((r) => [r.rev, r]));
   const rows = release.revisions
     .filter((n) => target === 'working' || n <= target)
-    .map((n) => known.get(String(n)) ?? { rev: String(n), description: `Revision ${n}` });
+    .map((n) => {
+      const row = known.get(String(n)) ?? { rev: String(n), description: `Revision ${n}` };
+      const label = release.labels?.(n);
+      return label === undefined ? row : { ...row, rev: label };
+    });
   return target === 'working' ? [...rows, { rev: '—', description: 'Working copy, not released' }] : rows;
 }
 

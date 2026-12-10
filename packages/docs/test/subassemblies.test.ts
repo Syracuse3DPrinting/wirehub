@@ -10,7 +10,9 @@ import {
   deriveBom,
   deriveBomSheet,
   deriveContinuityExport,
+  deriveDrawing,
   deriveTestSpec,
+  renderDrawingSheet,
   renderBuildSheet,
   unaccountedInstances,
 } from '../src/index.ts';
@@ -89,6 +91,67 @@ describe('the build sheet', () => {
     const md = buildSheetMarkdown(y(), db);
     expect(md).toContain('### Sub-assemblies — build each to its own sheet first');
     expect(md).toContain('build sheet of dc-pigtail-lead, working copy (not frozen)');
+  });
+});
+
+describe('the drawing sheet', () => {
+  /** synthetic: a 2-core run from a terminal block onto a pigtail lead's flying ends, black jointed to a pin the block lacks */
+  const extension = (): CableDesign =>
+    ({
+      schemaVersion: 5,
+      id: 'synthetic-extension',
+      label: 'Synthetic extension onto a pigtail lead',
+      instances: {
+        connectors: [{ id: 'j1', def: 'terminal-block-4' }],
+        segments: [{ id: 'w1', def: 'dc-2core-24awg', lengthMm: 1000 }],
+        components: [],
+        pcbas: [],
+        subassemblies: [{ id: 'lead-1', def: 'dc-pigtail-lead', rev: 3 }],
+      },
+      joints: [
+        { a: { instance: 'j1', terminal: '1' }, b: { instance: 'w1', terminal: 'red', end: 'a' } },
+        { a: { instance: 'j1', terminal: '9' }, b: { instance: 'w1', terminal: 'black', end: 'a' } },
+        { a: { instance: 'w1', terminal: 'red', end: 'b' }, b: { instance: 'lead-1', terminal: 'w1@b:red' } },
+        { a: { instance: 'w1', terminal: 'black', end: 'b' }, b: { instance: 'lead-1', terminal: 'w1@b:black' } },
+      ],
+      src: 'synthetic example',
+    }) as CableDesign;
+  const lead = { ...loadDesign('dc-pigtail-lead'), productRef: 'CBL-00042' };
+  const file = createVersion({ design: lead, db: live, rev: 3, at: '2026-10-05T00:00:00.000Z', by: 'tester', note: 'released' });
+  const pinned = withAssemblies(live, {
+    working: [...loadDesigns().filter((d) => d.id !== lead.id), lead],
+    versions: [{ designId: lead.id, rev: 3, released: true, design: file.design, definitions: file.definitions }],
+  });
+
+  it('gives a placed sub-assembly its own BOM line and names it at the ends that land on it', () => {
+    const drawing = deriveDrawing(extension(), pinned);
+    expect(drawing.bom.at(-1)).toMatchObject({ reference: 'LEAD-1', material: 'CBL-00042, Rev 3', qty: '1' });
+    expect(drawing.rows.map((r) => r.right)).toEqual(['LEAD-1 w1@b:red', 'LEAD-1 w1@b:black']);
+    expect(drawing.boardEnds.b).toBe('LEAD-1');
+  });
+
+  it('prints a joint to a missing pin as an error endpoint and the graph issue as a caveat on the sheet', () => {
+    const drawing = deriveDrawing(extension(), pinned);
+    expect(drawing.rows[1]).toMatchObject({ left: 'ERROR P1 pin 9: no such pin', errors: ['left'] });
+    expect(drawing.caveats[0]).toMatch(/^Error: .*no pin '9'/);
+    const svg = renderDrawingSheet(extension(), pinned, { fragment: true });
+    expect(svg).toContain('CHECK:');
+    expect(svg).toContain('ERROR P1 pin 9: no such pin');
+  });
+  it('draws no cable for a design with no cable segment: its joints are listed instead of NC ends', () => {
+    const drawing = deriveDrawing(y(), db);
+    expect(drawing.rows).toEqual([]);
+    expect(drawing.connections).toEqual([
+      { from: 'P1 pin 1', to: ['LEAD-1 w1@b:red', 'LEAD-2 w1@b:red'], note: '+V to both leads' },
+      { from: 'P1 pin 2', to: ['LEAD-1 w1@b:black', 'LEAD-2 w1@b:black'], note: '0 V to both leads' },
+    ]);
+    const svg = renderDrawingSheet(y(), db, { fragment: true });
+    expect(svg).toContain('NO CABLE SEGMENT');
+    expect(svg).not.toMatch(/>NC</);
+    // its connector's solder side is still drawn, the joined pins filled
+    expect(drawing.faces.a?.port.designator).toBe('P1');
+    expect(Object.entries(drawing.faces.a!.pins).filter(([, s]) => s.kind !== 'unused').map(([id]) => id)).toEqual(['1', '2']);
+    expect(svg).toContain('class="ra-face"');
   });
 });
 

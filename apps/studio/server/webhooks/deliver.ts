@@ -13,7 +13,8 @@
  * - any other answer (a 4xx the receiver means, a redirect): the job fails at once;
  * - a subscription with no secret never sends unsigned: the job fails.
  *
- * Redirects are not followed (a receiver cannot bounce a delivery to another address).
+ * Redirects are not followed (a receiver cannot bounce a delivery to another address),
+ * and a delivery never goes to the server's own or internal addresses (`target-guard.ts`).
  */
 
 import { randomUUID } from 'node:crypto';
@@ -23,6 +24,7 @@ import type { RuntimeSettings } from '../runtime-settings.ts';
 import type { DocStore } from '../storage/doc-store.ts';
 import { SIGNATURE_HEADER, signBody } from './signature.ts';
 import { readSecret, readSubscriptions } from './subscriptions.ts';
+import { guardedPost, targetProblem } from './target-guard.ts';
 
 export const MAX_ATTEMPTS = 6;
 /** the wait before attempt 2, 3 … (seconds): 30 s, 2 min, 10 min, 1 h, 6 h */
@@ -48,7 +50,10 @@ export interface DeliverOptions {
   docs: () => DocStore | undefined;
   settings: () => RuntimeSettings | undefined;
   jobs: () => JobService | undefined;
+  /** a stand-in for the network (tests): the address as written is still checked, its DNS answers are not */
   fetch?: typeof fetch;
+  /** the owner's opt-in to receivers on private addresses (`WIREHUB_WEBHOOK_ALLOW_PRIVATE`); default off */
+  allowPrivate?: () => boolean;
   /** the retry waits in seconds; default `DEFAULT_BACKOFF_SECONDS`, or `WIREHUB_WEBHOOK_BACKOFF` */
   backoffSeconds?: () => readonly number[];
   now?: () => Date;
@@ -83,30 +88,31 @@ export async function runWebhookJob(context: JobContext, options: DeliverOptions
   if (Buffer.byteLength(body) > MAX_BODY_BYTES) throw new Error(`The payload is larger than ${MAX_BODY_BYTES / 1024} KiB, so it was not sent.`);
 
   const now = options.now ?? (() => new Date());
-  const doFetch = options.fetch ?? fetch;
+  const allowPrivate = options.allowPrivate?.() === true;
+  // never one of the server's own or internal addresses (target-guard.ts): checked as written here, and on the
+  // network every resolved address too, the connection going to the address that was checked; not retried
+  const refused = targetProblem(new URL(subscription.url), allowPrivate);
+  if (refused !== undefined) throw new Error(`Not sent: ${refused}.`);
   const started = Date.now();
   let status: number | undefined;
   let failure: string | undefined;
   try {
-    const response = await doFetch(subscription.url, {
-      method: 'POST',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: {
-        'content-type': 'application/json',
-        'user-agent': 'WireHub-Webhook/1',
-        'x-wirehub-event': req.type,
-        'x-wirehub-event-id': req.eventId,
-        'x-wirehub-delivery': req.deliveryId,
-        [SIGNATURE_HEADER]: signBody(secret, body, Math.floor(now().getTime() / 1000)),
-      },
-      body,
-    });
+    const headers = {
+      'content-type': 'application/json',
+      'user-agent': 'WireHub-Webhook/1',
+      'x-wirehub-event': req.type,
+      'x-wirehub-event-id': req.eventId,
+      'x-wirehub-delivery': req.deliveryId,
+      [SIGNATURE_HEADER]: signBody(secret, body, Math.floor(now().getTime() / 1000)),
+    };
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    const response = options.fetch !== undefined ? await options.fetch(subscription.url, { method: 'POST', redirect: 'manual', signal, headers, body }) : await guardedPost(subscription.url, { headers, body, signal, allowPrivate });
     status = response.status;
     // drain, so the connection is released
-    await response.arrayBuffer().catch(() => undefined);
+    if ('arrayBuffer' in response) await response.arrayBuffer().catch(() => undefined);
     if (response.status < 200 || response.status >= 300) failure = `The receiver answered ${response.status}.`;
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EWEBHOOKTARGET') throw new Error(`Not sent: ${(error as Error).message}.`);
     failure = `The receiver was not reached (${error instanceof Error ? error.message : String(error)}).`;
   }
   const ms = Date.now() - started;

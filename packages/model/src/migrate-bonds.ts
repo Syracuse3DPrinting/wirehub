@@ -38,6 +38,7 @@ import {
   type SegmentInstance,
   type TerminalRef,
 } from './model.ts';
+import { schemaVersionFor } from './body.ts';
 import { isFullyBonded, isScreenPath } from './bonds.ts';
 import { regroupPigtailsByFace } from './ground-faces.ts';
 import { deriveNets } from './nets.ts';
@@ -434,7 +435,8 @@ export function migrateShieldBonds(input: CableDesign, db: Db): BondMigrationRes
     else joints.push(...replacement);
   });
   design.joints = joints;
-  design.schemaVersion = CURRENT_SCHEMA_VERSION;
+  // the version the migrated body needs (bonds keep v6, sub-assemblies v5), never lower than it was
+  design.schemaVersion = Math.max(input.schemaVersion ?? CURRENT_SCHEMA_VERSION, schemaVersionFor(design)) as CableDesign['schemaVersion'];
   report.jointsAfter = joints.length;
 
   // 5 · the port-level net partition must not split

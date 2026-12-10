@@ -1,9 +1,8 @@
 # Standard work
 
-An optional MIT module for operation-time estimates. It is not registered in the
-default Studio manifest and ships no factory timing values. Install a signed
-runtime bundle and enable it explicitly, or add it to your deployment's module
-manifest (`docs/modules.md`). The inspector editing capability requires module API 1.4 or newer.
+An MIT module for operation-time estimates, built into the default image (an
+owner can switch it off in Extensions › Installed). It ships no factory timing
+values and does nothing until a person records an operation table.
 
 The cable's Documents panel holds a table of operator-supplied times and sources. Each
 operation has an explicit quantity and a `per-cable` or `per-batch` basis. Missing

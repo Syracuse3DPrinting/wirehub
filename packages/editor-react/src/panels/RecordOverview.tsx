@@ -6,6 +6,8 @@
  * board, a shell or a wire stock, so nothing has to be looked for twice.
  */
 
+import { IconFileText } from '@tabler/icons-react';
+import type { CadSource, VendorDoc } from '@wirehub/model';
 import { useState, type JSX, type ReactNode } from 'react';
 
 import { classes } from '../context.ts';
@@ -25,7 +27,8 @@ export interface RecordAction {
 export function RecordHead(props: {
   row?: LibraryRow;
   title: string;
-  noun: string;
+  /** the kind, said only where nothing else says it (a new record) */
+  noun?: string;
   id?: string;
   chips?: ReactNode;
   actions: readonly RecordAction[];
@@ -41,7 +44,7 @@ export function RecordHead(props: {
           </span>
         )}
         <h2 {...(props.id === undefined ? {} : { title: props.id })}>{props.title}</h2>
-        <span className="cs-chip">{props.noun}</span>
+        {props.noun === undefined ? null : <span className="cs-chip">{props.noun}</span>}
         {(props.row?.flags ?? []).map((flag) => (
           <span key={flag} className={classes('cs-lt-flag', `is-${flag.toLowerCase()}`)}>
             {flag}
@@ -72,12 +75,15 @@ export function RecordHead(props: {
 
 /**
  * The record's facts, in the table's column order — same order on every kind.
- * The name and PN are the head's; the id is the title's tooltip. `used`
- * overrides the Used cell with the where-used count, so the page shows one
- * number. `quiet`: no warnings the viewer cannot act on (a read-only record).
+ * What the head says (PN, name, lifecycle, revision) and the Where used tab's
+ * count are not repeated; the id is the title's tooltip. `quiet`: no warnings
+ * the viewer cannot act on (a read-only record).
  */
+/** columns the record head (or a tab's count) already shows */
+const HEAD_FACTS: ReadonlySet<string> = new Set(['name', 'flags', 'pn', 'id', 'status', 'rev', 'released', 'used']);
+
 export function PropertiesGrid(props: { row: LibraryRow; columns: readonly LibraryColumn[]; used?: number; quiet?: boolean }): JSX.Element {
-  const shown = props.columns.filter((c) => c.id !== 'name' && c.id !== 'flags' && c.id !== 'pn' && c.id !== 'id');
+  const shown = props.columns.filter((c) => !HEAD_FACTS.has(c.id));
   return (
     <section className="cs-record-section" aria-label="properties">
       <dl className="cs-props-grid">
@@ -212,11 +218,56 @@ export function WhereUsed(props: {
   );
 }
 
+/**
+ * The manufacturer's own documents a record links (`vendorDocs`: a CAD publish's drawing, a
+ * datasheet): each by name, opened in-app from the asset store (`href`), with its source note.
+ * Read-only here; nothing renders when the record links none.
+ */
+export function VendorDocsBlock({ docs, href }: { docs: readonly VendorDoc[] | undefined; href?: (asset: string) => string }): JSX.Element | null {
+  if (docs === undefined || docs.length === 0) return null;
+  return (
+    <Section id="vendor-docs" title="Vendor documents" summary={docs.length} testId="vendor-docs">
+      <ul className="cs-wb-docs">
+        {docs.map((doc) => (
+          <li key={doc.asset}>
+            <IconFileText size={14} stroke={1.75} aria-hidden="true" />
+            {href === undefined ? (
+              <span title={doc.src}>{doc.label}</span>
+            ) : (
+              <a href={href(doc.asset)} target="_blank" rel="noopener noreferrer" title={doc.src}>
+                {doc.label}
+              </a>
+            )}
+            <span className="cs-wb-doc-src" title={doc.src}>
+              {doc.src}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
 /** Where the record's values come from — collapsed; the catalog's `src`. */
 export function SourceBlock({ src }: { src: string }): JSX.Element {
   return (
     <Section id="reference" title="Reference" defaultOpen={false} className="cs-record-src" {...(src === '' ? { summary: '—' } : {})}>
       {src === '' ? null : <p>{src}</p>}
     </Section>
+  );
+}
+
+/** "Published from <system> <revision>": a record a CAD tool published (`docs/cad-publish.md`), with the link back. */
+export function CadSourceLine({ source }: { source: CadSource }): JSX.Element {
+  const revision = source.revisionLabel ?? source.revision;
+  return (
+    <p className="cs-small cs-record-cad" data-testid="record-cad-source" title={`${source.project} / ${source.item}, published ${source.publishedAt.slice(0, 10)}${source.reviewedBy === undefined ? '' : `, reviewed by ${source.reviewedBy}`}`}>
+      Published from {source.system}{' '}
+      {source.url === undefined ? revision : (
+        <a href={source.url} target="_blank" rel="noopener noreferrer">
+          {revision}
+        </a>
+      )}
+    </p>
   );
 }

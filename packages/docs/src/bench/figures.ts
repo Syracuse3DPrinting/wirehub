@@ -17,6 +17,7 @@
  * its label — so nothing on these sheets connects nothing.
  */
 
+import { spell } from '@wirehub/model';
 import { endName } from '@wirehub/model';
 import {
   boardFaces,
@@ -31,7 +32,7 @@ import type { BoardPart } from '@wirehub/catalog';
 
 import { faceArtMarkup } from '../drawing/render.ts';
 import type { FaceArt, FaceBridge, PinState } from '../drawing/index.ts';
-import { escapeHtml } from '../text.ts';
+import { compareStrings, escapeHtml } from '../text.ts';
 import type { BoardFace, Landing, SegmentEnd, StripRow, Termination } from './model.ts';
 
 /* ------------------------------------------------------------------ *
@@ -269,7 +270,7 @@ export function boardFigure(term: Termination, source: DepictionSource | undefin
   return {
     svg: svgDoc(FIG_W, height, body.join(''), 'cs-bench-fig', `${term.label}: landings`),
     drawn,
-    jumpers: jumpers.sort((a, b) => a.ref.localeCompare(b.ref, 'en')),
+    jumpers: jumpers.sort((a, b) => compareStrings(a.ref, b.ref)),
     fitted,
   };
 }
@@ -429,7 +430,7 @@ function stripRowsOrdered(end: SegmentEnd): { row: StripRow; group?: { n?: numbe
     if (row.treatment.kind === 'twist') twists.set(row.treatment.pigtail, [...(twists.get(row.treatment.pigtail) ?? []), row]);
   }
   const cut = end.rows.filter((r) => r.treatment.kind === 'cut');
-  const through = end.rows.filter((r) => r.treatment.kind === 'through');
+  const through = end.rows.filter((r) => r.treatment.kind === 'through' || r.treatment.kind === 'splice');
   const out: { row: StripRow; group?: { n?: number; pigtail: string; rows: StripRow[] } }[] = [...landed, ...through].map((row) => ({ row }));
   const groups = [...twists.entries()].sort((a, b) => ((a[1][0]?.treatment as { n?: number }).n ?? 999) - ((b[1][0]?.treatment as { n?: number }).n ?? 999));
   for (const [pigtail, rows] of groups) {
@@ -477,10 +478,18 @@ export function stripFigure(end: SegmentEnd, cableSide: 'left' | 'right'): strin
       return;
     }
     if (t.kind === 'through') {
-      // uncut: the conductor carries straight on through the mould
+      // uncut: the conductor carries straight on through the mold
       const paint = el.kind === 'core' ? conductorPaint(el.colour) : SCREEN;
       body.push(`<path d="M${r2(jacketEdge)} ${r2(y)}L${r2(stubEnd)} ${r2(y)}" stroke="${paint}" stroke-width="0.8"${el.kind === 'core' ? '' : ' stroke-dasharray="1 0.6"'}/>`);
-      body.push(txt(labelX, y + 1, `${el.name} — through the mould, uncut → ${t.to}`, 2.6, { anchor }));
+      body.push(txt(labelX, y + 1, spell`${el.name} — through the mold, uncut → ${t.to}`, 2.6, { anchor }));
+      return;
+    }
+    if (t.kind === 'splice') {
+      // jointed onto another run's conductor in the mold: not cut, not landed here
+      const paint = el.kind === 'core' ? conductorPaint(el.colour) : SCREEN;
+      body.push(`<path d="M${r2(jacketEdge)} ${r2(y)}L${r2(stubEnd)} ${r2(y)}" stroke="${paint}" stroke-width="0.8"/>`);
+      body.push(`<circle cx="${r2(stubEnd)}" cy="${r2(y)}" r="0.7" fill="${paint}"/>`);
+      body.push(txt(labelX, y + 1, `${el.name} — spliced → ${t.to}`, 2.6, { anchor }));
       return;
     }
     if (t.kind === 'cut') {
@@ -512,33 +521,33 @@ export function stripFigure(end: SegmentEnd, cableSide: 'left' | 'right'): strin
 
 export interface BreakoutPlug {
   term: Termination;
-  /** a premade plug fitted by the contract manufacturer: the line only passes through the mould */
-  moulded: boolean;
+  /** a premade plug fitted by the contract manufacturer: the line only passes through the mold */
+  molded: boolean;
   /** `jr Video R BNC` */
   name: string;
 }
 
 /**
- * The owner's breakout drawing, bench-side: the trunk into the overmould, a
- * lead out to each plug. Plugs the contract manufacturer moulds on are
+ * The owner's breakout drawing, bench-side: the trunk into the overmold, a
+ * lead out to each plug. Plugs the contract manufacturer molds on are
  * **pass-through** (the core and its braid run out to the plug); a jack set in
- * the mould is **terminated** inside it — each with its landings.
+ * the mold is **terminated** inside it — each with its landings.
  */
 export function breakoutFigure(plugs: readonly BreakoutPlug[], jack: BreakoutPlug | undefined, cableSide: 'left' | 'right'): string {
   const lead = 9.5;
   const top = 8;
-  const mouldH = Math.max(plugs.length * lead + 6, 28);
-  const mouldW = 34;
-  const mouldX = cableSide === 'right' ? FIG_W - 30 - mouldW : 30;
+  const moldH = Math.max(plugs.length * lead + 6, 28);
+  const moldW = 34;
+  const moldX = cableSide === 'right' ? FIG_W - 30 - moldW : 30;
   const body: string[] = [];
   const dirOut = cableSide === 'right' ? -1 : 1;
-  const inEdge = cableSide === 'right' ? mouldX + mouldW : mouldX;
-  const outEdge = cableSide === 'right' ? mouldX : mouldX + mouldW;
-  const cy = top + mouldH / 2;
+  const inEdge = cableSide === 'right' ? moldX + moldW : moldX;
+  const outEdge = cableSide === 'right' ? moldX : moldX + moldW;
+  const cy = top + moldH / 2;
   body.push(`<rect x="${r2(cableSide === 'right' ? inEdge : inEdge - 26)}" y="${r2(cy - 4)}" width="26" height="8" rx="2" fill="#1e2126"/>`);
   body.push(txt(cableSide === 'right' ? inEdge + 13 : inEdge - 13, cy + 7.5, 'trunk', 2.2, { anchor: 'middle', fill: MUTED }));
-  body.push(`<rect x="${r2(mouldX)}" y="${r2(top)}" width="${mouldW}" height="${r2(mouldH)}" rx="3" fill="#3a3f46" stroke="#14181d" stroke-width="0.4"/>`);
-  body.push(txt(mouldX + mouldW / 2, top - 2, 'overmould', 2.4, { anchor: 'middle', bold: true, fill: MUTED }));
+  body.push(`<rect x="${r2(moldX)}" y="${r2(top)}" width="${moldW}" height="${r2(moldH)}" rx="3" fill="#3a3f46" stroke="#14181d" stroke-width="0.4"/>`);
+  body.push(txt(moldX + moldW / 2, top - 2, spell('overmold'), 2.4, { anchor: 'middle', bold: true, fill: MUTED }));
   plugs.forEach((plug, i) => {
     const y = top + 3 + i * lead + lead / 2;
     const core = plug.term.landings.find((l) => l.element.kind === 'core');
@@ -550,19 +559,19 @@ export function breakoutFigure(plugs: readonly BreakoutPlug[], jack: BreakoutPlu
     const labelX = cableSide === 'right' ? x2 - 11 : x2 + 11;
     const anchor = cableSide === 'right' ? 'end' : 'start';
     const what = plug.term.landings.map((l) => `${l.n} ${l.element.name} → ${l.target.terminal}`).join(' · ');
-    body.push(txt(labelX, y - 0.3, `${plug.name}${plug.moulded ? ' — pass-through, moulded plug' : ''}`, 2.4, { anchor, bold: true }));
+    body.push(txt(labelX, y - 0.3, `${plug.name}${plug.molded ? spell(' — pass-through, molded plug') : ''}`, 2.4, { anchor, bold: true }));
     body.push(txt(labelX, y + 2.4, what, 1.9, { anchor, fill: MUTED }));
     const n = plug.term.landings[0]?.n;
     if (n !== undefined) body.push(marker(cableSide === 'right' ? x2 - 4.5 : x2 + 4.5, y, n, true, 1.6));
   });
   if (jack !== undefined) {
-    const jy = top + mouldH - 6;
-    const jx = mouldX + mouldW / 2;
+    const jy = top + moldH - 6;
+    const jx = moldX + moldW / 2;
     body.push(`<circle cx="${r2(jx)}" cy="${r2(jy)}" r="3.2" fill="#ffffff" stroke="#14181d" stroke-width="0.4"/><circle cx="${r2(jx)}" cy="${r2(jy)}" r="1.2" fill="#14181d"/>`);
     const words = jack.term.landings.map((l) => `${l.n} ${l.element.name} → ${l.target.terminal}`).join(' · ');
-    body.push(txt(jx, top + mouldH + 4.5, `${jack.name} — terminated in the mould`, 2.4, { anchor: 'middle', bold: true }));
-    body.push(txt(jx, top + mouldH + 7.4, words, 1.9, { anchor: 'middle', fill: MUTED }));
+    body.push(txt(jx, top + moldH + 4.5, spell`${jack.name} — terminated in the mold`, 2.4, { anchor: 'middle', bold: true }));
+    body.push(txt(jx, top + moldH + 7.4, words, 1.9, { anchor: 'middle', fill: MUTED }));
   }
-  const height = top + mouldH + (jack === undefined ? 4 : 10);
+  const height = top + moldH + (jack === undefined ? 4 : 10);
   return svgDoc(FIG_W, height, body.join(''), 'cs-bench-fig', 'breakout');
 }

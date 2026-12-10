@@ -12,7 +12,7 @@ import { sql } from 'kysely';
 import type { BlobStore } from '../blobs.ts';
 import { THUMBNAIL_VERSION, type ThumbnailCache } from '../thumbnails.ts';
 import { inOrg, type Db } from './db.ts';
-import { derivedObjectKey } from './keys.ts';
+import { putDerivedBlob } from './blob-put.ts';
 
 const SHA = /^[0-9a-f]{64}$/;
 
@@ -29,14 +29,7 @@ export function pgThumbnailCache(db: Db, orgId: string, blobs: BlobStore | undef
       // no blob store: nothing to keep it in; the route draws it again next time
       if (!SHA.test(asset) || blobs === undefined) return;
       const sha = createHash('sha256').update(png).digest('hex');
-      await inOrg(db, orgId, async (tx) => {
-        const existing = (await sql<{ object_key: string }>`SELECT object_key FROM studio.blob WHERE sha256 = ${sha}`.execute(tx)).rows[0];
-        const objectKey = existing?.object_key ?? derivedObjectKey(orgId, sha);
-        if (!(await blobs.has(objectKey))) await blobs.put(objectKey, Buffer.from(png), 'image/png');
-        await sql`
-          INSERT INTO studio.blob (org_id, sha256, size, media_type, class, object_key, state)
-          VALUES (${orgId}::uuid, ${sha}, ${png.byteLength}, 'image/png', 'derived', ${objectKey}, 'stored')
-          ON CONFLICT (org_id, sha256) DO NOTHING`.execute(tx);
+      await putDerivedBlob(db, orgId, blobs, { sha256: sha, bytes: png, contentType: 'image/png', size: png.byteLength, mediaType: 'image/png' }, async (tx) => {
         await sql`
           INSERT INTO studio.derived_blob (org_id, cache, key, part, sha256, builder_version, inputs)
           VALUES (${orgId}::uuid, 'thumbnail', ${asset}, ${String(size)}, ${sha}, ${THUMBNAIL_VERSION}, ${JSON.stringify([{ kind: 'asset', sha256: asset }])}::jsonb)

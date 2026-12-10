@@ -221,10 +221,12 @@ API (`MODULE-EXCEPTION.md`). `modules/example` has a working one (`tester-netlis
 ### API
 
 A token (or a session) may GET these; they render the working copy, or a saved revision from
-the definitions frozen when it was saved (`rev=<n>` or `rev=latest`).
+the definitions and drawing details frozen when it was saved (`rev=<n>` or `rev=latest`). A
+revision saved before drawing details were frozen prints today's and answers
+`X-WireHub-Drawing-Details: live` (`docs/document-manifest.md`).
 
 ```
-GET /api/designs/:id/documents/:kind?format=…&rev=…&paper=<paper>&variation=…&page=…&copies=…&preset=…&qr=1
+GET /api/designs/:id/documents/:kind?format=…&rev=…&paper=<paper>&titleBlock=<layout>&variation=…&page=…&copies=…&preset=…&qr=1
 GET /api/designs/:id/exports/:format?rev=…
 GET /api/exports                       the lists below
 ```
@@ -242,11 +244,34 @@ Documents and the formats each comes in (default first):
 | `formboard` | `svg` (the overview, or one tile with `page=`), `html`, `pdf` (overview then every tile) |
 
 A wire stock's spec sheet (the Library's Spec tab) has its own route:
-`GET /api/definitions/wires/:id/wire-spec?format=html|svg|pdf&paper=A4|letter`, named
+`GET /api/definitions/wires/:id/wire-spec?format=html|svg|pdf&paper=A4|letter&titleBlock=<layout>`, named
 `WSS_<document number>`. Its `html` is the browser's sheet byte for byte; its `pdf` is that
 sheet printed by the browser PDF engine when one is configured (below). Otherwise `svg` and
 `pdf` set the same sheet's text (facts, colour and signal map, notes) as plain pages, without
 the cross-section figure.
+
+The cable cutaway (the illustration at the top of the drawing sheet) comes on its own too, to use in
+other documents: **Art** on a wire stock's Spec tab, and on a design's **Documents → Drawing** (one
+set per stock the design is cut from), or
+
+- `GET /api/definitions/wires/:id/cutaway?format=svg|png|pdf&callouts=0&style=art|drawn&scale=…|dpi=…`, a stock's;
+- `GET /api/designs/:id/cutaway?segment=…&rev=…&format=…&callouts=0&scale=…|dpi=…`, the one the design's
+  drawing prints: its trunk (or `segment`'s stock), from a saved revision's definitions with `rev`,
+  in the drawing's own cutaway style unless `style` says otherwise.
+
+`svg` (the default) has its text turned into outlines, so it looks the same in any program with no font
+installed, the hub's typeface and a jacket marking's own face included; it is sized in points. `png` has
+a transparent background at `scale` pixels per point (default 4, about 2100 px across) or `dpi`. `pdf`
+is one page the size of the picture, rasterised at `dpi` (default 600). `callouts=0` leaves off the
+labelled leaders and crops to the picture; supplied artwork is sent as it is. Files are named
+`<part number>-cutaway[-bare].<ext>`. Read access, as the spec sheet; MCP: `generate_cutaway`.
+
+The drawn cutaway is made from the stock's construction: the jacket's angled cut with its wall, each
+overall screen or wrap stepped out of it (an overall foil as a thin metallic sleeve, called out as the
+layer it is: it is never shown as a ground, landing or wire-table row), the bundle's cut face with every
+core at its lay position as the lay order reads looking into its `viewedFrom` end, and one core leaving
+the face from its own position (red when it lies on the near side, else the one nearest 10:30), stepped
+down to its conductor.
 
 `:format` of an export is one of the ids in the table at the top. A rendered sheet is sent
 with `Content-Disposition` and a sandboxing `Content-Security-Policy`.
@@ -268,6 +293,15 @@ with `Content-Disposition` and a sandboxing `Content-Security-Policy`.
   branding; the title block follows the paper by default: ISO for the A sizes, ANSI for the
   North American ones). A design's own sheet options (the Documents view's Paper menu) win
   over the hub's setting, and `?paper=` over both.
+- **Another title block for one sheet.** `?titleBlock=studio|ansi|iso` draws this render's frame
+  in that layout over the hub's setting (the studio block switch and the standard); `default`
+  or leaving it out is the hub's setting, and anything else is refused with 400. Nothing is
+  saved. The answer says it is a preview (`X-WireHub-Preview: title-block=<layout>`,
+  `Cache-Control: no-store`). A saved revision asked this way is rendered fresh: the stored
+  render of the release (`docs/document-manifest.md`) is neither served for it nor replaced by
+  it. In the studio, the same choice is the "Title block" menu on the Documents view and the
+  wire spec sheet: it re-renders the preview, and Print and the label downloads use it; the
+  browser remembers the last choice, the hub does not.
 - **`formboard`** is the cable laid flat at true length with pegs, connectors and label
   positions, at 1:1 or `?scale=` (`0.5` or `1:2`) and tiled across `?paper=` pages with
   registration marks (`specs/formboard.md`).

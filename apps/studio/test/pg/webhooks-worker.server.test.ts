@@ -79,7 +79,7 @@ describePg('webhook deliveries through the worker', () => {
     const emitter = createWebhookEmitter({ docs: () => deps.docs, jobs: () => jobs, env: () => ({}) });
 
     const logs: string[] = [];
-    const worker = await startWorker({ env: { DATABASE_URL: database.appUrl, WIREHUB_SETTINGS_KEY: KEY, WIREHUB_WEBHOOK_BACKOFF: '1,1,1,1,1', WIREHUB_WORKER_BEAT_FILE: join(work, 'beat'), TZ: 'UTC' }, blobs, log: (l) => logs.push(l), attempts: 2 });
+    const worker = await startWorker({ env: { DATABASE_URL: database.appUrl, WIREHUB_SETTINGS_KEY: KEY, WIREHUB_WEBHOOK_BACKOFF: '1,1,1,1,1', WIREHUB_WEBHOOK_ALLOW_PRIVATE: '1', WIREHUB_WORKER_BEAT_FILE: join(work, 'beat'), TZ: 'UTC' }, blobs, log: (l) => logs.push(l), attempts: 2 });
     try {
       expect(worker).toBeDefined();
       expect(worker!.kinds).toContain('webhook');

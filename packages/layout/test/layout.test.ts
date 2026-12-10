@@ -55,7 +55,7 @@ describe('layoutSchematic', () => {
 
       // a breakout's own solder joint onto a connector it houses
       // draws entirely
-      // inside the mould instead (`DiagramBreakout.jacks`): no anchor of its
+      // inside the mold instead (`DiagramBreakout.jacks`): no anchor of its
       // own on the page, and no routed edge reaching it.
       const isHousedJoint = (joint: (typeof design.joints)[number]): boolean =>
         (design.instances.breakouts ?? []).some((breakout) => {

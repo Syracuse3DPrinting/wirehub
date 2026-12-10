@@ -98,6 +98,7 @@ services:
       WIREHUB_ENV: ${WIREHUB_ENV:-prod}
       WIREHUB_ORG:
       WIREHUB_TRUST_PROXY:
+      WIREHUB_TRUST_PROXY_HOPS:
       WIREHUB_PROD_MARKERS:
       WIREHUB_ALLOW_FILES_IN_PROD:
       WIREHUB_SUGGESTED_MODULES:
@@ -194,6 +195,8 @@ services:
       start_period: 5m
     mem_limit: 768m
     restart: unless-stopped
+    # SIGTERM drains (stop accepting, finish requests in flight, close pools) within 25 s
+    stop_grace_period: 30s
     networks: [internal, public]
 
   # profile `init-services`: the earlier one-shot; the app's startup does the same by default
@@ -329,6 +332,8 @@ services:
       start_period: 60s
     mem_limit: 1536m
     restart: unless-stopped
+    # SIGTERM lets a running job finish for up to 20 s, then stops pg-boss and closes the pools
+    stop_grace_period: 30s
     networks: [internal, public]
 
   # >>> bundled-postgres: the bundled PostgreSQL 18. Using your own? Delete down to "<<< bundled-postgres" and set DATABASE_ADMIN_URL.
@@ -402,7 +407,8 @@ services:
 
   # --- profile `backup`: restic through Backrest ----------------------------
   # backup-dump and backup-mirror stage the database dump and a mirror of the
-  # bucket into the `backups` volume; Backrest snapshots it with the catalog,
+  # blob store (the bucket, or the `blobs` volume with WIREHUB_BLOBS=fs:/data/blobs)
+  # into the `backups` volume; Backrest snapshots it with the catalog,
   # auth and packs volumes to BACKUP_REPOSITORY (default: a local repository
   # in the `restic_repo` volume — set a repository on another machine).
   backup-init:
@@ -463,10 +469,18 @@ services:
     image: rclone/rclone:1.75.1
     entrypoint: ["sh", "/run/wirehub/backup/blob-mirror.sh"]
     environment:
+      # what it mirrors: the app's store (s3, or fs:/data/blobs — the blobs volume, mounted below)
+      WIREHUB_BLOBS: ${WIREHUB_BLOBS:-s3}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://garage:3900}
       S3_REGION: ${S3_REGION:-garage}
       S3_BUCKET: ${S3_BUCKET:-wirehub}
       BACKUP_MIRROR_INTERVAL: ${BACKUP_MIRROR_INTERVAL:-3600}
+      # most record objects one run may delete from the mirror (default: a quarter of them, at least 100);
+      # a run that would delete more stops, is reported failed, and nothing is marked backed up
+      BACKUP_MIRROR_MAX_DELETE:
+      # the rebuildable derived/ prefix (built models, renders, tool outputs): copy (default; no
+      # delete limit, so a converter bump never stops the run) or skip (smaller; rebuilt after a restore)
+      BACKUP_MIRROR_DERIVED: ${BACKUP_MIRROR_DERIVED:-copy}
       S3_BACKUP_ACCESS_KEY_ID:
       S3_BACKUP_ACCESS_KEY_ID_FILE: /run/wirehub/s3_backup_access_key_id
       S3_BACKUP_SECRET_ACCESS_KEY:
@@ -478,6 +492,8 @@ services:
     volumes:
       - secrets:/run/wirehub:ro
       - backups:/backups
+      # WIREHUB_BLOBS=fs:/data/blobs: the uploads it mirrors (unused with s3)
+      - blobs:/data/blobs:ro
     depends_on:
       backup-init:
         condition: service_completed_successfully

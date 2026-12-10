@@ -28,10 +28,12 @@ import {
   findMechanical,
   findPcba,
   findWire,
+  planningPrice,
   unitPriceAt,
   type CableDesign,
   type Db,
   type PartCost,
+  type PlanningOffer,
 } from '@wirehub/model';
 
 import type { BomCategory } from './bom.ts';
@@ -53,6 +55,25 @@ export interface CostLine {
   /** `quantity` x `unitPrice`, for one cable */
   extended: number;
   currency?: string;
+  /** planning prices only (`CostOptions.pricing`): where the price came from */
+  source?: 'offer' | 'record';
+  supplier?: string;
+  offeredOn?: string;
+  /** what the whole build buys when that is more than it needs (whole packs, a minimum order) */
+  bought?: number;
+}
+
+/**
+ * Planning prices (`planningPrice` in `@wirehub/model`): the newest dated supplier offer at the
+ * build's quantity, in whole packs, else the record's `cost` at its break and minimum order. A live
+ * BOM, the lineup and the build view use it; a saved revision's documents are rendered without it
+ * (its released bytes stay the record-price roll-up they were made with).
+ */
+export interface CostPricing {
+  /** the dated offers for a part, in the unit the line is priced in (a piece, or a metre of wire) */
+  offers(category: BomCategory, ref: string, unit: 'each' | 'm'): readonly PlanningOffer[];
+  /** `YYYY-MM-DD`: offers dated later do not count yet */
+  today: string;
 }
 
 export interface CostSummary {
@@ -85,6 +106,8 @@ export interface CostOptions {
    * quantity this build takes. Absent or `undefined` for a line: unpriced.
    */
   subassemblies?: ReadonlyMap<string, CostSummary | undefined>;
+  /** price from dated offers first and honour packs and minimum orders (`CostPricing`); absent: record prices and breaks only */
+  pricing?: CostPricing;
 }
 
 const MM_PER_M = 1000;
@@ -141,11 +164,12 @@ export function deriveCost(design: CableDesign, db: Db, lines: readonly BomSheet
       continue;
     }
     const { cost, isWire } = costOf(db, line.category, line.ref);
-    if (cost === undefined) {
+    const unit = cost === undefined ? (isWire ? 'm' : 'each') : costUnit(cost, isWire);
+    const offers = options.pricing?.offers(line.category, line.ref, unit) ?? [];
+    if (cost === undefined && offers.length === 0) {
       unpriced.push({ sourceKey: line.sourceKey, ref: line.ref, label: line.label });
       continue;
     }
-    const unit = costUnit(cost, isWire);
     let quantity: number;
     if (isWire && unit === 'm') {
       const mm = line.wire?.mm;
@@ -160,16 +184,40 @@ export function deriveCost(design: CableDesign, db: Db, lines: readonly BomSheet
       quantity = Number(line.quantity);
     }
     const bought = quantity * buildQty;
-    const unitPrice = unitPriceAt(cost, bought);
-    const tier = unitPrice === cost.unit && !(cost.breaks ?? []).some((b) => b.unit === unitPrice && b.minQty <= bought) ? undefined : Math.max(...(cost.breaks ?? []).filter((b) => b.minQty <= bought).map((b) => b.minQty));
-    const currency = cost.currency ?? orgCurrency;
-    priced.push({
+    const base = {
       sourceKey: line.sourceKey,
       ref: line.ref,
       label: line.label,
       ...(line.variationPn === undefined ? {} : { variationPn: line.variationPn }),
       quantity,
       unit,
+    };
+    if (options.pricing !== undefined) {
+      const price = planningPrice(bought, { offers, ...(cost === undefined ? {} : { cost }), today: options.pricing.today, ...(orgCurrency === undefined ? {} : { currency: orgCurrency }) });
+      if (price === undefined) {
+        unpriced.push({ sourceKey: line.sourceKey, ref: line.ref, label: line.label });
+        continue;
+      }
+      priced.push({
+        ...base,
+        unitPrice: price.unitPrice,
+        ...(price.tier === undefined ? {} : { tier: price.tier }),
+        // the build's purchase shared over its units: a whole reel or a minimum order is counted
+        extended: round(price.amount / buildQty),
+        ...(price.currency === undefined ? {} : { currency: price.currency }),
+        source: price.from,
+        ...(price.supplier === undefined ? {} : { supplier: price.supplier }),
+        ...(price.offeredOn === undefined ? {} : { offeredOn: price.offeredOn }),
+        ...(price.bought > bought + 1e-9 ? { bought: round(price.bought, 6) } : {}),
+      });
+      continue;
+    }
+    if (cost === undefined) continue;
+    const unitPrice = unitPriceAt(cost, bought);
+    const tier = unitPrice === cost.unit && !(cost.breaks ?? []).some((b) => b.unit === unitPrice && b.minQty <= bought) ? undefined : Math.max(...(cost.breaks ?? []).filter((b) => b.minQty <= bought).map((b) => b.minQty));
+    const currency = cost.currency ?? orgCurrency;
+    priced.push({
+      ...base,
       unitPrice,
       ...(tier === undefined ? {} : { tier }),
       extended: round(quantity * unitPrice),
@@ -194,6 +242,8 @@ export function deriveCost(design: CableDesign, db: Db, lines: readonly BomSheet
   if (foreign.length > 0) notes.push(`${foreign.length} priced line${foreign.length === 1 ? ' is' : 's are'} in another currency and not in the total (no exchange rates).`);
   if (unpriced.length > 0) notes.push(`${unpriced.length} line${unpriced.length === 1 ? ' has' : 's have'} no price, so the total is a floor.`);
   for (const label of [...new Set(floors)]) notes.push(`The sub-assembly ${label} has parts without a price of its own, so its cost is a floor.`);
+  const fromOffers = counted.filter((l) => l.source === 'offer').length;
+  if (fromOffers > 0) notes.push(`${fromOffers} line${fromOffers === 1 ? ' is' : 's are'} priced from dated supplier offers.`);
   if (labour !== undefined && labour.cost === undefined) notes.push('Labour time is recorded but no labour rate is set, so it is not in the total.');
   return {
     ...(currency === undefined ? {} : { currency }),

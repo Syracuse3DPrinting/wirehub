@@ -52,7 +52,7 @@ describe('the module', () => {
   it('is an optional domain module, unticked at setup, with one CC0 pack', () => {
     expect(createRegistry([proAudio]).domains().map((m) => m.id)).toEqual(['pro-audio']);
     expect(proAudio.setup).not.toHaveProperty('suggested');
-    expect(readPackManifest(packDir)).toMatchObject({ id: 'pro-audio', version: '0.3.2', license: 'CC0-1.0' });
+    expect(readPackManifest(packDir)).toMatchObject({ id: 'pro-audio', version: '0.3.3', license: 'CC0-1.0' });
   });
 
   it('keeps audio out of the base: no audio signal, lane or connector without the pack', () => {
@@ -129,7 +129,7 @@ describe('the wizard, taught by the vocabulary', () => {
 describe('the Y lead', () => {
   const y = design('trs-to-2rca-y');
 
-  it('the tip reaches the left RCA tip through the mould splice; the ring reaches the right and not the left', () => {
+  it('the tip reaches the left RCA tip through the mold splice; the ring reaches the right and not the left', () => {
     const tip = reachedTerminal(trace(y, db, { instance: 'j1', terminal: 'tip' }), 'j2:tip');
     expect(tip?.passages.map((p) => p.description)).toEqual([]);
     const ring = trace(y, db, { instance: 'j1', terminal: 'ring' });
@@ -137,13 +137,13 @@ describe('the Y lead', () => {
     expect(reachedTerminal(ring, 'j2:tip')).toBeUndefined();
   });
 
-  it('accounts for every conductor in the mould, the legs’ spare cores marked NC', () => {
+  it('accounts for every conductor in the mold, the legs’ spare cores marked NC', () => {
     expect(breakoutIssues(y, db)).toEqual([]);
     const fates = breakoutFates(y, db);
     expect(fates.get('w2:right@a')?.fate).toBe('nc');
     expect(fates.get('w1:left@b')?.fate).toBe('terminated');
-    const mould = layoutSchematic(y, db, { depictions: false }).breakouts?.[0];
-    expect(mould?.rows.filter((row) => row.fate === 'nc').map((row) => row.key).sort()).toEqual(['w2:right@a', 'w3:left@a']);
+    const mold = layoutSchematic(y, db, { depictions: false }).breakouts?.[0];
+    expect(mold?.rows.filter((row) => row.fate === 'nc').map((row) => row.key).sort()).toEqual(['w2:right@a', 'w3:left@a']);
   });
 });
 

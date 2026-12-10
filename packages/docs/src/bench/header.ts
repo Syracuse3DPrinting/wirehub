@@ -16,7 +16,7 @@ import { designStatus, findWire, type CableDesign, type Db } from '@wirehub/mode
 import type { DrawingMeta, LengthVariant } from '../drawing/model.ts';
 import { trunkSegment } from '../drawing/model.ts';
 import { registeredTitleBlock } from '../drawing/assets.ts';
-import { flowFooter, frameCss, frameSpecFor, titleBlockHtml, type PaperId, type SheetFrameSpec, type TitleBlockStandard } from '../frame/index.ts';
+import { flowFooter, frameCss, frameSpecFor, titleBlockHtml, type PaperId, type SheetFrameSpec, type TitleBlockLayoutId } from '../frame/index.ts';
 import { escapeHtml } from '../text.ts';
 import { feetAttribute, feetFromMm, lengthFromMm } from '../units.ts';
 
@@ -57,6 +57,8 @@ export interface SheetHeader {
   /** the chosen variation (a family printed for one length) */
   variation?: Variation;
   revision?: string;
+  /** the design revision label, when REV prints the drawing's own revision */
+  version?: string;
   /** `RELEASED` / `UNRELEASED` / a free status from the sheet options */
   release?: string;
   designId: string;
@@ -74,7 +76,7 @@ export interface SheetHeader {
   date?: string;
   generatedAt?: string;
   /** what the shared frame is drawn with: the paper, the layout, the checker */
-  frame: { paper?: PaperId; titleBlock?: TitleBlockStandard; checked?: string };
+  frame: { paper?: PaperId; titleBlock?: TitleBlockLayoutId; checked?: string };
 }
 
 export interface HeaderInput {
@@ -87,7 +89,7 @@ export interface HeaderInput {
   facts?: DocumentFacts;
   generatedAt?: string;
   paper?: PaperId;
-  titleBlock?: TitleBlockStandard;
+  titleBlock?: TitleBlockLayoutId;
   checked?: string;
 }
 
@@ -140,6 +142,7 @@ export function sheetHeader(design: CableDesign, db: Db, input: HeaderInput): Sh
     variations,
     ...(chosen === undefined ? {} : { variation: chosen }),
     ...(revision === undefined || revision === '' ? {} : { revision }),
+    ...(drawing.version === undefined || drawing.version === '' ? {} : { version: drawing.version }),
     ...(input.document?.status === undefined ? {} : { release: input.document.status }),
     designId: design.id,
     designLabel: design.label,
@@ -204,6 +207,7 @@ export function headerHtml(header: SheetHeader): string {
   const spec = headerFrame(header);
   const status = header.status === 'active' ? undefined : header.status.toUpperCase();
   const line = [
+    ...(header.version === undefined ? [] : [fact('Version', header.version, true)]),
     fact('Stock', header.stock),
     ...(header.sync === undefined ? [] : [fact('Sync', header.sync)]),
     ...(header.destination === undefined ? [] : [fact('Destination', header.destination)]),

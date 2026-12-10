@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { BrandFont } from '@wirehub/docs';
+import { markingFamily, type BrandFace, type BrandFont } from '@wirehub/docs';
 
 import { plexTrueTypeBytes } from './fonts.ts';
 import type { PdfPage } from './pdf.ts';
@@ -28,18 +28,39 @@ const FONT_FILES = ['LiberationSans-Regular.ttf', 'LiberationSans-Bold.ttf'].map
  */
 function brandForRaster(svg: string, brand: BrandFont | undefined): { svg: string; files: string[] } {
   if (brand === undefined || !brand.regular.rasterizable) return { svg, files: [] };
-  const dir = join(tmpdir(), 'wirehub-brand-fonts');
-  mkdirSync(dir, { recursive: true });
   const files: string[] = [];
   for (const face of [brand.regular, brand.bold]) {
     if (face === undefined || !face.rasterizable) continue;
-    const bytes = Buffer.from(face.base64, 'base64');
-    const path = join(dir, `${createHash('sha256').update(bytes).digest('hex')}.${face.mime === 'font/otf' ? 'otf' : 'ttf'}`);
-    if (!existsSync(path)) writeFileSync(path, bytes);
-    files.push(path);
+    files.push(fontFile(face));
   }
   const family = brand.regular.family.replace(/'/g, '');
   return { svg: svg.split("'CS Brand'").join(`'${family}'`), files };
+}
+
+/** A face written once for the rasteriser, named by its hash. */
+function fontFile(face: BrandFace): string {
+  const dir = join(tmpdir(), 'wirehub-brand-fonts');
+  mkdirSync(dir, { recursive: true });
+  const bytes = Buffer.from(face.base64, 'base64');
+  const path = join(dir, `${createHash('sha256').update(bytes).digest('hex')}.${face.mime === 'font/otf' ? 'otf' : 'ttf'}`);
+  if (!existsSync(path)) writeFileSync(path, bytes);
+  return path;
+}
+
+/**
+ * The jacket markings' own faces, the same way: each alias the sheet uses (`markingFamily`) becomes the
+ * family its font names, and the font file is handed to the rasteriser. A face it cannot read keeps the alias,
+ * which the rasteriser does not know, so the marking falls through to the sheet's stack.
+ */
+function markingsForRaster(svg: string, fonts: Readonly<Record<string, BrandFace>> | undefined): { svg: string; files: string[] } {
+  const files: string[] = [];
+  for (const [id, face] of Object.entries(fonts ?? {})) {
+    const alias = `'${markingFamily(id)}'`;
+    if (!face.rasterizable || !svg.includes(alias)) continue;
+    files.push(fontFile(face));
+    svg = svg.split(alias).join(`'${face.family.replace(/'/g, '')}'`);
+  }
+  return { svg, files };
 }
 
 /**
@@ -62,6 +83,8 @@ function plexFontFiles(): string[] {
 export interface RasterPage {
   /** the hub's own typeface, when branding set one (the sheet names it `CS Brand`) */
   brand?: BrandFont;
+  /** the faces jacket markings name, by font id (the sheet names each `markingFamily(id)`) */
+  markingFonts?: Readonly<Record<string, BrandFace>>;
   svg: string;
   /** the PDF page size (points); the image is scaled to fit inside `margin` and centred */
   width: number;
@@ -75,8 +98,9 @@ export async function svgToPdfPage(page: RasterPage): Promise<PdfPage> {
   const { Resvg } = await import('@resvg/resvg-js');
   const margin = page.margin ?? 0;
   const dpi = page.dpi ?? 200;
-  const branded = brandForRaster(page.svg, page.brand);
-  const fontFiles = [...FONT_FILES, ...plexFontFiles(), ...branded.files];
+  const marked = markingsForRaster(page.svg, page.markingFonts);
+  const branded = brandForRaster(marked.svg, page.brand);
+  const fontFiles = [...FONT_FILES, ...plexFontFiles(), ...branded.files, ...marked.files];
   const probe = new Resvg(branded.svg, { font: { fontFiles, loadSystemFonts: false, defaultFontFamily: 'Liberation Sans' } });
   const aspect = probe.width / probe.height;
   const boxW = page.width - 2 * margin;
@@ -122,4 +146,33 @@ export async function svgToPng(svg: string, widthPx: number): Promise<Uint8Array
     throw new Error(`That SVG could not be drawn: ${error instanceof Error ? error.message : String(error)}`);
   }
   return new Uint8Array(resvg.render().asPng());
+}
+
+/** The faces a piece of art is set in, for the rasteriser: the bundled ones, the hub's typeface and the markings' own. */
+export interface ArtFonts {
+  brand?: BrandFont;
+  markingFonts?: Readonly<Record<string, BrandFace>>;
+}
+
+function artResvg(svg: string, fonts: ArtFonts): { svg: string; fontFiles: string[] } {
+  const marked = markingsForRaster(svg, fonts.markingFonts);
+  const branded = brandForRaster(marked.svg, fonts.brand);
+  return { svg: branded.svg, fontFiles: [...FONT_FILES, ...plexFontFiles(), ...branded.files, ...marked.files] };
+}
+
+/**
+ * An SVG with its text turned into outlines (the rasteriser's own simplified SVG): it looks the same in
+ * any program, with no font installed or embedded — the hub's typeface and a jacket marking's face included.
+ */
+export async function svgOutlined(svg: string, fonts: ArtFonts = {}): Promise<string> {
+  const { Resvg } = await import('@resvg/resvg-js');
+  const art = artResvg(svg, fonts);
+  return new Resvg(art.svg, { font: { fontFiles: art.fontFiles, loadSystemFonts: false, defaultFontFamily: 'Liberation Sans' } }).toString();
+}
+
+/** An SVG as a transparent PNG of `widthPx` pixels, set in the art's own faces (`svgToPng` knows only the bundled ones). */
+export async function artToPng(svg: string, widthPx: number, fonts: ArtFonts = {}): Promise<Uint8Array> {
+  const { Resvg } = await import('@resvg/resvg-js');
+  const art = artResvg(svg, fonts);
+  return new Uint8Array(new Resvg(art.svg, { fitTo: { mode: 'width', value: widthPx }, font: { fontFiles: art.fontFiles, loadSystemFonts: false, defaultFontFamily: 'Liberation Sans' } }).render().asPng());
 }

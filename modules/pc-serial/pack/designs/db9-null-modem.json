@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 6,
   "id": "db9-null-modem",
   "label": "DE-9 RS-232 → DE-9 RS-232, null modem (3-wire, local handshake loopback)",
   "productRef": "CBL-01001",
@@ -8,12 +8,46 @@
       {
         "id": "j1",
         "def": "de9-female-rs232",
-        "role": "first PC end"
+        "role": "first PC end",
+        "bonds": [
+          {
+            "pins": [
+              "7",
+              "8"
+            ],
+            "note": "Local handshake loopback: RTS is tied to CTS."
+          },
+          {
+            "pins": [
+              "1",
+              "4",
+              "6"
+            ],
+            "note": "Local loopback: DTR is tied to DSR and DCD."
+          }
+        ]
       },
       {
         "id": "j2",
         "def": "de9-female-rs232",
-        "role": "second PC end"
+        "role": "second PC end",
+        "bonds": [
+          {
+            "pins": [
+              "7",
+              "8"
+            ],
+            "note": "Local handshake loopback: RTS is tied to CTS."
+          },
+          {
+            "pins": [
+              "1",
+              "4",
+              "6"
+            ],
+            "note": "Local loopback: DTR is tied to DSR and DCD."
+          }
+        ]
       }
     ],
     "segments": [
@@ -142,72 +176,6 @@
         "terminal": "shell"
       },
       "note": "drain to the shell at the source end only"
-    },
-    {
-      "a": {
-        "instance": "j1",
-        "terminal": "7"
-      },
-      "b": {
-        "instance": "j1",
-        "terminal": "8"
-      },
-      "note": "local handshake loopback: RTS → CTS"
-    },
-    {
-      "a": {
-        "instance": "j1",
-        "terminal": "4"
-      },
-      "b": {
-        "instance": "j1",
-        "terminal": "6"
-      },
-      "note": "local loopback: DTR → DSR"
-    },
-    {
-      "a": {
-        "instance": "j1",
-        "terminal": "4"
-      },
-      "b": {
-        "instance": "j1",
-        "terminal": "1"
-      },
-      "note": "local loopback: DTR → DCD"
-    },
-    {
-      "a": {
-        "instance": "j2",
-        "terminal": "7"
-      },
-      "b": {
-        "instance": "j2",
-        "terminal": "8"
-      },
-      "note": "local handshake loopback: RTS → CTS"
-    },
-    {
-      "a": {
-        "instance": "j2",
-        "terminal": "4"
-      },
-      "b": {
-        "instance": "j2",
-        "terminal": "6"
-      },
-      "note": "local loopback: DTR → DSR"
-    },
-    {
-      "a": {
-        "instance": "j2",
-        "terminal": "4"
-      },
-      "b": {
-        "instance": "j2",
-        "terminal": "1"
-      },
-      "note": "local loopback: DTR → DCD"
     }
   ],
   "notes": [

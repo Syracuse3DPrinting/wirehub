@@ -36,6 +36,8 @@ const SCOPES = [
   { id: 'catalog:write', label: 'Change the catalog', hint: 'catalog:write' },
   { id: 'imports', label: 'Write imported documents', hint: 'imports' },
   { id: 'drafts:write', label: 'Draft work (agents)', hint: 'drafts:write: creates and edits designs and library items; never deletes, releases or publishes' },
+  { id: 'tools:run', label: 'Tool runs (agents)', hint: 'tools:run: starts board outputs, enclosure generation, firmware compiles, print slicing and device exports; changes no records' },
+  { id: 'imports:write', label: 'CAD publish', hint: 'imports:write: a CAD tool publishes reviewed revisions as library records (POST /api/imports/cad); nothing else' },
 ] as const;
 const stamp = (iso: string | null | undefined): string => (iso === null || iso === undefined ? '' : localDateTime(iso));
 const revoked = (t: TokenView): boolean => t.revokedAt !== null && t.revokedAt !== undefined;
@@ -114,6 +116,9 @@ export function TokensPanel(): JSX.Element {
       <form className="flex flex-wrap items-end gap-3 border-b border-line px-4 py-3" aria-label="New token" onSubmit={(e) => { e.preventDefault(); void create(); }}>
         <Field label="For" className="w-56"><Input value={name} maxLength={80} placeholder="laptop scripts" onChange={(e) => setName(e.target.value)} /></Field>
         <div className="flex flex-col gap-1.5 pb-1" role="group" aria-label="Scopes">
+          <span title="read: every token reads what its person may read; tick nothing else for a read-only token">
+            <Checkbox label="Read (always)" checked disabled onCheckedChange={() => undefined} />
+          </span>
           {SCOPES.map((s) => (
             <span key={s.id} title={s.hint}>
               <Checkbox label={s.label} checked={scopes.includes(s.id)} onCheckedChange={(on) => setScopes((cur) => (on ? [...cur, s.id] : cur.filter((x) => x !== s.id)))} />

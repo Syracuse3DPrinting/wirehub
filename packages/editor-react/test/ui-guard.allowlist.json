@@ -1,64 +1,11 @@
 {
   "_doc": "Violations of the UI guard (packages/editor-react/test/ui-guard.test.ts) that exist today. This list may only shrink: lower a count when you fix a violation (UI_GUARD_UPDATE=1 pnpm --filter @wirehub/editor-react test -- ui-guard does it), never raise one.",
   "files": {
-    "packages/editor-react/src/panels/BreakoutPanel.tsx": {
-      "native-select": 2
-    },
-    "packages/editor-react/src/panels/BuildEditor.tsx": {
-      "native-select": 1
-    },
-    "packages/editor-react/src/panels/ComponentEditor.tsx": {
-      "native-select": 1
-    },
-    "packages/editor-react/src/panels/ConnectorJourney.tsx": {
-      "native-select": 2
-    },
-    "packages/editor-react/src/panels/DesignLifecycleDialogs.tsx": {
-      "native-select": 1
-    },
-    "packages/editor-react/src/panels/fields.tsx": {
-      "native-select": 1
-    },
-    "packages/editor-react/src/panels/Inspector.tsx": {
-      "native-select": 8
-    },
-    "packages/editor-react/src/panels/KitEditor.tsx": {
-      "native-select": 2
-    },
-    "packages/editor-react/src/panels/PcbaEditor.tsx": {
-      "native-select": 1
-    },
-    "packages/editor-react/src/panels/Pick.tsx": {
-      "native-select": 1
-    },
-    "packages/editor-react/src/panels/RecordCompare.tsx": {
-      "native-select": 1
-    },
-    "packages/editor-react/src/panels/WireBuilder.tsx": {
-      "native-select": 5
-    },
     "packages/editor-react/src/panels/WireModel3d.tsx": {
-      "raw-hex": 1,
-      "native-select": 2
-    },
-    "packages/editor-react/src/panels/WireStockEditor.tsx": {
-      "native-select": 2
+      "raw-hex": 1
     }
   },
   "reasons": {
-    "packages/editor-react/src/panels/BreakoutPanel.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/BuildEditor.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/ComponentEditor.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/ConnectorJourney.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/DesignLifecycleDialogs.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/fields.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/Inspector.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/KitEditor.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/PcbaEditor.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/Pick.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/RecordCompare.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/WireBuilder.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)",
-    "packages/editor-react/src/panels/WireModel3d.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead); the hex is a three.js material colour for the dark theme's black conductor (a JS number-like value, not CSS)",
-    "packages/editor-react/src/panels/WireStockEditor.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead)"
+    "packages/editor-react/src/panels/WireModel3d.tsx": "Native select kept for now: its tests drive it with fireEvent.change, so the swap to the ui Select is its own change with the tests rewritten (follow-up bead); the hex is a three.js material colour for the dark theme's black conductor (a JS number-like value, not CSS)"
   }
 }

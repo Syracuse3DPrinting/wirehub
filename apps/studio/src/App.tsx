@@ -38,7 +38,7 @@
 import { QueryClient, QueryClientProvider, QueryObserver, useQueryClient } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { useEffect, useState, useSyncExternalStore, type JSX } from 'react';
-import { CoverSlotContext, WireHubToaster, registerBodyLayouts, setCommitHook, type CoverSlot } from '@wirehub/editor-react';
+import { apiCutawayArt, CoverSlotContext, CutawayArtContext, WireHubToaster, registerBodyLayouts, setCommitHook, type CoverSlot } from '@wirehub/editor-react';
 import { RecordCover } from './RecordCover.tsx';
 import { registerDrawingArt } from '@wirehub/docs';
 import { installBranding, installModuleArt } from '../module-art.ts';
@@ -164,9 +164,11 @@ export function App({
       <ServerEvents locks={locks} {...(providedModules === undefined ? { onCatalog: syncRuntimeModules } : {})} />
       <StudioProvider>
         <CoverSlotContext.Provider value={pickerCover}>
+        <CutawayArtContext.Provider value={apiCutawayArt}>
         <CommandRegistryProvider>
           <RouterProvider router={router} />
         </CommandRegistryProvider>
+        </CutawayArtContext.Provider>
         </CoverSlotContext.Provider>
       </StudioProvider>
       </LockClientContext.Provider>

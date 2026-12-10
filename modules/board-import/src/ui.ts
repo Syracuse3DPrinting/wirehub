@@ -21,7 +21,7 @@ import type { RouteProps } from '@wirehub/modules';
 import { createElement as h, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 
 import { kicadDepiction } from './art.ts';
-import { BOM_FIELDS, CPL_FIELDS, detectColumns, isPlacement, tableOf, type BomField, type CplField } from './bom.ts';
+import { BOM_FIELDS, CPL_FIELDS, csvText, detectColumns, isPlacement, tableOf, type BomField, type CplField } from './bom.ts';
 import { deriveBoard, type DerivedBoard } from './derive.ts';
 import { readGerberSet } from './gerber-art.ts';
 import type { BoardSource } from './kicad.ts';
@@ -130,10 +130,15 @@ async function pickFile(file: File): Promise<Picked | string> {
     }
   }
   if (name.endsWith('.csv')) {
-    const text = new TextDecoder().decode(bytes);
-    const role: Role = isPlacement(text) ? 'cpl' : 'bom';
-    const table = tableOf(text, role);
-    return { role, file, bytes, header: table.header, mapping: detectColumns(table.header, role) as Record<string, string>, fact: `${table.rows.length} rows` };
+    try {
+      const text = csvText(bytes, file.name);
+      const role: Role = isPlacement(text) ? 'cpl' : 'bom';
+      const table = tableOf(text, role);
+      // kept as UTF-8 from here on (the import reads the text the preview read)
+      return { role, file, bytes: new TextEncoder().encode(text), header: table.header, mapping: detectColumns(table.header, role) as Record<string, string>, fact: `${table.rows.length} rows` };
+    } catch (error) {
+      return `${file.name} could not be read as a BOM or placement: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
   return `${file.name}: not a board file.`;
 }

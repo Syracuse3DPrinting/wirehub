@@ -1,5 +1,5 @@
 /**
- * The inventory store on Postgres (migrations 0028, 0032; `server/inventory/store.ts`): every engine
+ * The inventory store on Postgres (migrations 0028, 0032, 0037; `server/inventory/store.ts`): every engine
  * transaction is one database transaction under the org's row-level security. Lots read for a
  * change are locked (`FOR UPDATE`, in id order), so two people consuming the same reel serialise
  * and the balance checks (and the table's own CHECKs) hold. The ledger and batches are
@@ -146,6 +146,16 @@ function pgTx(tx: Tx, orgId: string, actor: string): InvTx {
       const limit = filter.limit === undefined ? sql`` : sql` LIMIT ${filter.limit}`;
       return (await sql<BatchRow>`SELECT * FROM studio.inv_batch WHERE ${sql.join(parts, sql` AND `)} ORDER BY at DESC, id DESC${limit}`.execute(tx)).rows.map(batchOf);
     },
+    batch: async (id) => (await sql<BatchRow>`SELECT * FROM studio.inv_batch WHERE id = ${id}`.execute(tx)).rows.map(batchOf)[0],
+    serialsTaken: async (item, serials) => {
+      if (serials.length === 0) return [];
+      return (await sql<{ serial: string }>`SELECT serial FROM studio.inv_unit_serial WHERE item_kind = ${item.kind} AND item_id = ${item.id} AND serial = ANY(${[...serials]}::text[])`.execute(tx)).rows.map((r) => r.serial);
+    },
+    batchesWithSerial: async (serial) =>
+      (await sql<BatchRow>`SELECT b.* FROM studio.inv_unit_serial s JOIN studio.inv_batch b ON b.org_id = s.org_id AND b.id = s.batch_id WHERE s.serial = ${serial} ORDER BY b.at DESC, b.id DESC`.execute(tx)).rows.map(batchOf),
+    renameDesign: async (from, to) => {
+      await sql`SELECT studio.inv_rename_design(${from}, ${to})`.execute(tx);
+    },
     putLocation: async (l) => {
       await sql`INSERT INTO studio.inv_location (org_id, id, parent_id, name, note, version, created_at)
         VALUES (${orgId}::uuid, ${l.id}, ${l.parent ?? null}, ${l.name}, ${l.note ?? null}, ${l.version}, ${l.createdAt}::timestamptz)
@@ -175,6 +185,11 @@ function pgTx(tx: Tx, orgId: string, actor: string): InvTx {
       await sql`INSERT INTO studio.inv_batch (org_id, id, item_kind, item_id, design_rev, reservation_id, variant, units, failed, batch_code, serials, measured, output_lot, note, at, actor)
         VALUES (${orgId}::uuid, ${b.id}, ${b.item.kind}, ${b.item.id}, ${b.rev ?? null}, ${b.reservation ?? null}, ${b.variant ?? null}, ${b.units}, ${b.failed}, ${b.batchCode ?? null},
           ${b.serials}::text[], ${JSON.stringify(b.measured)}::jsonb, ${b.outputLot ?? null}, ${b.note ?? null}, ${b.at}::timestamptz, ${b.by})`.execute(tx);
+      // the primary key keeps a serial unique per item, even against a batch committing at the same moment
+      if (b.serials.length > 0) {
+        await sql`INSERT INTO studio.inv_unit_serial (org_id, item_kind, item_id, serial, batch_id, n)
+          SELECT ${orgId}::uuid, ${b.item.kind}, ${b.item.id}, s.serial, ${b.id}, s.n FROM unnest(${b.serials}::text[]) WITH ORDINALITY AS s(serial, n)`.execute(tx);
+      }
     },
   };
 }
@@ -183,6 +198,12 @@ function pgTx(tx: Tx, orgId: string, actor: string): InvTx {
 export const isConcurrencyFailure = (error: unknown): boolean => {
   const code = (error as { code?: unknown } | null)?.code;
   return code === '40P01' || code === '40001';
+};
+
+/** Another batch took one of these serials between the check and the insert (`inv_unit_serial`'s key). */
+const isSerialTaken = (error: unknown): boolean => {
+  const e = error as { code?: unknown; constraint?: unknown; constraint_name?: unknown } | null;
+  return e?.code === '23505' && (e.constraint === 'inv_unit_serial_pkey' || e.constraint_name === 'inv_unit_serial_pkey');
 };
 
 const RETRIES = 2;
@@ -200,6 +221,7 @@ export function pgInventoryStore(db: Db, orgId: string): InventoryStore {
             return out;
           });
         } catch (error) {
+          if (isSerialTaken(error)) throw new InventoryError(409, 'A serial in this batch was just recorded for this item by someone else.', 'Nothing was written. Check the serials and try again.');
           if (!isConcurrencyFailure(error)) throw error;
           if (attempt >= RETRIES) throw new InventoryError(409, 'Someone else changed the same stock at the same moment.', 'Nothing was written. Try again.');
         }

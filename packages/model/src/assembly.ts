@@ -8,6 +8,7 @@
  * questions, so they are answered once, here.
  */
 
+import { connectionJoints } from './pin-bonds.ts';
 import { isFoilPath, screenTerminations } from './bonds.ts';
 import { findWire, type CableDesign, type Db } from './model.ts';
 import type { Net } from './nets.ts';
@@ -116,7 +117,7 @@ export function assemblySideOf(design: CableDesign, instanceId: string): Assembl
  */
 export function unwiredTerminals(design: CableDesign, db: Db): ResolvedTerminal[] {
   const wired = new Set<string>();
-  for (const joint of design.joints) {
+  for (const joint of connectionJoints(design)) {
     wired.add(terminalKey(joint.a));
     wired.add(terminalKey(joint.b));
   }

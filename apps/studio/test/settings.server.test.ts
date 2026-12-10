@@ -9,7 +9,8 @@ import { describe, expect, it } from 'vitest';
 import { handleWorkbenchRequest, type WorkbenchDeps } from '../server/api.ts';
 import { memoryAssetStore } from '../server/assets.ts';
 import { sanitizePng } from '../server/png-sanitize.ts';
-import { BRANDING_PATH, ENGINEERING_PATH, effectiveTestDefaults } from '../server/settings.ts';
+import { BRANDING_PATH, DRAWING_ART_PATH, ENGINEERING_PATH, effectiveTestDefaults } from '../server/settings.ts';
+import { profileDocPath, profileSha } from '../server/drawing-art-store.ts';
 import { memoryDocStore } from '../server/storage/doc-store.ts';
 import { makePng, pngDataUri } from './png-fixture.ts';
 
@@ -176,6 +177,35 @@ describe('branding settings', () => {
     expect((await put(d, { art: { labelTemplates: { bad: { label: 'x', src: 'y', lines: [{ text: '{nope}' }] } } } }, next)).status).toBe(400);
   });
 
+  it('moves an older file\'s inline profiles into documents of their own on its next write, losing nothing, and edits one profile alone', async () => {
+    const { deps: d, docs } = deps();
+    const view = (x0: number) => ({ box: [x0, -2, 10, 2], fills: [{ d: 'M0 -2L10 -2L10 2L0 2Z' }], edges: 'M0 -2L10 -2', exit: [0, 0] });
+    const profile = (label: string, x0 = 0) => ({ label, units: 'mm', view: 'top', views: { top: view(x0) }, src: 'test' });
+    const template = { label: 'House', src: 'test', lines: [{ text: '{headline}' }] };
+    // saved before profiles were kept apart: one file, profiles inline
+    await docs.write(DRAWING_ART_PATH, { src: 'Hub settings (entered in the app)', labelTemplates: { house: template }, profiles: { a: profile('A'), b: profile('B') } });
+    const before = await get(d);
+    expect((before.body as { ownArt: unknown }).ownArt).toEqual({ src: 'Hub settings (entered in the app)', labelTemplates: { house: template }, profiles: { a: profile('A'), b: profile('B') } });
+    // a write of anything moves them: the file names them by content address, each a document
+    const saved = await put(d, { organisation: 'Acme', art: (before.body as { ownArt: unknown }).ownArt }, before.headers!.ETag!);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const stored = docs.docs.get(DRAWING_ART_PATH) as { profiles?: unknown; profileRefs: Record<string, string> };
+    expect(stored.profiles).toBeUndefined();
+    expect(stored.profileRefs).toEqual({ a: profileSha(profile('A')), b: profileSha(profile('B')) });
+    expect((await get(d)).body).toMatchObject({ ownArt: { labelTemplates: { house: template }, profiles: { a: profile('A'), b: profile('B') } } });
+    // one profile replaced through its own address; the old document goes, the others stay
+    const one = await handleWorkbenchRequest({ method: 'GET', path: '/api/settings/branding/profiles/a' }, d);
+    expect((await handleWorkbenchRequest({ method: 'PUT', path: '/api/settings/branding/profiles/a', body: profile('A2', 1), headers: { 'if-match': '"stale"' } }, d)).status).toBe(409);
+    const changed = await handleWorkbenchRequest({ method: 'PUT', path: '/api/settings/branding/profiles/a', body: profile('A2', 1), headers: { 'if-match': one.headers!.ETag! } }, d);
+    expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+    expect(docs.docs.has(profileDocPath(profileSha(profile('A'))))).toBe(false);
+    expect((await get(d)).body).toMatchObject({ organisation: 'Acme', ownArt: { labelTemplates: { house: template }, profiles: { a: profile('A2', 1), b: profile('B') } } });
+    // removing the art removes every profile document with it
+    const tag = (await get(d)).headers!.ETag!;
+    expect((await put(d, { organisation: 'Acme', art: null }, tag)).status).toBe(200);
+    expect([...docs.docs.keys()].filter((k) => k.startsWith('data/drawing-art'))).toEqual([]);
+  });
+
   it('keeps the general note and tolerance rows, dropping empty rows', async () => {
     const { deps: d } = deps();
     const tag = (await get(d)).headers!.ETag!;
@@ -205,6 +235,23 @@ describe('engineering settings (testing defaults, electrical thresholds, approva
     const cleared = await eng(d, 'PUT', {}, saved.headers!.ETag!);
     expect(cleared.status).toBe(200);
     expect(docs.docs.has(ENGINEERING_PATH)).toBe(false);
+  });
+
+  it('lets only an owner change release approvals, self-approval and change control', async () => {
+    const { deps: d, docs } = deps();
+    const as = (role: 'owner' | 'editor', body: unknown, ifMatch: string) =>
+      handleWorkbenchRequest({ method: 'PUT', path: '/api/settings/engineering', body, headers: { 'if-match': ifMatch }, user: { name: role, source: 'session', role } }, d);
+    const first = await eng(d, 'GET');
+    for (const body of [{ approvals: { enabled: true } }, { approvals: { enabled: false, selfApproval: true } }, { changeControl: { required: true } }]) {
+      expect((await as('editor', body, first.headers!.ETag!)).status).toBe(403);
+    }
+    expect(docs.docs.has(ENGINEERING_PATH)).toBe(false);
+    const owner = await as('owner', { approvals: { enabled: true, selfApproval: true } }, first.headers!.ETag!);
+    expect(owner.status).toBe(200);
+    // an editor saving the rest of the form, with the release rules sent as they are, still saves
+    const editor = await as('editor', { approvals: { enabled: true, selfApproval: true }, electrical: { maxDropV: 0.3 } }, owner.headers!.ETag!);
+    expect(editor.status).toBe(200);
+    expect(docs.docs.get(ENGINEERING_PATH)).toMatchObject({ approvals: { enabled: true, selfApproval: true }, electrical: { maxDropV: 0.3 } });
   });
 
   it('keeps the organisation currency and labour rate, and refuses a bad code or rate', async () => {

@@ -33,6 +33,16 @@ export interface WireLibraryAdapter {
   saveStock(recipe: WireRecipe, create: boolean): Promise<Outcome<{ recipe: WireRecipe }>>;
   /** the bench's strip steps per construction — the 3D view's presets */
   practice?(): Promise<Outcome<StripPractice[]>>;
+  /** the fonts the hub holds (Settings › Branding): a jacket marking may be printed in one */
+  fonts?(): Promise<Outcome<MarkingFontChoice[]>>;
+}
+
+/** A font a jacket marking may name (`WireJacketMarking.font`). */
+export interface MarkingFontChoice {
+  /** the hub's font id */
+  id: string;
+  /** what the picker lists it as: the family, and its style when it has one */
+  label: string;
 }
 
 /** An in-memory adapter — tests and hosts with no server. */
@@ -210,7 +220,7 @@ export function layFor(recipe: WireRecipe, arrangement: WireLayOrder['arrangemen
 
 /**
  * Change the arrangement, and what goes with it: a figure-8 (two jacketed
- * legs moulded together) has a web and no overall
+ * legs molded together) has a web and no overall
  * jacket; leaving figure-8 drops the web.
  */
 export function withArrangement(recipe: WireRecipe, arrangement: WireLayOrder['arrangement'] | undefined): WireRecipe {

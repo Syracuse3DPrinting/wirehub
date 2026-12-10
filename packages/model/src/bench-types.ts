@@ -89,8 +89,10 @@ export type StripTreatment =
   | { kind: 'twist'; pigtail: string; n?: number }
   /** cut back at the jacket and left (the destination drain, a spare core) */
   | { kind: 'cut'; why: string }
-  /** runs on uncut through a breakout mould onto its leg */
-  | { kind: 'through'; to: string };
+  /** runs on uncut through a breakout mold onto its leg */
+  | { kind: 'through'; to: string }
+  /** spliced (in a mold, or in line) onto another segment's conductor: `to` names it (`w3 Red`) */
+  | { kind: 'splice'; to: string };
 
 export interface StripRow {
   element: StockElement;
@@ -134,6 +136,12 @@ export interface Bridge {
   /** a hand-fitted part in it: `r1 180 Ω` */
   part?: string;
   note?: string;
+  /**
+   * A connector's pin bond (`ConnectorInstance.bonds`): these pins are one
+   * node, joined however the builder likes. `from` is the connector, `to` the
+   * pin list; one line per bond, never a line per pin pair.
+   */
+  bond?: { instance: string; pins: string[]; label?: string };
 }
 
 export interface BenchEnd {
@@ -142,6 +150,8 @@ export interface BenchEnd {
   /** the segment ends prepared at this end (trunk end, whip ends) */
   segmentEnds: SegmentEnd[];
   bridges: Bridge[];
+  /** connectors at this end with contacts to pull out before building (`removed-pins.ts`); absent = none */
+  removedPins?: { instance: string; prefix?: string; pins: string[] }[];
 }
 
 export interface Bench {

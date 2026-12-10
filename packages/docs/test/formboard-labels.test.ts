@@ -99,7 +99,7 @@ function read(svg: string): { captions: Caption[]; glyphs: { kind: string; poly:
     captions.push({ group: `${m[1]}:${m[2]}`, body, poly: [corner(x0, top), corner(x0 + w, top), corner(x0 + w, bottom), corner(x0, bottom)] });
   }
   const glyphs: { kind: string; poly: Poly }[] = [];
-  for (const m of svg.matchAll(/<g data-(terminus|mould)="[^"]+" transform="translate\((-?[\d.]+) (-?[\d.]+)\) rotate\((-?[\d.]+)\)"><rect x="(-?[\d.]+)" y="(-?[\d.]+)" width="([\d.]+)" height="([\d.]+)"/g)) {
+  for (const m of svg.matchAll(/<g data-(terminus|mold)="[^"]+" transform="translate\((-?[\d.]+) (-?[\d.]+)\) rotate\((-?[\d.]+)\)"><rect x="(-?[\d.]+)" y="(-?[\d.]+)" width="([\d.]+)" height="([\d.]+)"/g)) {
     glyphs.push({ kind: m[1] as string, poly: rotatedRect({ x: Number(m[2]), y: Number(m[3]) }, Number(m[7]), Number(m[8]), Number(m[4])) });
   }
   const ticks: Poly[] = [];
@@ -121,8 +121,8 @@ describe('captions on the Y splitter', () => {
         const { captions, glyphs, ticks, pegs } = read(formboardSvg(board, page, { scale }));
         captions.forEach((caption, i) => {
           const what = `page ${page}: ${caption.group} '${caption.body}'`;
-          // a breakout's peg sits inside its mould: its label may too
-          for (const glyph of glyphs) if (!(glyph.kind === 'mould' && caption.group.startsWith('peg:'))) expect(overlaps(caption.poly, glyph.poly), `${what} on a glyph`).toBe(false);
+          // a breakout's peg sits inside its mold: its label may too
+          for (const glyph of glyphs) if (!(glyph.kind === 'mold' && caption.group.startsWith('peg:'))) expect(overlaps(caption.poly, glyph.poly), `${what} on a glyph`).toBe(false);
           for (const tick of ticks) expect(overlaps(caption.poly, tick), `${what} on a tick`).toBe(false);
           // a peg label beside its own cross is the peg; every other caption keeps off every peg
           if (!caption.group.startsWith('peg:')) for (const peg of pegs) expect(overlaps(caption.poly, peg), `${what} on a peg`).toBe(false);
@@ -135,11 +135,11 @@ describe('captions on the Y splitter', () => {
     });
   }
 
-  it("keeps the mould's caption whole on each tile that shows the breakout, where it fits", () => {
+  it("keeps the mold's caption whole on each tile that shows the breakout, where it fits", () => {
     // at 1:2 the breakout sits across the join of pages 3 and 4: the name is whole on both
     for (const page of [3, 4]) {
       const { captions } = read(formboardSvg(board, page, { scale: 0.5 }));
-      const lines = captions.filter((c) => c.group === 'mould:bk1');
+      const lines = captions.filter((c) => c.group === 'mold:bk1');
       expect(lines.length, `page ${page}`).toBeGreaterThan(0);
       for (const line of lines) {
         const xs = line.poly.map((p) => p.x);

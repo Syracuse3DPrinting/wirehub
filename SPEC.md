@@ -50,7 +50,7 @@ the base never interprets it.
   id, a sub-assembly placing itself, a malformed field — refuses the save; (b) design findings —
   unknown definitions, missing pins or ports, incompatible or open connections, shop rules,
   missing provenance — are saved with the work and shown compactly; (c) a deliberate release or
-  publication still refuses on errors. An editor gesture is refused only when it introduces (a)
+  publication names the errors and goes ahead only when they are explicitly acknowledged. An editor gesture is refused only when it introduces (a)
   or names something that is not there (a pin the part lacks); findings already present never
   freeze editing. Authorization, stale-write (`If-Match`) and path/upload safety are unchanged.
 - TypeScript strict everywhere; ESM (`"type": "module"`); packages export TS source
@@ -120,7 +120,12 @@ type Element =
   `overall-shield`, `drain` — dot-joined child ids from the root group's children. Paths must
   resolve uniquely; ids must be unique among siblings.
 - A **WireDefinition** is `{ id, label, partNumber?, structure: Element (root group), odMm?,
-  bonded?, src }`. Lengths live on instances, not definitions.
+  bonded?, jacketMarking?, src }`. Lengths live on instances, not definitions.
+- **Jacket marking** (`jacketMarking?: { text; method?: 'printed' | 'pressed'; spacingMm?; font? }`):
+  the legend on the jacket, printed on the drawing's cutaway. `font` is the id of a font the hub
+  holds (`GET /api/settings/branding/fonts`); saving a stock that sets or changes it to one the hub
+  does not hold is refused. The marking prints in that face, sized by its widths; a font the hub no
+  longer holds leaves the sheet's own face.
 - **Bonded sets** (`bonded?: { members: string[]; src }[]`): screens — shields and bare
   conductors (drains) — that touch for the whole length of the stock, so they are one copper
   mass (a foil and the drain laid against it, for example). A screen is in at most one set.
@@ -188,17 +193,27 @@ cable BOM: one line for the populated board, never lines for its parts.
 interface PcbaDefinition {
   id: string; label: string;
   partNumber: string; revision: string; build?: string;
+  // Reference designators this build leaves off (`["C7", "R12", "U3"]`): two builds of one
+  // board revision share a board file, and this is what tells their 3D models apart — a model
+  // built from the `.kicad_pcb` and the native 3D outputs leave those parts out (a STEP model
+  // is shown as the file has it). Unique, natural order; absent = every footprint fitted.
+  unfitted?: string[];
   terminals: { id: string; label?: string; note?: string;
                pads?: { ref: string; side?: 'top' | 'bottom' | 'both'; role?: 'shell' }[] }[];
-  // A PCBA sold pre-soldered to its connector exposes that connector's mating pins as
-  // terminals with ids '<prefix>.<pin>' (e.g. 'de9.5'):
-  integratedConnectors?: { connectorDefId: string; terminalPrefix: string }[];
+  // A PCBA with a connector footprint exposes that connector's mating pins as terminals
+  // with ids '<prefix>.<pin>' (e.g. 'de9.5'). `fitted` says who fits it: 'on-board' (absent)
+  // = the board arrives with it, part of the populated board; 'separately' = the board
+  // arrives without it, so the BOM, drawing and build sheet list it as its own part, one
+  // per board occurrence ("P2 | Male DE9", "P2 PCBA | <board>"):
+  integratedConnectors?: { connectorDefId: string; terminalPrefix: string;
+                           fitted?: 'on-board' | 'separately' }[];
   // Declared internal continuity — enough for end-to-end tracing without modelling the
   // electronics:
   internalLinks: { from: string; to: string; via?: string; note?: string }[];
   // The board's own nets, when it was read from a board file (`traceConductor`):
   netlist?: { src: string; terminals: Record<string, string>; parts: PcbaNetPart[] };
-  status?: 'active' | 'development' | 'legacy' | 'retired';   // absent = active
+  lifecycle?: 'draft' | 'released' | 'superseded' | 'obsolete';  // absent = from status, else released
+  status?: 'active' | 'development' | 'legacy' | 'retired';   // the old shape, read forever
   src: string;
 }
 ```
@@ -209,7 +224,7 @@ jumper settings of one board revision.
 
 ### Mechanical parts and kits
 
-A **mechanical** is a non-electrical physical part: a shell/housing/boot, a fastener, a mould,
+A **mechanical** is a non-electrical physical part: a shell/housing/boot, a fastener, a mold,
 heat-shrink, or a crimp termination part. `{ id, label, partNumber?, revision?, kind: 'shell' |
 'fastener' | 'other' | 'contact' | 'seal' | 'plug' | 'tool', termination?, src }`.
 It has **no terminals**, so it lives outside the joint/net/trace graph.
@@ -268,7 +283,10 @@ a backshell with its jackscrews, say.
 
 Every definition record may carry an optional `cost` (`{ unit, currency?, per?, breaks?, moq?, src? }`,
 `docs/interop.md`, "Costing"), and a design an optional `labourMinutes`: additive fields that feed the
-BOM's cost roll-up and change nothing else.
+BOM's cost roll-up and change nothing else. Live costs (the working copy's BOM, the lineup, the build
+view's planning cost) resolve one planning price per part: the newest dated supplier offer, in whole
+packs, else the record's `cost` at its break and minimum order (`planningPrice`); a saved revision's
+documents keep the record-price roll-up they were rendered with.
 
 A connector, connector body, component, PCBA or mechanical may carry an optional `mass: { g, src? }` and a
 wire stock `massPerLength: { gPerM, src? }` (`docs/mass.md`): grams only, absent = unknown, 0 a value, the
@@ -290,20 +308,26 @@ chassis wiring" by AWG (a rule of thumb, not a standard; a stock's `ratedCurrent
 
 ```ts
 interface CableDesign {
-  schemaVersion: 1 | 2 | 3 | 4 | 5;  // 2 = shield bonding (pigtails, pads); 4 = breakouts;
-                                     // 5 = sub-assemblies; older versions still load unchanged
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6;  // 2 = shield bonding (pigtails, pads); 4 = breakouts;
+                                     // 5 = sub-assemblies; 6 = pin bonds; older versions still load unchanged
   id: string; label: string;         // label: "<source> → <destination>"
   productRef?: string;               // the product part number this design documents
-  status?: 'active' | 'development' | 'legacy' | 'retired';   // absent = active
+  lifecycle?: 'draft' | 'released' | 'superseded' | 'obsolete';  // item lifecycle (below)
+  status?: 'active' | 'development' | 'legacy' | 'retired';   // the old shape, read forever
   instances: {
     connectors: { id: string; def: string; role?: string; note?: string;
-                  cavities?: CavityAssignment[] }[];   // crimp contacts, seals, plugs
+                  cavities?: CavityAssignment[];   // crimp contacts, seals, plugs
+                  bonds?: PinBond[];               // common pins as one node (schema v6)
+                  removedPins?: string[];          // pins pulled before building (schema v7)
+                  ncPins?: string[];               // pins left in, marked not connected (X)
+                  ringColor?: string }[];          // its ring, a `colours` vocab id (ring-color.ts)
     segments:   { id: string; def: string; lengthMm?: number; role?: string;
                   pigtails?: Pigtail[];
                   scope?: string[] }[];  // only these elements of the stock (a breakout run)
     components: { id: string; def: string; location?: string; note?: string }[];
     pcbas:      { id: string; def: string; note?: string }[];
-    mechanical?: { id: string; def: string; qty: number; attachedTo?: string; note?: string }[];
+    mechanical?: { id: string; def: string; qty: number; attachedTo?: string; note?: string;
+                   ringColor?: string }[];         // a ring molded into it (ring-color.ts)
     breakouts?: Breakout[];          // schema v4
     subassemblies?: { id: string; def: string;   // another design, by id (schema v5)
                       rev?: number;              // pinned saved version; absent = working copy
@@ -325,6 +349,13 @@ type TerminalRef = {
   pad?: string;                      // physical pad of a multi-pad PCBA terminal;
 }                                    //   NOT part of the terminal key — nets unchanged
 
+// Pins of one connector that are simply common (its ground returns bonded in the hood).
+type PinBond = {
+  pins: string[];                    // two or more pin ids, each once, in natural order
+  label?: string;                    // the node's name on the drawings and build sheet: "GND"
+  note?: string;
+}
+
 // Screens of one segment, at one end, twisted together and landed once.
 type Pigtail = {
   id: string;                        // kebab, unique per (segment, end)
@@ -341,16 +372,47 @@ twisted onto one ground pad) is two joints sharing a terminal. Nets are derived.
 its landing is an ordinary joint — joints stay the only solder facts. A PCBA terminal may
 declare the physical pads behind it, and a landing may name its pad.
 
-**Breakouts** (`breakouts.ts`). A breakout is a point along the cable — a mould or overmould
+**Pin bonds** (`pin-bonds.ts`). Pins of one connector that are simply common — usually its
+ground returns — are a bond on the connector instance, not a chain of pin-to-pin joints: one
+electrical node with no order, and the method (a bus wire, solder bridges, a strap) is the
+builder's. Every connectivity reader uses `connectionJoints(design)` — the joints plus, per bond,
+a joint from its first pin to each other pin — so a bond and the equivalent joints make
+identical nets, test spec, drawing and BOM. The build sheet lists one line per bond ("Bond
+together (GND) on j1: 4, 5, 9, 13 — method at the builder's discretion", then its note); the
+editor draws it as one labelled bus on the part. Checks: `invalid-bonds` (shape; refuses a save),
+`bond-too-few-pins`, `bond-pin-unknown`, `bond-pin-duplicate`, `bond-pin-shared` (a pin in two
+bonds of one connector: merge them) and `bond-duplicates-joint` (warning: a same-connector joint
+inside a bond). `bondsFromJoints(design, db)` migrates: each connected group of one connector's
+same-instance joints becomes one bond (notes merged, `GND` when every pin is a ground on the
+interface) and the joints go, netlist unchanged; `scripts/migrate-bonds.mjs` runs it over a
+hub's designs through the API (`--dry-run` first). A design with bonds is schema v6.
+
+**Removed and not-connected pins** (`removed-pins.ts`). `removedPins` on a connector instance (or
+`{ <prefix>: pins }` on a board instance) are contacts physically pulled before the plug is built:
+the face crosses them out under "Remove pins 6, 7, 10", and the build sheet lists the step (schema
+v7). `ncPins` are contacts left in the plug but used for nothing: crossed out the same way under
+"X = Not connected: 1, 2, 3, 4, 10", with no build step (optional and additive: no schema
+version). Nothing may be joined to either. Checks: `invalid-removed-pins` / `invalid-nc-pins`
+(shape; refuse a save), `removed-pin-unknown`, `removed-pin-duplicate`, `removed-pin-joined`,
+`nc-pin-unknown`, `nc-pin-duplicate`, `nc-pin-joined`, `nc-pin-removed` (a pin in both lists).
+
+**Ring colours** (`ring-color.ts`). The coloured band that tells two identical plugs apart (the
+white and the red RCA of a pair) belongs to the occurrence, not the part: `ringColor` on the
+connector instance, or on a mold or hood attached to it, a `colours` vocabulary id. Two such plugs
+are one connector record and one BOM line; the drawing paints each ring from it (else a colour word
+in the connector's name, else the conductor on it). Check: `invalid-ring-color` /
+`ring-color-unknown` (error). Optional and additive: no schema version.
+
+**Breakouts** (`breakouts.ts`). A breakout is a point along the cable — a mold or overmold
 — where one segment end (the trunk) meets the ends of its legs.
 
 ```ts
 type Breakout = {
   id: string;
-  mould?: string;                    // a `mechanical` instance id
+  mould?: string;                   // a `mechanical` instance id (stored name; `mold` is read too)
   trunk: { segment: string; end: 'a' | 'b' };
   legs: { segment: string; end: 'a' | 'b' }[];
-  housed?: string[];                 // instances inside the mould (a jack inset in it)
+  housed?: string[];                 // instances inside the mold (a jack inset in it)
   conductors: { segment: string; path: string;
                 fate: 'through' | 'terminated' | 'nc';
                 leg?: string;        // through: the leg it continues on
@@ -360,8 +422,8 @@ type Breakout = {
 
 Every conductor and screen (in scope) of the trunk end and of each leg end is accounted for
 exactly once. **Through**: the same physical conductor continues uncut on a leg of the same
-stock — continuous copper, no joint. **Terminated**: it ends in the mould, soldered there.
-**NC**: cut back in the mould, with a reason. A design carrying breakouts is schema v4.
+stock — continuous copper, no joint. **Terminated**: it ends in the mold, soldered there.
+**NC**: cut back in the mold, with a reason. A design carrying breakouts is schema v4.
 
 **Sub-assemblies** (`subassemblies.ts`). A design may place other designs: a harness made of
 cables, a Y made of two leads. A sub-assembly instance names the design (`def`) and, optionally, a
@@ -369,9 +431,9 @@ saved version (`rev`); absent, it follows the working copy, and **saving a versi
 unpinned sub-assembly to the saved version that captures its working copy** — the revision it equals,
 or, when it equals none, a version of it saved automatically with the parent ("Captured with
 <parent> Rev N"). A version always names the same parts; nobody has to freeze or release a child
-first. Release is the deliberate boundary: submitting or approving a version whose pins name
+first. Release is the deliberate boundary: releasing, submitting or approving a version whose pins name
 unreleased revisions, or which was saved with unresolved errors, names them and needs an explicit
-acknowledgement (kept with the approval comment). The placed design's unconnected ends are its **ports**: every connector pin
+acknowledgement (kept with the release or approval comment). The placed design's unconnected ends are its **ports**: every connector pin
 (including a board's integrated connector), each conductor and screen of a wire end nothing is
 soldered to and that is in no breakout and twists no pigtail (a **flying lead**), and the free ports
 of its own sub-assemblies. A port is a terminal of the instance named `<instance>:<terminal>` or
@@ -534,23 +596,128 @@ designs a shop sells: its number (one number, or a family pattern `CBL-00090-XX`
 fill), `aliases` (other names and numbers), option axes, and **variants** — each a design with its
 own number, length and option values. `productIssues` checks them against the designs, the scheme
 and the released revisions; `mergeProducts` and `splitProduct` regroup them (merged families
-become aliases); `lineupRows` / `lineupCsv` list every variant with its released revision, cost
-roll-up and route. Product and variant numbers count as taken for every suggestion and in the
+become aliases); `lineupRows` / `lineupCsv` list every variant with its released revision and label, the cost
+roll-up at planning prices of that released revision's content (its design and frozen definitions; the working copy's,
+marked `costBasis: 'working'`, when nothing is released) and route. Product and variant numbers count as taken for every suggestion and in the
 duplicate report; a family's next variant number comes from the scheme (`variantOf`).
 Every record (`RecordMeta`) and design may carry a **route** — `make`, `contract` (with its
 `maker`) or `buy` (with `suppliers`) — checked as warnings (`route-buy-no-supplier`,
 `route-contract-no-maker`) and shown as a badge. A product change raises `product.changed`.
 
+### Release and revision labels
+
+Release is always an explicit, recorded step on a saved version (`specs/design-versions.md` §5,
+format `wirehub/design-version@3`): with release approvals off an owner or editor releases it
+(`POST /api/designs/:id/versions/:rev/release`; unresolved errors need `acknowledge`), with them on
+approving releases it; the submitter does not approve their own submission unless the hub allows it
+(`approvals.selfApproval`; unset: only on a hub without sign-in). Only an owner changes these release
+rules (approvals, approver roles, self-approval, change orders required): `PUT /api/settings/engineering`
+answers 403 to anyone else who changes them. `isReleased` (`@wirehub/model`) is
+the one definition documents, the document manifest, the lineup, adopt, sub-assembly pins and
+`version.released` read; versions saved before (format 1/2) keep their old meaning (released on save
+with approvals off, when approved with them on). A released version never changes: it cannot be
+unlocked, nor can a revision a released parent pins (no forced unlock). Labels are derived by
+`revisionLabels` from the design's version list under the hub's scheme (Settings › Engineering,
+`revisionLabels.scheme`): `rev` — a release is `Rev N`, a version a person marks as a working target
+`Rev N+1-PT1`, `-PT2` …, the saves between `Rev N+1-PT1.1` …; `semver` — a release raises major,
+minor or patch. A release keeps its label; older versions are `Rev <rev>`. The integer `rev`, the
+storage layout and URLs are unchanged; API summaries, the manifest and the lineup carry `label`, and
+documents print it. A drawing's own `revision` is never changed by a save, and when the drawing
+has one the title block's REV prints it, with the design revision label beside it (the build sheet
+and BOM header's *Version* fact; the drawing's revision table); without one, REV is the design
+revision label (`revisionCell`, @wirehub/docs). A revision released before this rule (its release
+has no `revCell: 'drawing'`) keeps printing its design label in REV: its renders, render keys and
+package hash are unchanged. Documents spell it mold; a revision released before that (no
+`spelling: 'mold'` on its release) keeps "mould" in its documents, byte for byte. Stored names that
+say mould stay as stored and are also read as mold (`docs/document-manifest.md`, "Mold, not mould").
+
+### Change orders and deviations
+
+`specs/change-orders.md`, `docs/change-orders.md`. A **change order** (`CO-00001`, numbered by the
+scheme's kind `change-order` or that fallback) names affected items (`design:<id>`,
+`definition:<kind>:<id>`), each from a released revision to a saved one, with a disposition of the
+from-revision's stock; it goes Draft → In review → Approved → Released (or Rejected / Cancelled).
+Review follows the release-approval rules (approver roles, four eyes). Releasing it runs every
+to-revision's own release step in one unit of work (all or none) and records
+`release.changeOrder`; with approvals on, the approved order stands for each revision's approval.
+Settings › Engineering `changeControl.required` refuses direct releases. A **deviation** permits
+departing from one item revision for a scope (quantity, batches, serials, a date) until it expires.
+Both are Postgres rows (0043), not catalog data. Home lists what waits for the person; personal
+email / URL notifications are per-person preferences; events `change.*`, `deviation.approved`.
+
+### Item types and the lifecycle
+
+`specs/item-backbone.md` §2–§4.1. `item-types.ts` is the registry of item types: each built-in
+type (`connector`, `component`, `wire` "Stock", `pcba` "Board", `mechanical` "Hardware", `kit`,
+`body`, `interface` "Pinout", `cable`, `subassembly`, `device`, `product`) names its list, editor,
+part-number kinds and whether placements pin it. `REVISION_KINDS`, `UsageKind`, `ADOPT_KINDS`,
+`PN_KINDS`, `LIBRARY_RULE_SUBJECTS` and the importer's definition lists are computed from it.
+`Db.itemTypes` (the catalog's `item-types.json`) overlays a built-in's label, attributes and
+lifecycle states and adds custom types (`itemTypes(db)`).
+
+**Custom types and generic items** (`docs/item-types.md`, backbone P3). An owner defines a type in
+Settings › Item types without code: name, the part-number kind it is numbered as (a built-in kind
+such as `mechanical-other`, or its own kind given a prefix in Settings › Part numbering), the file
+role new files get, the allowed lifecycle states and typed attributes (text, number, quantity with
+a dimension and unit from `units.ts`, yes/no, choice, date, item). Its records are `Db.items`
+(`items.json`, one list for every custom type, each naming its `type`; definition kind `items`,
+Library › Items) and are edited by the generic editor inside the shared record page. Values are
+stored as typed (`{ value: 2.5, unit: 'mm' }`); a type change never rewrites records — a value
+that no longer fits, a missing required one or an unknown type is a warning finding
+(`validateItems`). A new item starts as Draft. Files are attached on the Files tab (`files`,
+by content address). A kit line may name an item (`KitPartKind` `item`); custom items are not
+placeable in a cable design (Q5). Fresh hubs get two starter types, `document` and `firmware`,
+which the owner may edit or delete. Packs carry `item-types.json` and `items.json` as record
+files. Postgres keeps them as entity kinds `item-type` and `item` (migration 0039, with
+`entity.item_type`); routes `/api/item-types`, `/api/items` (`server/items-api.ts`).
+
+Every record carries the optional envelope fields of `RecordMeta`: `lifecycle`, `supersededBy`,
+`attributes`, `files`, `makers`, `customerNumbers` (shape-checked by `recordMetaIssues`). The
+lifecycle is one stored state per item, set by a person, never by a save: **Draft**, **Released**,
+**Superseded** (still built while stock lasts), **Obsolete** (kept for reference). It is read by
+`lifecycleOf(record)` = `lifecycle`, else the old `status` mapped one to one (`development` →
+Draft, `active`/absent → Released, `legacy` → Superseded, `retired` → Obsolete; the mapping lives
+only in `items.ts`). Editors write `lifecycle` and drop `status` (`withLifecycle`); records saved
+before read the same, nothing is rewritten, and `designStatus` still answers in the old words for
+code and documents not yet moved (the build sheet, the lineup CSV, rule scopes' `status`). A person
+A record a person creates in the editor (a library part, a connector made with New connector, a
+wire stock from the builder, a board, a kit, a custom item) starts **Draft**; records without a stored
+lifecycle keep reading Released, and records that come in through packs, imports, CSV or the API keep
+that default. A design may use Draft parts while it is unreleased; releasing a version whose parts
+are still Draft names them in the release acknowledgement (`uses-draft-part`, a warning, never a
+refusal). A person
+moves an item forward only; back from Superseded or Obsolete to Released takes the owner
+(`lifecycleMoves`; the editor and the API enforce it). Moving a library record to Superseded in the
+editor asks, optionally, for the item that supersedes it (`supersededBy`); the record head then
+reads *Superseded by <part number> <name>*, and so do pickers. Pickers (the design's parts palette
+and Add part, an assembly's line search, kit lines) hide **Obsolete** items unless *Show obsolete*
+is ticked (one preference for every picker) and show Superseded ones with their chip. A design or
+assembly whose working copy uses an Obsolete item gets a `uses-obsolete` warning (saved versions
+keep what they froze). `itemFiles` reads `files` plus the
+old `vendorDocs`; `makersOf` reads `makers` plus the old `manufacturer` + `mpn`; `itemSummary` is
+what a list row and the lifecycle chip read. One `LifecycleChip` (and `LifecycleMenu` to change the
+state) shows it everywhere: the design list and its Lifecycle filter (old `?status=retired` links
+still work), the design header, the library's board list, adopt rows; a design's lifecycle is set
+in its Notes tab. A part's **Makers** and **Other numbers** panels (library Overview; connectors,
+wires, components, boards, hardware) edit `makers` (manufacturer, maker part number, status:
+Preferred, Approved, Alternate, Not for new use, Obsolete) and `customerNumbers` (customer, their
+number, their revision). `withMakers` keeps an old `manufacturer` + `mpn` that the list still names
+and otherwise sets it to the preferred maker, so old readers and documents see the same maker as
+before. The command palette finds a part by any maker part number or customer number, and the
+Part numbers page lists "Likely duplicate items" (the same maker + maker part number, or the same
+customer number, on two records; `validateDb` warns `maker-duplicate` / `customer-number-duplicate`;
+Obsolete and Not-for-new-use makers do not count). The BOM and drawings are unchanged.
+
 ### Saved versions capture their effective inputs
 
 Saving a version is not approving it. The save records, automatically, the exact effective inputs
 (`DesignVersionFile.inputs`, `wirehub/effective-inputs@1`): every referenced connector, body,
-pinout, stock, component, board, hardware record and placed design, each with its own revision
+pinout, stock, component, board, hardware record, required-process vocabulary entry (kind `processes`) and placed design, each with its own revision
 text, the saved library-record revision it equalled, a content hash of the record as used, a hash
 of its artwork files and, for a board, the shared cover choice in force. The version also keeps the
 design findings it was saved with (`findings`); only what cannot be captured at all (a placed design
 that is missing or places itself) refuses the save. `GET /api/designs/:id/versions/:rev/inputs` lists
-the inputs against today (same, changed — record, artwork, cover, newer version — or gone), and the
+the inputs against today (same, changed — record, artwork, cover, newer version — or gone; a process is gone when the vocabulary no longer has it in force, switched off included), and the
 version view's **Inputs** panel shows "Changed since this version" with a compare link where a saved
 record revision exists. A version renders with its own frozen definitions and copied artwork,
 never silently with newer geometry. Versions saved before capture existed derive the same list from
@@ -563,24 +730,71 @@ A locked revision's document package is listed by `GET /api/designs/:id/versions
 format (but `csv` and the label `png`/`lbx`) and every base export, each with its URL, size and the
 SHA-256 of the exact bytes that URL returns, and a `packageHash` over the `[name, sha256]` pairs.
 Revision renders with default options are kept by a **render key** (the version file with its
-approval, the drawing sidecar but its revision, branding, test defaults, approvals on, PDF engine,
+approval and release, its label when that is not the plain `Rev <rev>`, the drawing sidecar but its revision, branding, test defaults, approvals on, PDF engine,
 modules, `DOCUMENT_CACHE_VERSION`), first render wins: a newer revision, live edits or a hub
-upgrade never move a released revision's hashes, approving does. They are dated with the release
+upgrade never move a released revision's hashes; releasing or approving does. They are dated with the release
 date and carry no part-number proposals. Kept in `data/.document-cache/` (files) or as `derived_blob`
 rows with cache `document` (Postgres), never exported or backed up; `version.*` webhooks link the
 manifest as `fetch.documents`.
 
+### Structure, the indented BOM and compare
+
+`model/structure.ts`, `docs/structure.md` (`specs/item-backbone.md` §5). One **structure line**
+(parent → child item, quantity in a unit of measure, reference designators, alternates) is emitted
+by designs (`designStructure`: the BOM's own fold, `foldParts`, so the BOM document and the structure
+never disagree), kits (contents), boards (connectors they arrive with) and device profiles (their
+board). Units (`model/uom.ts`): `ea`, `set`, `mm`, `m`, `g`, `kg`, `ml`, `l`, `cm2`; a quantity converts
+within its dimension only. A stock line is a length in metres; the printed BOM keeps counting pieces
+(`unit: 'ea'`, length beside it), so released documents keep their bytes. Parts delivered inside
+another line (a supplied end's contents, a board's own connector) are lines with `within`: not
+bought on their own, still "used". On Postgres the commit keeps `studio.structure_line` (0041) for
+every working copy and once per saved version; **where used** reads it (identical to the model's
+answer, held by the gate's `structure-vs-usage`). The **Structure** view of a design and tab of a
+kit or board shows the indented multi-level BOM (CSV) and, for a design, the compare of two
+versions (added, removed, changed quantity, revision and designators).
+
+**Generic assembly** (`docs/item-types.md` Assemblies, backbone P9). The built-in type `assembly`
+(kept in `items.json`, `structure: 'authored'`; a custom type may ask for lines too) holds lines a
+person writes, to any item: a design, a board, a kit, stock, a custom item, another assembly
+(`model/authored-structure.ts`). A saved revision freezes the lines with each child pinned to its
+newest released (else newest saved) revision (`ItemRevisionFile.structure`); a release is refused
+while a child that keeps revisions has none. Indented BOM, compare, where used, a cost and mass
+roll-up from the children's own roll-ups, and a BOM document printed by the BOM sheet's renderer
+(new section "Other items"; a design's BOM is unchanged). A product variant may name an assembly
+in place of a design (`ProductVariant.assembly`). Records' custom attributes are indexed on
+Postgres (`item_attr`, 0042) for `/api/items` filters (`attr.<key>=…`) and sorts (backbone P4).
+
 ### Revisions of library records, and compare
 
-`record-revisions.ts`, `docs/revisions.md`. Every library record kind keeps numbered **revisions**
-(`data/revisions/<kind>/<id>.json`): a snapshot of the record, a note, who and when, its part number,
-its drawn 2D art and its model's content address. Saving one may first give the record the scheme's
+`item-revisions.ts` (the one revision engine design versions share), `record-revisions.ts`,
+`docs/revisions.md`. Every library record kind keeps numbered **revisions**
+(`data/revisions/<kind>/<id>/<rev>.json`; Postgres `item_revision`, append-only, frozen once
+released): a snapshot of the record, a note, who and when, its part number, its drawn 2D art and its
+model's content address. They are labelled, released (**Release**, or approval) and marked as working
+targets exactly as design versions are; an outside name is kept as `sourceLabel`. Histories saved
+before (`data/revisions/<kind>/<id>.json`) are read and converted with the same numbers. Saving one may first give the record the scheme's
 next **variant** number (`suggest` with `variantOf`; the prefix scheme's two-digit suffix, a
 declarative scheme's variant segment). **Where used** per revision reads the saved design versions'
 frozen definitions. The base **compare view** takes two records, a record and a revision, or two
 revisions: fields, 2D (side by side or a difference overlay) and 3D (side by side or a two-colour
 overlay). Revisions kept elsewhere come in through a module's **`revisionSources`** (module API
-1.2) or `PUT /api/revisions/:kind/:id`.
+1.2) or `POST /api/revisions/:kind/:id/import` (append-only: saved revisions cannot be changed or removed).
+
+**Boards as one item with revisions** (`docs/board-items.md`, backbone P10, `model/board-regroup.ts`,
+`server/pinned-items.ts`). An owner regroups the board records (and mechanical parts carrying a
+revision) into items: one per part number, revisions in revision order, one **variant** per build
+(each old record slug stays the placement key and the record stays where it was, so designs, saved
+versions, art, models and stock are untouched). Which revisions are released comes from a **release
+mapping** (part number → labels) the owner supplies, else from a proposal read off status that
+applying confirms; dry run first, re-runnable, undoable until an owner confirms it. A revision that
+is released, marked **sent for fabrication**, frozen by a released design version or stocked is in
+use: its records are not edited in place (409 `revision-in-use`), and a **correction** is a new
+revision `Rev6.1` copied from it; a revision never used may be fixed in place. A board revision is
+released under the hub's one release rule (`server/releases.ts`), like every other item: directly
+when approvals are off, by submit and approve when they are on, and only through a change order
+that carries one of its records when change orders are required. Once the regroup is confirmed, a
+board record added later joins its item by part number (a new working revision, or a build of the
+revision it names); a new part number starts a new Draft item.
 
 ### Event webhooks
 
@@ -591,6 +805,19 @@ finished, catalog changed) in Settings; each delivery is a `webhook` job carryin
 under the subscription's secret (kept encrypted in the settings secrets store), retried with
 backoff, logged and redeliverable. The receiver pulls full data through the API with a token
 (`docs/webhooks.md`).
+
+Item events (`item.released`, `item.superseded`, `item.obsolete`, any item type) and
+`structure.changed` (a released revision whose lines differ from the previous release's) name the
+item by `type`, id, part number and revision label; fetch links use the stable prefix `/api/v1`.
+
+### The integration API
+
+`/api/v1/…` is `/api/…` (the same handlers), the prefix integrators use. One route table
+(`server/api-routes.ts`, from the router's index) gives each route its summary, token scope,
+dry-run class, idempotency and paging; `GET /api/openapi.json` answers it as OpenAPI 3.1 (Help ›
+API reference). `GET /api/search` ranks every item on Postgres; list endpoints take
+`?limit=&cursor=`; a POST with `Idempotency-Key` runs once in 24 h (`studio.idempotency_key`).
+`docs/integration.md` is the guide.
 
 ---
 
@@ -636,7 +863,7 @@ AGPL-3.0-only with the module exception.
 | connectors (4) | `de9-female` / `de9-male` (`CON-00012`, `CON-00013`, pins by number), `jst-xh-2-dc` (`CON-00010`), `terminal-block-4` (`CON-00011`) |
 | wires (4) | Cat 5e U/UTP, 2-pair shielded 24 AWG (foil + drain), DC 2 × 24 AWG, a neutral multicore of 3 × mini-coax + 4 cores (foil + drain) |
 | components (4) | 150 Ω and 120 Ω resistors, 100 nF capacitor, red 5 mm LED |
-| mechanicals (6), kits (1) | DE-9 backshell, 4-40 jackscrews, moulded Y body, heat-shrink, an XH-series crimp socket contact and its hand crimp tool; a backshell kit |
+| mechanicals (6), kits (1) | DE-9 backshell, 4-40 jackscrews, molded Y body, heat-shrink, an XH-series crimp socket contact and its hand crimp tool; a backshell kit |
 | PCBAs (1) | `pair-terminal-board`: cable pads to a 4-way terminal block with a jumper-selected 120 Ω termination across one pair |
 | designs (6) | `de9-crossover` (2 ↔ 3 crossed, loopbacks, a pigtail), `de9-terminal-board` (board + termination), `dc-led-lead` (inline resistor; crimp contacts in the JST XH housing), `dc-y-splitter` (breakout), `dc-pigtail-lead` (a JST XH lead with flying leads, made to be placed) and `dc-y-from-leads` (a Y built from two of them as sub-assemblies, schema v5) |
 | vocab (19 lists) | signals (power, ground and the none kinds only — **no domain**), levels, lanes, colour codes, pad roles, families, genders, locations, materials, constructions, core kinds, colours, component kinds, conditioning, sources, manufacturers, connector constructions / mountings / sourcing |

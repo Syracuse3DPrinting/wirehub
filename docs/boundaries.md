@@ -181,7 +181,7 @@ starter holds now.
 | connectors | 11, each `CON-0000n` |
 | wires | Cat 5e U/UTP, 2-pair shielded data, microphone 2-core + braid, stereo 2-core + spiral, DC 2 × 24 AWG, VGA 3 × mini-coax + 4 cores |
 | components | resistors 150 Ω / 120 Ω, 100 nF capacitor, red LED |
-| mechanicals, kits | DE-9 backshell and jackscrews (and a kit of both), RJ45 boot, moulded Y body, heat-shrink |
+| mechanicals, kits | DE-9 backshell and jackscrews (and a kit of both), RJ45 boot, molded Y body, heat-shrink |
 | boards | one synthetic RS-485 terminal adapter with a jumper-selected 120 Ω termination |
 | designs | `db9-null-modem`, `rj45-patch-t568b`, `xlr-mic-cable` (with a length-family drawing), `trs-to-2rca-y` (breakout), `rs485-de9-terminal-board` (board + termination), `usb-a-led-lead` (inline resistor), `vga-monitor-cable` (coax stock) |
 | vocab | 19 lists: signals across video, audio, serial, Ethernet, USB, power and ground |
@@ -214,7 +214,7 @@ were dropped. Dropped whole files:
 | layout | `board-faces`, `branches`, `carrier-dock`, `connector-art`, `cross-section`, `depictions`, `end-face`, `wire-model`; new `starter.test.ts` |
 | render-svg | `cross-section`, `depictions`, `entry-guides`, `part-pads`, `proposal`, `structure` (goldens regenerated) |
 | docs | the three ERP test files (contract, export, transport), `bom-sheet`, `bom`, `breakouts`, `build-sheet`, `drawing-faces`, `drawing`, `library-pn`, `lineup-export`, `part-numbers`, `products`, `standalone`; new `documents.test.ts`; `test-spec` and `wire-spec` cut to their generic cases plus new starter cases |
-| editor-react | the ERP export test, `artwork`, `bare-scart`, `board-art`, `board-diff`, `board-journey`, `board-node`, `board-to-board`, `breakout`, `cable-journey` (×2), `canvas-ergonomics`, `carrier-dock`, `carrier-through`, `compare-diff`, `compare-view`, `connection-rows`, `connector-leads`, `derive`, `edit-session`, `entry-guides`, `ground-bus`, `library-table`, `moulds`, `mount`, `part-numbers`, `pigtail-edit`, `pigtail-hand-edits` (×2), `recipe-overrides`, `record-page-order`, `repin`, `signal-tags`, `stock-swap`, `trace-highlight`, `wire-builder`, `wire-model3d`, `wire-scene` |
+| editor-react | the ERP export test, `artwork`, `bare-scart`, `board-art`, `board-diff`, `board-journey`, `board-node`, `board-to-board`, `breakout`, `cable-journey` (×2), `canvas-ergonomics`, `carrier-dock`, `carrier-through`, `compare-diff`, `compare-view`, `connection-rows`, `connector-leads`, `derive`, `edit-session`, `entry-guides`, `ground-bus`, `library-table`, `molds`, `mount`, `part-numbers`, `pigtail-edit`, `pigtail-hand-edits` (×2), `recipe-overrides`, `record-page-order`, `repin`, `signal-tags`, `stock-swap`, `trace-highlight`, `wire-builder`, `wire-model3d`, `wire-scene` |
 | studio (new: `modules.server.test.ts`) | the two ERP link tests, `board-import`, `board-texture`, `builds`, `cable-list-sync`, `cables-list`, `compare-route`, `derived`, `entry-guides`, `kicad-models`, `lineup-push`, `lineup`, `pn-agreement`, `products` (×2), `proposals`, `revisions` |
 
 In the files that were kept, individual cases asserting private designs were
@@ -263,8 +263,8 @@ base does not contain, so there is nothing generic to test:
   `board-journey` DOM, `board-diff`, `board-node`, `board-to-board`, `artwork`),
   the compare view (`compare-view`, `compare-diff`) and the part-revision pipeline,
   `bare-scart`, `ground-bus`, `carrier-dock`, `carrier-through`, `cable-journey`,
-  `moulds`, `connector-leads`: each asserts a private board, device or console.
-  Their generic parts (carrier docking, moulds, breakouts) are exercised through
+  `molds`, `connector-leads`: each asserts a private board, device or console.
+  Their generic parts (carrier docking, molds, breakouts) are exercised through
   `naming-and-flow`, `arrange` and `landings`.
 - **studio**: the two ERP link tests, `lineup`, `lineup-push`, `products`, `proposals`,
   `board-import`, `board-texture`, `kicad-models`, `revisions`, `compare-route`

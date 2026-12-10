@@ -299,6 +299,8 @@ export function DataTable<T extends object>(props: DataTableProps<T>): JSX.Eleme
 
   return (
     <div ref={setScroll} className={cx('cs-ui-dt', props.className)} data-testid={props.testId} data-compact={compact || undefined}>
+      {/* the column picker rides the header's right edge, reachable however wide the table scrolls */}
+      {menu === null || useCard ? null : <div className="cs-ui-dt-corner">{menu}</div>}
       <table className="cs-ui-dt-table" aria-label={props.label} aria-busy={props.loading === true ? true : undefined} aria-rowcount={modelRows.length} style={minWidth === undefined ? undefined : { minWidth }}>
         {useCard ? null : (
           <>
@@ -309,7 +311,7 @@ export function DataTable<T extends object>(props: DataTableProps<T>): JSX.Eleme
             </colgroup>
             <thead>
               <tr>
-                {shown.map((c, i) => {
+                {shown.map((c) => {
                   const column = table.getColumn(c.id);
                   const sortable = column?.getCanSort() === true;
                   const state = column?.getIsSorted();
@@ -330,7 +332,6 @@ export function DataTable<T extends object>(props: DataTableProps<T>): JSX.Eleme
                         ) : (
                           <span title={c.title} className={c.hideHeader === true ? 'cs-ui-sr' : undefined}>{c.header}</span>
                         )}
-                        {i === shown.length - 1 ? menu : null}
                       </span>
                     </th>
                   );

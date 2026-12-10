@@ -17,11 +17,12 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdirSync, opendirSync, rmSync, writeFileSync, chmodSync, type Dir } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, normalize, relative, sep } from 'node:path';
 
 import { dockerEngine, type DockerEngine, type DockerMount, type RegistryAuth } from './docker-engine.ts';
+import { MAX_TOOL_LOG_BYTES, MAX_TOOL_MANIFEST_BYTES, OutFileError, readOutFile } from './out-files.ts';
 import { TOOL_PACKS, toolImage, toolRegistry } from './packs.ts';
 
 export interface ToolInput {
@@ -288,11 +289,14 @@ export function dockerToolRunner(options: DockerToolRunnerOptions = {}): ToolRun
           request.signal?.removeEventListener('abort', onAbort);
         }
         const stdout = await engine.logs(id).catch(() => '');
+        // never follows a symlink: the pack's build code chose what is in the folder (out-files.ts)
         const packLog = (() => {
           try {
-            return readFileSync(join(outDir, 'log.txt'), 'utf8');
-          } catch {
-            return undefined;
+            const { bytes, size, truncated } = readOutFile(outDir, 'log.txt', MAX_TOOL_LOG_BYTES, { tail: true });
+            const text = new TextDecoder().decode(bytes);
+            return truncated ? `[log.txt is ${Math.ceil(size / 1048576)} MB; only its last ${MAX_TOOL_LOG_BYTES / 1048576} MB are kept]\n${text}` : text;
+          } catch (error) {
+            return error instanceof OutFileError && error.problem !== 'missing' ? `[log.txt was not read: ${error.message}]` : undefined;
           }
         })();
         const log = [packLog ?? '', stdout.trim() === '' ? '' : `--- container output ---\n${stdout}`].filter((s) => s !== '').join('\n');
@@ -302,7 +306,7 @@ export function dockerToolRunner(options: DockerToolRunnerOptions = {}): ToolRun
 
         let manifest: ToolManifest;
         try {
-          manifest = JSON.parse(readFileSync(join(outDir, 'manifest.json'), 'utf8')) as ToolManifest;
+          manifest = JSON.parse(new TextDecoder().decode(readOutFile(outDir, 'manifest.json', MAX_TOOL_MANIFEST_BYTES).bytes)) as ToolManifest;
         } catch (error) {
           throw new ToolRunError('manifest', `${request.pack} ${request.op} wrote no readable manifest.json (${error instanceof Error ? error.message : String(error)})`, log);
         }
@@ -350,39 +354,69 @@ function verifyOutputs(
     if (typeof output.path !== 'string' || !safeRelative(output.path) || output.path === 'manifest.json') bad(`output path ${JSON.stringify(output.path)} is not a plain relative path`);
     if (files.has(output.path)) bad(`output ${output.path} is listed twice`);
     if (typeof output.role !== 'string' || typeof output.mediaType !== 'string') bad(`output ${output.path} has no role or media type`);
-    const path = join(outDir, output.path);
-    let size: number;
+    // the file is opened without following symlinks, inside the folder, and read up to the limit (out-files.ts)
+    let bytes: Uint8Array;
     try {
-      const stat = statSync(path);
-      if (!stat.isFile()) bad(`output ${output.path} is not a file`);
-      size = stat.size;
+      bytes = readOutFile(outDir, output.path, limits.maxOutput).bytes;
     } catch (error) {
-      if (error instanceof ToolRunError) throw error;
-      return bad(`output ${output.path} is missing`);
+      if (!(error instanceof OutFileError)) throw error;
+      return bad(error.problem === 'too-large' ? `output ${output.path} is over the ${Math.round(limits.maxOutput / 1048576)} MB limit` : `output ${error.message}`);
     }
-    if (size > limits.maxOutput) bad(`output ${output.path} is ${Math.round(size / 1048576)} MB, over the limit`);
-    total += size;
+    total += bytes.byteLength;
     if (total > limits.maxTotal) bad('the outputs together are over the limit');
-    const bytes = new Uint8Array(readFileSync(path));
     const actual = sha256(bytes);
     if (actual !== output.sha256) throw new ToolRunError('hash-mismatch', `${request.pack} ${request.op}: output ${output.path} does not match its sha256 in the manifest`, log);
     files.set(output.path, bytes);
   }
   // anything the pack wrote but did not declare is ignored, never registered
   const declared = new Set([...files.keys(), 'manifest.json', manifest.log ?? 'log.txt']);
-  const extra = listFiles(outDir).filter((p) => !declared.has(p));
-  if (extra.length > 0) manifest.findings.push({ level: 'info', message: `${extra.length} undeclared file(s) in the output folder were ignored` });
+  const extra = countUndeclared(outDir, declared);
+  if (extra.count > 0) {
+    manifest.findings.push({ level: 'info', message: `${extra.complete ? '' : 'more than '}${extra.count} undeclared file(s) in the output folder were ignored${extra.complete ? '' : ` (the count stops at ${OUT_WALK_MAX_ENTRIES} entries or ${OUT_WALK_MAX_DEPTH} folders deep)`}` });
+  }
   return files;
 }
 
-function listFiles(dir: string, prefix = ''): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) out.push(...listFiles(join(dir, entry.name), rel));
-    else out.push(rel);
+/** The walk of a pack's output folder for undeclared files stops after this many entries… */
+export const OUT_WALK_MAX_ENTRIES = 10_000;
+/** …and does not go deeper than this many folders: a pack may not make the worker walk forever. */
+export const OUT_WALK_MAX_DEPTH = 16;
+
+/**
+ * Files in the output folder the manifest does not name, counted (never read; symlinks are not
+ * followed: a dirent's type is the link's own). Bounded in entries and depth; `complete` is false
+ * when a bound cut the walk short.
+ */
+export function countUndeclared(dir: string, declared: ReadonlySet<string>): { count: number; complete: boolean } {
+  let count = 0;
+  let seen = 0;
+  let complete = true;
+  const pending: { dir: string; prefix: string; depth: number }[] = [{ dir, prefix: '', depth: 0 }];
+  while (pending.length > 0) {
+    const at = pending.pop()!;
+    // read one entry at a time: a folder of a million files is not loaded to count ten thousand
+    let handle: Dir;
+    try {
+      handle = opendirSync(at.dir);
+    } catch {
+      complete = false;
+      continue;
+    }
+    try {
+      for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
+        seen += 1;
+        if (seen > OUT_WALK_MAX_ENTRIES) return { count, complete: false };
+        const rel = at.prefix === '' ? entry.name : `${at.prefix}/${entry.name}`;
+        if (entry.isDirectory()) {
+          if (at.depth + 1 >= OUT_WALK_MAX_DEPTH) complete = false;
+          else pending.push({ dir: join(at.dir, entry.name), prefix: rel, depth: at.depth + 1 });
+        } else if (!declared.has(rel)) count += 1;
+      }
+    } finally {
+      handle.closeSync();
+    }
   }
-  return out;
+  return { count, complete };
 }
 
 /** The worker's runner, when the deployment enables one (`WIREHUB_TOOL_RUNNER=docker`). */

@@ -38,6 +38,7 @@ import type {
   ConnectorBody,
   ConnectorDefinition,
   ConnectorRecord,
+  GenericItem,
   Interface,
   InterfaceLibrary,
   KitDefinition,
@@ -66,6 +67,7 @@ export const DEFINITION_KINDS = [
   'interfaces',
   'mechanicals',
   'kits',
+  'items',
 ] as const;
 
 export type DefinitionKind = (typeof DEFINITION_KINDS)[number];
@@ -83,7 +85,8 @@ export type DefinitionRecord =
   | ConnectorBody
   | Interface
   | MechanicalDefinition
-  | KitDefinition;
+  | KitDefinition
+  | GenericItem;
 
 /**
  * The persistence the definition handlers are written against. The dev server

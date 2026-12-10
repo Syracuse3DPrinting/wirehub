@@ -37,6 +37,7 @@ pack (`tools/kicad/`, KiCad 10.0.6) over the board's native `.kicad_pcb`:
    current geometry.
 
 API: `GET|POST /api/tool-outputs/pcbas/:id`, `GET /api/tool-outputs/runs/:id/log`,
+`GET /api/jobs/cleanup` answers the files no record names any more (removed by a pack update or an edit) that the daily `blob-gc` job has not deleted yet: count and size, how many are still unmarked or held for the retention days, the job's last run and its next scheduled run (Postgres only; shown on the Jobs page as "Pending clean-up").
 `POST /api/jobs/:id/cancel`, `POST /api/jobs/:id/retry`.
 
 **The source is kept at import.** Importing a board from its `.kicad_pcb` (board-import) keeps the
@@ -133,8 +134,9 @@ connects to or operates a printer.
 
 API: `GET|PUT /api/print/profiles`, `GET|POST /api/print/slicers/orcaslicer/profiles`, `GET|POST /api/print/mechanicals/:id`,
 `POST /api/print/mechanicals/:id/files`, `DELETE /api/print/mechanicals/:id/files/:asset`,
-`POST /api/print/mechanicals/:id/variants`. Resin printing is not offered; why, and what
-it would take: `docs/print-resin.md`.
+`POST /api/print/mechanicals/:id/variants`. Resin printing (the resin pack, `.goo` output):
+`docs/print-resin.md`. An agent starts these runs over MCP with `run_tool` and a `tools:run`
+token (`docs/mcp.md`).
 
 ## The runner
 

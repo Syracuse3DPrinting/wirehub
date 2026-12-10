@@ -27,13 +27,19 @@ import { suggestDesignId } from '../persistence.ts';
  */
 
 import {
+  authoredParents,
   interfacesOnBody,
+  itemTypeByList,
   kitsContaining,
   validateDb,
   type CableDesign,
   type ConnectorDefinition,
   type Db,
   type KitDefinition,
+  type GenericItem,
+  itemFiles,
+  itemTypeById,
+  itemTypes,
   type KitPartKind,
   type PcbaDefinition,
   type WireDefinition,
@@ -62,6 +68,7 @@ import {
   LIBRARY_KINDS,
   DEFINITION_NOUNS,
   createDefinition,
+  startsDraft,
   deleteDefinition,
   saveDefinition,
   usageNames,
@@ -94,7 +101,7 @@ import { factColumns, libraryColumns, libraryRows, type LibraryTableContext } fr
 import { LibraryTable } from './LibraryTable.tsx';
 import { Tab, TabList, Tabs } from '../ui/Tabs.tsx';
 import { asFindings, Button, Dialog, Field, FindingsChip, Input, Menu, notify, Section, type Finding } from '../ui/index.ts';
-import { PropertiesGrid, RecordHead, SourceBlock, WhereUsed, type DesignFacts, type RecordAction } from './RecordOverview.tsx';
+import { CadSourceLine, PropertiesGrid, RecordHead, SourceBlock, VendorDocsBlock, WhereUsed, type DesignFacts, type RecordAction } from './RecordOverview.tsx';
 import {
   LIBRARY_PANE_DEFAULT,
   LIBRARY_PANE_SHORTCUT,
@@ -112,21 +119,32 @@ import { BuiltInConnectorArt, builtInConnectorArt } from './BuiltInArt.tsx';
 import { MODEL_KINDS, type ModelCoverAdapter, type ModelsAdapter } from '../models.ts';
 import { BoardComponentsSection } from './BoardComponentsSection.tsx';
 import type { BoardJourneyHost } from '../board-journey.ts';
-import { BoardJourneyStep, BoardJourneyStrip, BoardSourceRow, JOURNEY_STEPS, isJourneyTab, useBoardJourney } from './BoardJourney.tsx';
+import { BoardJourneyChecklist, BoardJourneyStep, BoardSourceRow, JOURNEY_STEPS, JourneyStateIcon, isJourneyTab, useBoardJourney } from './BoardJourney.tsx';
 import { ComponentEditor } from './ComponentEditor.tsx';
 import { ConnectorEditor } from './ConnectorEditor.tsx';
 import { ConnectorJourney } from './ConnectorJourney.tsx';
 import { KitEditor } from './KitEditor.tsx';
+import { GenericItemEditor } from './GenericItemEditor.tsx';
+import { ItemFilesSection, type ItemFilesAdapter } from './ItemFilesSection.tsx';
 import { MechanicalEditor } from './MechanicalEditor.tsx';
 import { Pick } from './Pick.tsx';
 import { PcbaEditor } from './PcbaEditor.tsx';
 import { Splitter } from './Splitter.tsx';
 import { Cutaway, WireStockEditor, type CrossSectionRenderer } from './WireStockEditor.tsx';
 import { WireStockDetail, type WireDetailTab } from './WireStockDetail.tsx';
+import { CutawayArtMenu } from './CutawayArt.tsx';
 import { blankRecipe, duplicateRecipe, type VendorDocumentsAdapter, type WireLibraryAdapter } from '../wire-builder.ts';
 import type { HousingSpec, WireLibrary, WireRecipe } from '@wirehub/model';
 import { useUnsavedChangesGuard } from './useUnsavedChangesGuard.ts';
 import { useEditLocked } from './edit-session.ts';
+import { isRevisionKind, withCustomerNumbers, withLifecycle, withMakers, type ItemRef, type LifecycleState } from '@wirehub/model';
+import type { RevisionsAdapter, RevisionsView } from '../revisions.ts';
+import { RevisionsSection } from './RevisionsSection.tsx';
+import { LifecycleSlot } from '../record-page/lifecycle-slot.tsx';
+import { ItemMakersPanels } from '../record-page/ItemMakersPanel.tsx';
+import { RecordTabBar, RecordTabPanel, type RecordTabId } from '../record-page/RecordTabs.tsx';
+import { RevisionPicker, revisionLabelOf, type RevisionSibling } from '../record-page/RevisionPicker.tsx';
+import { CompareWith } from '../record-page/CompareWith.tsx';
 
 export interface LibraryProps {
   /** Show the contents of an installed pack across the Library's category tabs. */
@@ -138,6 +156,8 @@ export interface LibraryProps {
   db: Db;
   /** how this host stores definitions; without one the Library is read-only */
   definitions?: DefinitionsAdapter;
+  /** the person is the hub's owner: may move a Superseded or Obsolete record back to Released */
+  owner?: boolean;
   /** Read catalog ownership on a view-only host without exposing write operations. */
   readDefinitions?: Pick<DefinitionsAdapter, 'list'>;
   /** a read-only look on purpose (a phone): no "can't change" note and no "New" button */
@@ -218,6 +238,13 @@ export interface LibraryProps {
    * the spec sheet.
    */
   vendorDocuments?: VendorDocumentsAdapter;
+  /** where an item's attached files are stored and open (the Files tab's Attach); absent: files are listed only */
+  itemFiles?: ItemFilesAdapter;
+  /**
+   * Open a new item of this type on the Items tab (the palette's "New item…"): each new value opens
+   * the form once.
+   */
+  newItem?: { type: string; token: number };
   /**
    * Extra list actions beside "New …", per kind — the host's own tools for a
    * kind (the studio's "Import board" for boards).
@@ -227,8 +254,18 @@ export interface LibraryProps {
    * Panels a host adds to a stored record's detail (the studio's module
    * `library-detail` slot): called with the record's kind and id.
    */
-  /** `readOnly`: a pack or importer record the viewer cannot change — no revision or note prompts */
-  detailExtras?: (record: { kind: LibraryKind; id: string; readOnly?: boolean }) => ReactNode;
+  /**
+   * One record-page tab's host content (`tab`): Overview's sections, Stock, History …; `readOnly`: a
+   * pack or importer record the viewer cannot change — no revision or note prompts.
+   */
+  detailExtras?: (record: { kind: LibraryKind; id: string; readOnly?: boolean }, tab: RecordTabId) => ReactNode;
+  /** the tabs `detailExtras` has content for on this record (Stock, History, Files …); the rest are the Library's own */
+  detailTabs?: (record: { kind: LibraryKind; id: string }) => readonly RecordTabId[];
+  /** the record page's tab, when a host keeps it in the URL (`?tab=`); uncontrolled when omitted */
+  tab?: RecordTabId;
+  onTabChange?: (tab: RecordTabId) => void;
+  /** saved revisions of library records: the head's revision picker and the Revisions tab */
+  revisions?: RevisionsAdapter;
   /** a design's PN and saved revision, for Where used */
   designFacts?: (id: string) => DesignFacts | undefined;
   /** host-added module panels, shown after everything the Library itself shows for the record */
@@ -427,7 +464,7 @@ function InKits(props: {
     if (props.definitions === undefined) return;
     setBusy(true);
     setProblem(undefined);
-    const result = await saveDefinition(props.definitions, 'kits', next);
+    const result = await saveDefinition(props.definitions, 'kits', next, kits.find((kit) => kit.id === next.id));
     setBusy(false);
     if (!result.ok) {
       setProblem(result.problem);
@@ -496,6 +533,7 @@ const TAB_OF_PART: Record<KitPartKind, LibraryKind> = {
   mechanical: 'mechanicals',
   component: 'components',
   wire: 'wires',
+  item: 'items',
 };
 
 /** Pinouts no connector carries yet (the device): offered from the Connectors toolbar. */
@@ -533,6 +571,8 @@ function connectorArtProps(db: Db, connector: ConnectorDefinition): { connector:
 /** Compare actions where a host gives no `compareKinds`: the two kinds the compare view first served. */
 const DEFAULT_COMPARE_KINDS: readonly LibraryKind[] = ['pcbas', 'mechanicals'];
 
+const MAKER_KINDS: ReadonlySet<string> = new Set(['connectors', 'wires', 'components', 'pcbas', 'mechanicals', 'items']);
+
 export function Library(props: LibraryProps): JSX.Element {
   const [uncontrolledKind, setUncontrolledKind] = useState<LibraryKind>('connectors');
   /** a new connector's starting pair — a pinout with no connector, or a variant */
@@ -543,6 +583,8 @@ export function Library(props: LibraryProps): JSX.Element {
   const [pendingOpen, setPendingOpen] = useState<string | undefined>(undefined);
   /** bumped when the host's copy of the open record replaces the bundle's — the journey restarts from it */
   const [baselineVersion, setBaselineVersion] = useState(0);
+  /** the connector journey holds typed edits: a refetched record must not restart it */
+  const [journeyDirty, setJourneyDirty] = useState(false);
   const kind = props.kind ?? uncontrolledKind;
   const [query, setQuery] = useState('');
   /** legacy / retired board revisions are hidden unless asked for */
@@ -563,8 +605,14 @@ export function Library(props: LibraryProps): JSX.Element {
   const [confirming, setConfirming] = useState(false);
   /** the Fork to edit dialog: the source id and the id typed for the copy */
   const [forkAsk, setForkAsk] = useState<{ id: string; newId: string; label: string } | undefined>(undefined);
+  /** the Definition tab's own view: the fields, Artwork, or a board's setup step */
   const [detailTab, setDetailTab] = useState<DetailTab>('definition');
-  const editSectionRef = useRef<HTMLElement>(null);
+  /** the record page's tab, when the host does not keep it */
+  const [ownTab, setOwnTab] = useState<RecordTabId>('overview');
+  /** the Definition tab was opened on this record: it stays mounted (hidden) so its edits survive a tab switch */
+  const [definitionSeen, setDefinitionSeen] = useState(false);
+  /** this record's saved revisions, for the head's picker and the Revisions tab's count */
+  const [revView, setRevView] = useState<RevisionsView | undefined>(undefined);
   /** the form is open: Edit was pressed (a new record always has it) */
   const [editing, setEditing] = useState(false);
   /** bumped by Edit: the form's Name field takes the caret once it is drawn */
@@ -720,7 +768,7 @@ export function Library(props: LibraryProps): JSX.Element {
     () => (list.kind !== kind ? [] : libraryRows(kind, list.records, list.generated ?? [], tableContext)),
     [list, kind, tableContext],
   );
-  const columns = useMemo(() => libraryColumns(kind, list.kind === kind ? list.records : []), [kind, list]);
+  const columns = useMemo(() => libraryColumns(kind, list.kind === kind ? list.records : [], db), [kind, list, db]);
   const oldRevisions = rows.filter((row) => row.old).length;
   const tableRows = useMemo(() => (showOld ? rows : rows.filter((row) => !row.old)), [rows, showOld]);
   const openRow = rows.find((row) => mode.kind === 'edit' && row.id === mode.id);
@@ -736,6 +784,9 @@ export function Library(props: LibraryProps): JSX.Element {
     setConfirming(false);
     setDetailTab('definition');
     setEditing(false);
+    setOwnTab('overview');
+    setDefinitionSeen(false);
+    setRevView(undefined);
     if (opts.keepUrl !== true) onSelectId?.(undefined);
   };
 
@@ -755,6 +806,12 @@ export function Library(props: LibraryProps): JSX.Element {
     setUsage(undefined);
     setDetailTab('definition');
     setEditing(false);
+    // another record opens on its Overview (a host that keeps the tab in the URL clears it with the id)
+    if (mode.kind !== 'edit' || mode.id !== id) {
+      setOwnTab('overview');
+      setDefinitionSeen(false);
+      setRevView(undefined);
+    }
     if (definitions !== undefined) {
       void definitions.usage(kind, id).then((outcome) => {
         if (outcome.ok) setUsage(outcome.value);
@@ -807,12 +864,16 @@ export function Library(props: LibraryProps): JSX.Element {
     setPendingOpen(id);
   };
 
-  const openNew = (start?: { body?: string; interface?: string; variantOf?: ConnectorDefinition }): void => {
+  const openNew = (start?: { body?: string; interface?: string; variantOf?: ConnectorDefinition; type?: string }): void => {
     setJourneyStart(start);
     setWireNew(kind === 'wires' && wireAdapter !== undefined ? blankRecipe() : undefined);
     setWireTab('builder');
     setMode({ kind: 'new' });
-    setDraft(blankDraftOf(kind));
+    const blank = blankDraftOf(kind);
+    // a new item starts as the type asked for, else the only custom type there is
+    const onlyType = itemTypes(db).filter((t) => t.list === 'items');
+    const startType = start?.type ?? (onlyType.length === 1 ? onlyType[0]!.id : '');
+    setDraft(blank.kind === 'items' ? { kind: 'items', value: { ...blank.value, type: startType } } : blank);
     setBaseline(undefined);
     setUsage(undefined);
     setProblem(undefined);
@@ -823,6 +884,16 @@ export function Library(props: LibraryProps): JSX.Element {
     // up with the real one the moment the host accepts the create
     if (props.selectedId !== undefined) onSelectId?.(undefined);
   };
+
+  // the host asked for a new item of a type (the palette's "New item…"): once per request
+  const newItemToken = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const ask = props.newItem;
+    if (ask === undefined || kind !== 'items' || newItemToken.current === ask.token) return;
+    newItemToken.current = ask.token;
+    openNew({ type: ask.type });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.newItem, kind]);
 
   /** Duplicate: a new record starting as a copy of the open one (id `…-copy`). */
   const openDuplicate = (): void => {
@@ -843,20 +914,55 @@ export function Library(props: LibraryProps): JSX.Element {
     onSelectId?.(undefined);
   };
 
-  /** Edit: open the form (a board's Definition view) and put the caret in its Name. */
+  /*
+   * The record page's tabs: the same set in the same order on every kind; one with nothing to show
+   * for this record is left out (Revisions for a kind without them, Files with no files, the host's
+   * Stock and History where it gives none).
+   */
+  const hostTabs = mode.kind === 'edit' ? (props.detailTabs?.({ kind, id: mode.id }) ?? []) : [];
+  const vendorDocCount = baseline !== undefined && kind === 'items' ? itemFiles(baseline as GenericItem).length : baseline !== undefined && 'vendorDocs' in baseline ? (baseline.vendorDocs?.length ?? 0) : 0;
+  const shownTabs = new Set<RecordTabId>(['overview', 'definition', 'used']);
+  if (isRevisionKind(kind) && (props.revisions !== undefined || hostTabs.includes('revisions'))) shownTabs.add('revisions');
+  if (vendorDocCount > 0 || hostTabs.includes('files') || kind === 'items') shownTabs.add('files');
+  if (hostTabs.includes('structure')) shownTabs.add('structure');
+  if (hostTabs.includes('stock')) shownTabs.add('stock');
+  if (hostTabs.includes('history')) shownTabs.add('history');
+  const askedTab = props.tab ?? ownTab;
+  const recordTab: RecordTabId = shownTabs.has(askedTab) ? askedTab : 'overview';
+  const changeTab = (tab: RecordTabId): void => {
+    setOwnTab(tab);
+    props.onTabChange?.(tab);
+  };
+  useEffect(() => {
+    if (recordTab === 'definition') setDefinitionSeen(true);
+  }, [recordTab]);
+  // this record's saved revisions (the head's picker): read once per record, refreshed by the Revisions tab
+  const revisionsAdapter = props.revisions;
+  const openId = mode.kind === 'edit' ? mode.id : undefined;
+  useEffect(() => {
+    if (revisionsAdapter === undefined || openId === undefined || !isRevisionKind(kind)) return;
+    let live = true;
+    void revisionsAdapter.list(kind, openId).then((out) => { if (live && out.ok) setRevView(out.value); }, () => undefined);
+    return () => { live = false; };
+  }, [revisionsAdapter, kind, openId]);
+
+  /** Edit: open the Definition tab's fields and put the caret in its Name. */
+  const focusPending = useRef(false);
   const focusEditor = (): void => {
     setEditing(true);
     setDetailTab('definition');
+    changeTab('definition');
+    focusPending.current = true;
     setFocusAsk((n) => n + 1);
   };
   useEffect(() => {
-    if (focusAsk === 0) return;
+    if (!focusPending.current || recordTab !== 'definition') return;
+    focusPending.current = false;
     const section = rootRef.current?.querySelector<HTMLElement>('.cs-record-edit');
-    section?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
     const fields = [...(section?.querySelectorAll<HTMLElement>('input:not([disabled]):not([type=checkbox]), textarea:not([disabled])') ?? [])];
     const name = fields.find((field) => /name/i.test(field.getAttribute('aria-label') ?? field.closest('label')?.textContent ?? '')) ?? fields[0];
     name?.focus?.({ preventScroll: true });
-  }, [focusAsk]);
+  }, [focusAsk, recordTab]);
 
   /** the tag table as a save just left it, for the draft rebuilt after it */
   const tagsAfterSave = useRef<SignalTags | undefined>(undefined);
@@ -972,8 +1078,9 @@ export function Library(props: LibraryProps): JSX.Element {
   const saveAll = async (): Promise<DefinitionResult> => {
     const creating = mode.kind === 'new';
     let result: DefinitionResult;
-    if (creating) result = await createDefinition(definitions!, kind, candidate!);
-    else if (recordDirty || baseline === undefined) result = await saveDefinition(definitions!, kind, candidate!);
+    if (creating) result = await createDefinition(definitions!, kind, startsDraft(kind, candidate!));
+    // `baseline` is what the draft was made from: its version is what the save quotes
+    else if (recordDirty || baseline === undefined) result = await saveDefinition(definitions!, kind, candidate!, baseline);
     else result = { ok: true, change: { kind: 'definition-saved', defKind: kind, record: baseline }, status: `Saved ${baseline.label}` };
     if (!result.ok || result.change.kind === 'definition-deleted' || vocabAdapter === undefined || pendingTags === undefined) return result;
     const send = creating ? withoutBlanks(pendingTags) : pendingTags;
@@ -1014,6 +1121,9 @@ export function Library(props: LibraryProps): JSX.Element {
   // a save would be built on the stale one.
   useEffect(() => {
     if (mode.kind !== 'edit' || baseline === undefined || draft === undefined || list.kind !== kind) return;
+    // the journey keeps its edits in itself, not in `draft`: while it has any, the record it
+    // started from stays its base (its Save then meets the newer version as a stale write)
+    if (journeyDirty) return;
     const fresh = [...list.records, ...(list.generated ?? [])].find((record) => record.id === mode.id);
     if (fresh === undefined || JSON.stringify(fresh) === JSON.stringify(baseline)) return;
     const pristine = draftOfRecord(kind, baseline, tags);
@@ -1022,7 +1132,7 @@ export function Library(props: LibraryProps): JSX.Element {
     setBaselineVersion((n) => n + 1);
     setDraft(draftOfRecord(kind, fresh, tags));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [list]);
+  }, [list, journeyDirty]);
 
   const draftTags = useRef<SignalTags | undefined>(tags);
   useEffect(() => {
@@ -1051,6 +1161,7 @@ export function Library(props: LibraryProps): JSX.Element {
     ...db.wires,
     ...db.pcbas,
     ...(db.mechanicals ?? []),
+    ...(kind === 'items' ? (db.items ?? []) : []),
   ].map((record) => record.id);
   const submitFork = (): void => {
     const ask = forkAsk;
@@ -1083,7 +1194,8 @@ export function Library(props: LibraryProps): JSX.Element {
   /** the record head's actions: Edit, New variant / Duplicate, Compare */
   const recordActions: RecordAction[] = [];
   if (mode.kind === 'edit') {
-    if (!factsOnly && !editing) recordActions.push({ id: 'edit', label: 'Edit', disabled: editLocked, onClick: focusEditor });
+    // the one Edit: the Definition tab's fields, caret in the name
+    if (!factsOnly && recordTab !== 'definition' && (draft !== undefined || wireRecipe !== undefined)) recordActions.push({ id: 'edit', label: 'Edit', disabled: editLocked, onClick: focusEditor });
     if (packOrigin !== undefined && definitions?.fork !== undefined) {
       const id = mode.id;
       recordActions.push({
@@ -1104,86 +1216,610 @@ export function Library(props: LibraryProps): JSX.Element {
         title: 'Same pinout, a different construction (solder cup, PCB mount …) — a new connector with its own id and part number',
         onClick: () => openNew({ ...(source.body === undefined ? {} : { body: source.body }), ...(source.interface === undefined ? {} : { interface: source.interface }), variantOf: source }),
       });
-    } else if ((kind === 'components' || kind === 'mechanicals' || kind === 'kits' || (kind === 'pcbas' && !readOnly)) && definitions !== undefined) {
+    } else if ((kind === 'components' || kind === 'mechanicals' || kind === 'kits' || kind === 'items' || (kind === 'pcbas' && !readOnly)) && definitions !== undefined) {
       recordActions.push({ id: 'duplicate', label: 'Duplicate', title: 'A new record starting as a copy of this one', onClick: openDuplicate });
     }
     if (props.onCompare !== undefined && (props.compareKinds ?? DEFAULT_COMPARE_KINDS).includes(kind)) {
       const id = mode.id;
-      recordActions.push({ id: 'compare', label: 'Compare', title: 'Open this part in the compare view', onClick: () => props.onCompare?.(`${kind}/${id}`) });
+      recordActions.push({ id: 'compare', label: 'Compare with…', title: 'Put this part beside another part, or beside one of its revisions', onClick: () => props.onCompare?.(`${kind}/${id}`) });
     }
   }
-  const wireDetail =
-    wireRecipe === undefined || wireLib === undefined || wireAdapter === undefined ? null : (
-      <>
-        <RecordHead
-          {...(openRow === undefined || mode.kind !== 'edit' ? {} : { row: openRow })}
-          title={mode.kind === 'new' ? (wireRecipe.label === '' ? 'New wire stock' : wireRecipe.label) : (baseline?.label ?? wireRecipe.label)}
-          noun={DEFINITION_NOUNS[kind]}
-          {...(mode.kind === 'edit' ? { id: mode.id } : {})}
-          chips={<RecordFindings db={db} kind={kind} id={mode.kind === 'edit' ? mode.id : undefined} extra={wireFindings} />}
-          actions={mode.kind !== 'edit' ? [] : recordActions}
-        >
-          {mode.kind !== 'edit' ? null : props.recordPreview?.({ kind, id: mode.id, label: baseline?.label ?? wireRecipe.label })}
-        </RecordHead>
-        <section className="cs-record-edit" aria-label="edit">
-        <WireStockDetail
-          key={mode.kind === 'edit' ? mode.id : `new:${wireRecipe.id}`}
-          adapter={wireAdapter}
-          recipe={wireRecipe}
-          create={mode.kind === 'new'}
-          readOnly={definitions === undefined || editLocked}
-          takenIds={takenIds}
-          tab={wireTab}
-          onTab={setWireTab}
-          library={wireLib}
-          onLibrary={setWireLib}
-          onFindings={setWireLines}
-          properties={mode.kind === 'edit' && openRow !== undefined ? <PropertiesGrid row={openRow} columns={factColumns(columns, openRow)} {...(usage === undefined ? {} : { used: usage.count })} quiet={readOnly} /> : null}
-          {...(props.vendorDocuments === undefined ? {} : { documents: props.vendorDocuments })}
-          {...(props.modelCover === undefined ? {} : { cover: props.modelCover })}
-          onClose={() => close()}
-          onDuplicate={(recipe) => {
-            const ids = new Set(takenIds);
-            let id = `${recipe.id}-copy`;
-            for (let n = 2; ids.has(id); n += 1) id = `${recipe.id}-copy-${n}`;
-            setWireNew(duplicateRecipe(recipe, id, `${recipe.label} (copy)`));
-            setWireTab('builder');
-            setUsage(undefined);
-            setMode({ kind: 'new' });
-            onSelectId?.(undefined);
-          }}
-          onSaved={(recipe, wire, create) => {
-            setWireLib((current) =>
-              current === undefined
-                ? current
-                : {
-                    ...current,
-                    recipes: current.recipes.some((r) => r.id === recipe.id)
-                      ? current.recipes.map((r) => (r.id === recipe.id ? recipe : r))
-                      : [...current.recipes, recipe],
-                  },
-            );
-            props.onDefinitionsChange?.({
-              kind: create ? 'definition-created' : 'definition-saved',
-              defKind: 'wires',
-              record: wire,
-            });
-            setStatus(create ? `Added ${wire.label}.` : `Saved ${wire.label}.`);
-            void refresh('wires');
-            setWireNew(undefined);
-            setBaseline(wire);
-            setMode({ kind: 'edit', id: wire.id });
-            if (props.selectedId !== wire.id) onSelectId?.(wire.id);
+  /* ------------------------------------------------------------------ *
+   * The record page: one head, the same tabs on every kind, each tab's panels
+   * ------------------------------------------------------------------ */
+  const editId = mode.kind === 'edit' ? mode.id : undefined;
+  // the Where used count: designs and definitions (kits, boards …) plus the assemblies whose lines name it, as the table's Used column
+  const usedInAssemblies = useMemo(() => {
+    if (editId === undefined) return 0;
+    const childType = kind === 'items' ? (db.items ?? []).find((i) => i.id === editId)?.type : itemTypeByList(kind)?.id;
+    return childType === undefined ? 0 : new Set(authoredParents(db, { type: childType, id: editId }).map((u) => u.parent.id)).size;
+  }, [db, kind, editId]);
+  const recordLabel = baseline?.label === undefined || baseline.label === '' ? (editId ?? '') : baseline.label;
+  const isWire = kind === 'wires';
+  const wireBuilt = wireRecipe !== undefined && wireLib !== undefined && wireAdapter !== undefined;
+  /** a stock the structured form cannot hold (nested groups): shown, never rewritten */
+  const unformable = !wireBuilt && mode.kind !== 'browse' && draft === undefined;
+  const title =
+    mode.kind === 'new'
+      ? wireBuilt
+        ? wireRecipe.label === '' ? 'New wire stock' : wireRecipe.label
+        : journeyStart?.variantOf !== undefined && kind === 'connectors'
+          ? `New variant of ${journeyStart.variantOf.label}`
+          : kind === 'items' && draft?.kind === 'items' && draft.value.type !== ''
+            ? `New ${(itemTypeById(db, draft.value.type)?.label ?? 'item').toLowerCase()}`
+            : `New ${DEFINITION_NOUNS[kind]}`
+      : recordLabel;
+  // the facts the head carries (lifecycle, revision) or a tab carries (where used) are not repeated in the grid
+  const headRow =
+    openRow === undefined || mode.kind !== 'edit'
+      ? undefined
+      : { ...openRow, flags: openRow.flags.filter((flag) => flag !== '3D' && flag !== 'Art' && flag !== 'Photo' && (packOrigin === undefined || flag !== 'Pack')) };
+  /** other revisions of the same part number (a board's Rev 2 beside its Rev 1 are separate records today) */
+  const siblings = useMemo((): RevisionSibling[] => {
+    if (mode.kind !== 'edit' || baseline === undefined || (kind !== 'pcbas' && kind !== 'mechanicals')) return [];
+    const pn = (baseline as { partNumber?: string }).partNumber;
+    if (pn === undefined || pn === '') return [];
+    const all = (kind === 'pcbas' ? db.pcbas : (db.mechanicals ?? [])) as readonly { id: string; partNumber?: string; revision?: string; build?: string; status?: string }[];
+    return all
+      .filter((r) => r.partNumber === pn && r.id !== baseline.id)
+      .map((r) => ({ id: r.id, label: [r.revision ?? '—', r.build].filter((x) => x !== undefined && x !== '').join(' · '), released: (r.status ?? 'active') === 'active' }));
+  }, [mode, baseline, kind, db]);
+  const compareOn = props.onCompare !== undefined && (props.compareKinds ?? DEFAULT_COMPARE_KINDS).includes(kind);
+  const propsGrid =
+    mode.kind === 'edit' && openRow !== undefined ? <PropertiesGrid row={openRow} columns={factColumns(columns, openRow)} quiet={readOnly} /> : null;
+  const extras = (tab: RecordTabId): ReactNode =>
+    editId === undefined || props.detailExtras === undefined ? null : (
+      <div className="cs-extension-slot" data-slot="library-detail">
+        {props.detailExtras({ kind, id: editId, readOnly: factsOnly }, tab)}
+      </div>
+    );
+
+  const head = (
+    <RecordHead
+      {...(headRow === undefined ? {} : { row: headRow })}
+      title={title}
+      {...(mode.kind === 'new' ? { noun: kind === 'items' && draft?.kind === 'items' && draft.value.type !== '' ? (itemTypeById(db, draft.value.type)?.label ?? 'item').toLowerCase() : DEFINITION_NOUNS[kind] } : {})}
+      {...(editId === undefined ? {} : { id: editId })}
+      chips={
+        <>
+          {mode.kind === 'edit' ? (
+            <LifecycleSlot
+              record={baseline}
+              owner={props.owner === true}
+              disabled={busy || editLocked || recordDirty}
+              db={db}
+              {...(readOnly || baseline === undefined
+                ? {}
+                : { onChange: (next: LifecycleState, supersededBy?: ItemRef) => void run(() => saveDefinition(definitions!, kind, withLifecycle(baseline, next, supersededBy), baseline)) })}
+            />
+          ) : null}
+          {mode.kind === 'edit' && (isRevisionKind(kind) || siblings.length > 0 || (baseline as { revision?: string } | undefined)?.revision !== undefined) ? (
+            <RevisionPicker
+              label={revisionLabelOf(baseline as { revision?: unknown } | undefined, revView)}
+              siblings={siblings}
+              view={revView}
+              onOpenSibling={(id) => openRecordOf(kind, id)}
+              {...(compareOn && editId !== undefined ? { onCompareSaved: (rev: number) => props.onCompare?.(`${kind}/${editId}@${rev}`, `${kind}/${editId}`) } : {})}
+              onAll={() => changeTab(shownTabs.has('revisions') ? 'revisions' : 'overview')}
+            />
+          ) : null}
+          {mode.kind === 'edit' && kind === 'items' && baseline !== undefined ? (
+            <span className="cs-chip" title="Item type (Settings › Item types)">{itemTypeById(db, (baseline as GenericItem).type)?.label ?? (baseline as GenericItem).type}</span>
+          ) : null}
+          {packOrigin !== undefined ? (
+            <span className="cs-chip" title={`From the ${packOrigin.pack} pack ${packOrigin.version}: a pack update replaces it. Fork it to edit a copy of your own.`}>
+              {packOrigin.pack} · read-only
+            </span>
+          ) : generatedRecord && definitions !== undefined ? (
+            <span
+              className="cs-chip"
+              title={
+                tagsOnly
+                  ? 'This board comes from the importer: the record is rewritten by every import run, so it is read-only here. Pad roles and signals stay editable — they are kept as tag corrections the import keeps.'
+                  : "This board comes from the importer — rewritten by `pnpm import-pcbas` from the production netlist every time that runs, so an edit here would not survive. Curate it by adding a hand-checked record with its own id."
+              }
+            >
+              {tagsOnly ? 'From the importer — tags editable' : 'From the importer — read-only'}
+            </span>
+          ) : null}
+          <RecordFindings db={db} kind={kind} id={editId} {...(wireBuilt ? { extra: wireFindings } : {})} />
+        </>
+      }
+      actions={mode.kind !== 'edit' ? [] : recordActions}
+    >
+      {mode.kind !== 'edit' ? null : (
+        <RecordTabBar
+          value={recordTab}
+          shown={shownTabs}
+          onChange={changeTab}
+          counts={{
+            ...(usage === undefined ? {} : { used: usage.count + usedInAssemblies }),
+            ...(revView === undefined || revView.revisions.length === 0 ? {} : { revisions: revView.revisions.length }),
+            ...(vendorDocCount === 0 ? {} : { files: vendorDocCount }),
           }}
         />
-        </section>
-        {mode.kind === 'edit' && openRow !== undefined ? (
-          <WhereUsed usage={usage} {...(props.onOpenDesign === undefined ? {} : { onOpenDesign: props.onOpenDesign })} onOpenRecord={openRecordOf} recordFacts={recordFacts} {...(props.designFacts === undefined ? {} : { designFacts: props.designFacts })} />
+      )}
+    </RecordHead>
+  );
+
+  /* Overview: the facts, the views (3D, cross-section, cover), a board's setup, then the host's sections */
+  const overview =
+    editId === undefined ? null : (
+      <>
+        {propsGrid}
+        {kind === 'pcbas' && journey !== undefined ? (
+          <>
+            <BoardJourneyChecklist
+              journey={journey}
+              onStep={(tab) => {
+                autoStepFor.current = journey.def.id;
+                setDetailTab(tab as DetailTab);
+                changeTab('definition');
+              }}
+            />
+            <BoardSourceRow
+              journey={journey}
+              onCheck={() => {
+                autoStepFor.current = journey.def.id;
+                setDetailTab('import');
+                changeTab('definition');
+              }}
+            />
+          </>
         ) : null}
-        {mode.kind === 'edit' && baseline !== undefined ? <SourceBlock src={baseline.src} /> : null}
+        {baseline !== undefined && 'cadSource' in baseline && baseline.cadSource !== undefined ? <CadSourceLine source={baseline.cadSource} /> : null}
+        {props.recordPreview?.({ kind, id: editId, label: recordLabel })}
+        {wireBuilt ? (
+          <WireStockDetail
+            key={`overview:${editId}`}
+            part="overview"
+            adapter={wireAdapter}
+            recipe={wireRecipe}
+            create={false}
+            readOnly
+            takenIds={takenIds}
+            tab={wireTab}
+            onTab={setWireTab}
+            library={wireLib}
+            onLibrary={setWireLib}
+            onFindings={setWireLines}
+            {...(props.modelCover === undefined ? {} : { cover: props.modelCover })}
+            onClose={() => close()}
+            onSaved={() => undefined}
+          />
+        ) : unformable && isWire && baseline !== undefined ? (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <CutawayArtMenu targets={[{ target: { wire: editId } }]} />
+            </div>
+            <Cutaway wire={baseline as WireDefinition} {...(props.renderCutaway === undefined ? {} : { render: props.renderCutaway })} />
+          </>
+        ) : props.models !== undefined && MODEL_KINDS.has(kind) ? (
+          <ModelPanel
+            key={`${kind}/${editId}`}
+            kind={kind}
+            id={editId}
+            label={baseline?.label ?? 'Library item'}
+            models={props.models}
+            {...(props.artworkAdapter === undefined || !hasArtworkTab(kind) ? {} : { artwork: props.artworkAdapter })}
+            {...(kind === 'connectors' && baseline !== undefined ? connectorPreviewProps(db, baseline as ConnectorDefinition) : {})}
+            readOnly={definitions === undefined}
+            {...(props.modelCover === undefined ? {} : { cover: props.modelCover })}
+          />
+        ) : null}
+        {kind === 'pcbas' && baseline !== undefined ? (
+          <BoardComponentsSection
+            key={`bc:${editId}`}
+            db={db}
+            board={(baseline as PcbaDefinition).partNumber}
+            revision={(baseline as PcbaDefinition).revision}
+            defId={editId}
+            onOpenComponent={(id) => openRecordOf('components', id)}
+          />
+        ) : null}
+        {baseline !== undefined && MAKER_KINDS.has(kind) ? (
+          <ItemMakersPanels
+            record={baseline as Parameters<typeof ItemMakersPanels>[0]['record']}
+            readOnly={readOnly || factsOnly}
+            disabled={busy || editLocked || recordDirty}
+            onSaveMakers={(makers) => void run(() => saveDefinition(definitions!, kind, withMakers(baseline as never, makers), baseline))}
+            onSaveNumbers={(numbers) => void run(() => saveDefinition(definitions!, kind, withCustomerNumbers(baseline as never, numbers), baseline))}
+          />
+        ) : null}
+        {extras('overview')}
+        {baseline === undefined ? null : <SourceBlock src={baseline.src} />}
+        {props.moduleExtras === undefined ? null : (
+          <div className="cs-extension-slot" data-slot="library-detail">
+            {props.moduleExtras({ kind, id: editId })}
+          </div>
+        )}
       </>
     );
 
+  /* Definition: the record itself — its fields, and a connector's Artwork or a board's setup steps beside them */
+  const definitionNav: { id: DetailTab; label: string; icon?: ReactNode; title?: string }[] =
+    mode.kind !== 'edit' || props.artworkAdapter === undefined || !hasArtworkTab(kind)
+      ? []
+      : journey !== undefined
+        ? [
+            { id: 'definition', label: 'Fields' },
+            ...JOURNEY_STEPS.map((step) => ({ id: step.tab as DetailTab, label: step.label, icon: <JourneyStateIcon journey={journey} tab={step.tab} />, ...(journey.steps.find((s) => s.id === step.id)?.title === undefined ? {} : { title: journey.steps.find((s) => s.id === step.id)!.title }) })),
+          ]
+        : [
+            { id: 'definition', label: 'Fields' },
+            { id: 'artwork', label: 'Artwork', title: 'The picture this part draws as in the schematic, and its pin anchors' },
+          ];
+  const formBody =
+    draft === undefined ? null : kind === 'connectors' && ((mode.kind === 'edit' && (baseline as ConnectorDefinition | undefined)?.body !== undefined) || mode.kind === 'new') ? (
+      <PartNumberContext.Provider value={pnScope}>
+      <ConnectorJourney
+        key={mode.kind === 'edit' ? `${mode.id}:${baselineVersion}` : `new:${journeyStart?.body ?? ''}:${journeyStart?.interface ?? ''}:${journeyStart?.variantOf?.id ?? ''}`}
+        db={db}
+        {...(definitions === undefined ? {} : { definitions })}
+        {...(mode.kind === 'edit' && baseline !== undefined ? { connector: baseline as ConnectorDefinition } : {})}
+        {...(mode.kind === 'new' && journeyStart !== undefined ? { start: journeyStart } : {})}
+        readOnly={definitions === undefined || editLocked || factsOnly}
+        takenIds={takenIds}
+        onSaved={(record, created, changes) => {
+          for (const change of changes) props.onDefinitionsChange?.(change);
+          setStatus(created ? `Added ${record.label}.` : `Saved ${record.label}.`);
+          setBaseline(record);
+          setDraft(draftOfRecord('connectors', record, tags));
+          setMode({ kind: 'edit', id: record.id });
+          if (props.selectedId !== record.id) onSelectId?.(record.id);
+          void refresh('connectors');
+          if (definitions !== undefined) {
+            void definitions.usage('connectors', record.id).then((outcome) => {
+              if (outcome.ok) setUsage(outcome.value);
+            });
+          }
+        }}
+        onClose={() => close()}
+        onDelete={() => setConfirming(true)}
+        onOpenConnector={(id) => selectRecord(id)}
+        onDirtyChange={setJourneyDirty}
+      />
+      </PartNumberContext.Provider>
+    ) : (
+      <form className={classes('cs-def-form', readOnly && 'is-readonly')} onSubmit={(event) => event.preventDefault()}>
+        <fieldset disabled={(readOnly && !tagsOnly) || busy || editLocked}>
+          <CatalogValuesContext.Provider value={values}>
+            <PartNumberContext.Provider value={pnScope}>
+              {draft.kind === 'connectors' ? (
+                <ConnectorEditor
+                  draft={draft.value}
+                  idLocked={mode.kind === 'edit'}
+                  {...(bodyHousingOf(props.db, draft.value.body) === undefined ? {} : { bodyHousing: bodyHousingOf(props.db, draft.value.body) as HousingSpec })}
+                  onChange={(value) => setDraft((d) => ({ kind: 'connectors', value: mode.kind === 'new' && d?.kind === 'connectors' ? followNameId(d.value, value, takenIds) : value }))}
+                />
+              ) : null}
+              {draft.kind === 'components' ? (
+                <ComponentEditor
+                  draft={draft.value}
+                  idLocked={mode.kind === 'edit'}
+                  onChange={(value) => setDraft((d) => ({ kind: 'components', value: mode.kind === 'new' && d?.kind === 'components' ? followNameId(d.value, value, takenIds) : value }))}
+                />
+              ) : null}
+              {draft.kind === 'wires' ? (
+                <WireStockEditor
+                  draft={draft.value}
+                  idLocked={mode.kind === 'edit'}
+                  onChange={(value) => setDraft((d) => ({ kind: 'wires', value: mode.kind === 'new' && d?.kind === 'wires' ? followNameId(d.value, value, takenIds) : value }))}
+                  {...(props.renderCutaway === undefined ? {} : { render: props.renderCutaway })}
+                />
+              ) : null}
+              {draft.kind === 'mechanicals' ? (
+                <MechanicalEditor
+                  draft={draft.value}
+                  tools={(props.db.mechanicals ?? []).filter((m) => m.kind === 'tool').map((m) => ({ id: m.id, label: m.label }))}
+                  systems={[...new Set([...(props.db.mechanicals ?? []).flatMap((m) => m.termination?.systems ?? []), ...props.db.connectors.flatMap((c) => c.housing?.systems ?? []), ...(props.db.bodies ?? []).flatMap((b) => b.housing?.systems ?? [])])].sort()}
+                  idLocked={mode.kind === 'edit'}
+                  onChange={(value) => setDraft((d) => ({ kind: 'mechanicals', value: mode.kind === 'new' && d?.kind === 'mechanicals' ? followNameId(d.value, value, takenIds) : value }))}
+                />
+              ) : null}
+              {draft.kind === 'kits' ? (
+                <KitEditor
+                  draft={draft.value}
+                  idLocked={mode.kind === 'edit'}
+                  db={db}
+                  onOpenPart={(part, id) => openRecordOf(TAB_OF_PART[part], id)}
+                  onChange={(value) => setDraft((d) => ({ kind: 'kits', value: mode.kind === 'new' && d?.kind === 'kits' ? followNameId(d.value, value, takenIds) : value }))}
+                />
+              ) : null}
+              {draft.kind === 'items' ? (
+                <GenericItemEditor
+                  draft={draft.value}
+                  idLocked={mode.kind === 'edit'}
+                  db={db}
+                  {...(props.designs === undefined ? {} : { designs: props.designs })}
+                  onChange={(value) => setDraft((d) => ({ kind: 'items', value: mode.kind === 'new' && d?.kind === 'items' ? followNameId(d.value, value, takenIds) : value }))}
+                />
+              ) : null}
+              {draft.kind === 'pcbas' ? (
+                <PcbaEditor
+                  draft={draft.value}
+                  idLocked={mode.kind === 'edit'}
+                  locked={tagsOnly}
+                  db={db}
+                  onChange={(value) => setDraft((d) => ({ kind: 'pcbas', value: mode.kind === 'new' && d?.kind === 'pcbas' ? followNameId(d.value, value, takenIds) : value }))}
+                />
+              ) : null}
+            </PartNumberContext.Provider>
+          </CatalogValuesContext.Provider>
+        </fieldset>
+
+        {fieldIssues.length === 0 ? null : (
+          <div className="cs-problem" role="status">
+            <strong>Fix these before saving</strong>
+            <ul className="cs-problem-list">
+              {fieldIssues.map((issue, index) => (
+                <li key={index}>
+                  <span className="cs-issue-where">{issue.where}</span> {issue.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {libraryIssues.length === 0 ? null : (
+          <div className="cs-problem" role="status">
+            <strong>
+              Saves with {libraryIssues.length === 1 ? 'a finding' : `${libraryIssues.length} findings`} elsewhere in the library
+            </strong>
+            <ul className="cs-problem-list">
+              {libraryIssues.map((issue, index) => (
+                <li key={index}>{describeIssue(issue)}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {problem === undefined ? null : <Problem problem={problem} />}
+
+        {factsOnly ? null : (
+          <div className="cs-def-actions">
+            <button
+              type="button"
+              className="cs-primary"
+              disabled={(readOnly && !tagsOnly) || busy || !dirty || editLocked}
+              title={dirty ? 'Write this to the catalog' : 'Nothing has changed'}
+              onClick={() => void run(saveAll)}
+            >
+              {busy ? 'Saving…' : mode.kind === 'new' ? `Add this ${DEFINITION_NOUNS[kind]}` : 'Save'}
+            </button>
+            {/* a new record has nothing to revert to */}
+            {mode.kind === 'new' ? null : (
+              <button
+                type="button"
+                disabled={busy || !dirty || baseline === undefined}
+                onClick={() => {
+                  if (baseline === undefined) return;
+                  setDraft(draftOfRecord(kind, baseline, tags));
+                  setProblem(undefined);
+                }}
+              >
+                Revert
+              </button>
+            )}
+            <button type="button" disabled={busy} onClick={() => close()}>
+              {mode.kind === 'new' ? 'Cancel' : 'Close'}
+            </button>
+            {mode.kind === 'edit' && !readOnly ? (
+              <button type="button" className="cs-danger-quiet" disabled={busy || editLocked} onClick={() => setConfirming(true)}>
+                Delete…
+              </button>
+            ) : null}
+            {/* nothing is saved yet on a blank new record: no "saved" chip */}
+            {mode.kind === 'new' && !dirty && status === undefined ? null : (
+              <span className={classes('cs-chip', dirty && 'is-dirty')}>{dirty ? 'unsaved changes' : (status ?? 'saved')}</span>
+            )}
+          </div>
+        )}
+
+        <details className="cs-advanced" open={advanced} onToggle={(event) => setAdvanced((event.target as HTMLDetailsElement).open)}>
+          <summary title="Exactly what will be written. Nothing on this screen needs you to read it — it is here for when you want to check a value against a spec sheet.">
+            Advanced: the record as JSON
+          </summary>
+          <pre className="cs-json-view">{JSON.stringify(candidate, null, 2)}</pre>
+        </details>
+      </form>
+    );
+  const definitionBody = wireBuilt ? (
+    <PartNumberContext.Provider value={pnScope}>
+    <WireStockDetail
+      key={mode.kind === 'edit' ? mode.id : `new:${wireRecipe.id}`}
+      {...(mode.kind === 'edit' ? { part: 'definition' as const } : {})}
+      adapter={wireAdapter}
+      recipe={wireRecipe}
+      create={mode.kind === 'new'}
+      readOnly={definitions === undefined || editLocked}
+      takenIds={takenIds}
+      tab={wireTab}
+      onTab={setWireTab}
+      library={wireLib}
+      onLibrary={setWireLib}
+      onFindings={setWireLines}
+      {...(props.vendorDocuments === undefined ? {} : { documents: props.vendorDocuments })}
+      {...(props.modelCover === undefined ? {} : { cover: props.modelCover })}
+      onClose={() => close()}
+      onDuplicate={(recipe) => {
+        const ids = new Set(takenIds);
+        let id = `${recipe.id}-copy`;
+        for (let n = 2; ids.has(id); n += 1) id = `${recipe.id}-copy-${n}`;
+        setWireNew(duplicateRecipe(recipe, id, `${recipe.label} (copy)`));
+        setWireTab('builder');
+        setUsage(undefined);
+        setMode({ kind: 'new' });
+        onSelectId?.(undefined);
+      }}
+      onSaved={(recipe, wire, create) => {
+        setWireLib((current) =>
+          current === undefined
+            ? current
+            : { ...current, recipes: current.recipes.some((r) => r.id === recipe.id) ? current.recipes.map((r) => (r.id === recipe.id ? recipe : r)) : [...current.recipes, recipe] },
+        );
+        props.onDefinitionsChange?.({ kind: create ? 'definition-created' : 'definition-saved', defKind: 'wires', record: wire });
+        setStatus(create ? `Added ${wire.label}.` : `Saved ${wire.label}.`);
+        void refresh('wires');
+        setWireNew(undefined);
+        setBaseline(wire);
+        setMode({ kind: 'edit', id: wire.id });
+        if (props.selectedId !== wire.id) onSelectId?.(wire.id);
+      }}
+    />
+    </PartNumberContext.Provider>
+  ) : unformable ? (
+    <>
+      <p className="cs-doc-warning">
+        <strong>The structured form cannot edit this stock.</strong> Its nested groups are preserved in the original definition; nothing has been changed or flattened.
+      </p>
+      <details className="cs-advanced" open>
+        <summary>Advanced: the record as JSON</summary>
+        <pre className="cs-json-view">{JSON.stringify(list.records.find((record) => record.id === editId), null, 2)}</pre>
+      </details>
+    </>
+  ) : journey !== undefined && isJourneyTab(detailTab) ? (
+    <fieldset className="cs-lock-fence" disabled={editLocked}>
+      <BoardJourneyStep journey={journey} tab={detailTab} />
+    </fieldset>
+  ) : editId !== undefined && detailTab === 'artwork' && hasArtworkTab(kind) && props.artworkAdapter !== undefined ? (
+    <fieldset className="cs-lock-fence" disabled={editLocked}>
+      <LibraryArtworkTab
+        key={editId}
+        defId={editId}
+        adapter={props.artworkAdapter}
+        {...(kind === 'connectors' && baseline !== undefined ? connectorArtProps(db, baseline as ConnectorDefinition) : {})}
+        {...(props.assets === undefined ? {} : { assets: props.assets })}
+      />
+    </fieldset>
+  ) : (
+    formBody
+  );
+  const definitionPanel = (
+    <>
+      {definitionNav.length === 0 ? null : (
+        <nav className="cs-tabs cs-def-tabs cs-def-subnav" aria-label="definition views">
+          {definitionNav.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={classes(detailTab === item.id && 'is-active')}
+              aria-pressed={detailTab === item.id}
+              {...(item.title === undefined ? {} : { title: item.title })}
+              onClick={() => {
+                if (journey !== undefined) autoStepFor.current = journey.def.id;
+                if (item.id === 'definition') setEditing(true);
+                setDetailTab(item.id);
+              }}
+            >
+              {item.label}
+              {item.icon}
+            </button>
+          ))}
+        </nav>
+      )}
+      <section className="cs-record-edit" aria-label="edit">
+        {definitionBody}
+      </section>
+    </>
+  );
+
+  const detail =
+    mode.kind === 'browse' ? null : mode.kind === 'new' ? (
+      <>
+        {head}
+        {definitionPanel}
+      </>
+    ) : (
+      <>
+        {head}
+        {recordTab === 'overview' ? <RecordTabPanel tab="overview">{overview}</RecordTabPanel> : null}
+        {recordTab === 'definition' || definitionSeen ? (
+          <RecordTabPanel tab="definition" hidden={recordTab !== 'definition'}>
+            {definitionPanel}
+          </RecordTabPanel>
+        ) : null}
+        {recordTab === 'used' ? (
+          <RecordTabPanel tab="used">
+            {openRow === undefined ? null : (
+              <WhereUsed
+                usage={usage}
+                {...(props.onOpenDesign === undefined ? {} : { onOpenDesign: props.onOpenDesign })}
+                onOpenRecord={openRecordOf}
+                recordFacts={recordFacts}
+                {...(props.designFacts === undefined ? {} : { designFacts: props.designFacts })}
+              />
+            )}
+            {KIT_PART_KIND_OF[kind] !== undefined && (db.kits ?? []).length > 0 && editId !== undefined ? (
+              <InKits
+                db={db}
+                kind={kind}
+                id={editId}
+                readOnly={definitions === undefined || editLocked}
+                {...(definitions === undefined ? {} : { definitions })}
+                onChanged={(change) => props.onDefinitionsChange?.(change)}
+                onOpenKit={(id) => openRecordOf('kits', id)}
+              />
+            ) : null}
+            {extras('used')}
+          </RecordTabPanel>
+        ) : null}
+        {recordTab === 'revisions' && editId !== undefined ? (
+          <RecordTabPanel tab="revisions">
+            {compareOn ? (
+              <CompareWith
+                kind={kind}
+                id={editId}
+                view={revView}
+                siblings={siblings}
+                onCompare={(a, b) => props.onCompare?.(a, b)}
+              />
+            ) : null}
+            {props.revisions === undefined || !isRevisionKind(kind) ? null : (
+              <RevisionsSection
+                kind={kind}
+                id={editId}
+                revisions={props.revisions}
+                {...(props.artworkAdapter === undefined ? {} : { artwork: props.artworkAdapter })}
+                {...(props.models === undefined ? {} : { models: props.models })}
+                readOnly={props.viewOnly === true || definitions === undefined || factsOnly}
+                inline
+                onView={setRevView}
+                {...(compareOn ? { onCompare: (a: string, b?: string) => props.onCompare?.(a, b) } : {})}
+                onChanged={() => {
+                  // a new variant number rewrote the record: the host reloads, the list follows
+                  if (baseline !== undefined) props.onDefinitionsChange?.({ kind: 'definition-saved', defKind: kind, record: baseline });
+                  void refresh(kind);
+                }}
+              />
+            )}
+            {extras('revisions')}
+          </RecordTabPanel>
+        ) : null}
+        {recordTab === 'files' ? (
+          <RecordTabPanel tab="files">
+            {kind === 'items' && baseline !== undefined ? (
+              <ItemFilesSection
+                record={baseline as GenericItem}
+                {...(props.itemFiles === undefined ? {} : { adapter: props.itemFiles })}
+                role={itemTypeById(db, (baseline as GenericItem).type)?.files?.role ?? 'datasheet'}
+                readOnly={readOnly || editLocked || recordDirty}
+                onSave={(files) => {
+                  const { files: _old, ...rest } = baseline as GenericItem;
+                  return run(() => saveDefinition(definitions!, kind, (files.length === 0 ? rest : { ...rest, files }) as GenericItem, baseline));
+                }}
+              />
+            ) : baseline !== undefined && 'vendorDocs' in baseline ? (
+              <VendorDocsBlock docs={baseline.vendorDocs} {...(props.vendorDocuments === undefined ? {} : { href: props.vendorDocuments.href })} />
+            ) : null}
+            {extras('files')}
+          </RecordTabPanel>
+        ) : null}
+        {recordTab === 'structure' ? <RecordTabPanel tab="structure">{extras('structure')}</RecordTabPanel> : null}
+        {recordTab === 'stock' ? <RecordTabPanel tab="stock">{extras('stock')}</RecordTabPanel> : null}
+        {recordTab === 'history' ? <RecordTabPanel tab="history">{extras('history')}</RecordTabPanel> : null}
+      </>
+    );
   /* the list's actions besides New: in the toolbar while browsing, behind "⋯" beside a record */
   const moreActions = (
     <>
@@ -1269,7 +1905,7 @@ export function Library(props: LibraryProps): JSX.Element {
             title={
               definitions === undefined
                 ? 'This hub cannot change the parts library'
-                : `Add a ${DEFINITION_NOUNS[kind]}`
+                : `Add ${/^[aeiou]/i.test(DEFINITION_NOUNS[kind]) ? 'an' : 'a'} ${DEFINITION_NOUNS[kind]}`
             }
             onClick={() => openNew()}
           >
@@ -1489,380 +2125,7 @@ export function Library(props: LibraryProps): JSX.Element {
       )}
 
       <div className="cs-library-editor cs-scroll">
-        <VocabContext.Provider value={vocabScope}>{wireDetail}</VocabContext.Provider>
-
-        {wireDetail === null && mode.kind !== 'browse' && draft === undefined ? (
-          <div className="cs-panel">
-            <h2>{mode.kind === 'edit' ? baseline?.label ?? mode.id : `New ${DEFINITION_NOUNS[kind]}`}</h2>
-            <p className="cs-doc-warning">
-              <strong>The structured form cannot edit this stock.</strong> Its nested groups are
-              preserved in the original definition. The cross-section and JSON below are read-only;
-              nothing has been changed or flattened.
-            </p>
-            {mode.kind !== 'edit' ? null : props.recordPreview?.({ kind, id: mode.id, label: baseline?.label ?? mode.id })}
-            {kind === 'wires' && mode.kind === 'edit' && baseline !== undefined ? <Cutaway wire={baseline as WireDefinition} {...(props.renderCutaway === undefined ? {} : { render: props.renderCutaway })} /> : null}
-            <details className="cs-advanced" open>
-              <summary>Advanced: the record as JSON</summary>
-              <pre className="cs-json-view">
-                {JSON.stringify(
-                  list.records.find((record) => mode.kind === 'edit' && record.id === mode.id),
-                  null,
-                  2,
-                )}
-              </pre>
-            </details>
-            <button type="button" onClick={() => close()}>
-              Back to the list
-            </button>
-          </div>
-        ) : null}
-
-        {draft === undefined || wireDetail !== null ? null : (
-          <>
-            <RecordHead
-              {...(openRow === undefined || mode.kind !== 'edit' ? {} : { row: packOrigin === undefined ? openRow : { ...openRow, flags: openRow.flags.filter((flag) => flag !== 'Pack') } })}
-              title={
-                mode.kind === 'new'
-                  ? journeyStart?.variantOf !== undefined && kind === 'connectors'
-                    ? `New variant of ${journeyStart.variantOf.label}`
-                    : `New ${DEFINITION_NOUNS[kind]}`
-                  : (baseline?.label ?? (mode.kind === 'edit' ? mode.id : ''))
-              }
-              noun={DEFINITION_NOUNS[kind]}
-              {...(mode.kind === 'edit' ? { id: mode.id } : {})}
-              chips={
-                <>
-                  {packOrigin !== undefined ? (
-                    <span
-                      className="cs-chip"
-                      title={`From the ${packOrigin.pack} pack ${packOrigin.version}: a pack update replaces it. Fork it to edit a copy of your own.`}
-                    >
-                      {packOrigin.pack} · read-only
-                    </span>
-                  ) : generatedRecord && definitions !== undefined ? (
-                    <span
-                      className="cs-chip"
-                      title={
-                        tagsOnly
-                          ? 'This board comes from the importer: the record is rewritten by every import run, so it is read-only here. Pad roles and signals stay editable — they are kept as tag corrections the import keeps.'
-                          : "This board comes from the importer — rewritten by `pnpm import-pcbas` from the production netlist every time that runs, so an edit here would not survive. Curate it by adding a hand-checked record with its own id."
-                      }
-                    >
-                      {tagsOnly ? 'From the importer — tags editable' : 'From the importer — read-only'}
-                    </span>
-                  ) : null}
-                  <RecordFindings db={db} kind={kind} id={mode.kind === 'edit' ? mode.id : undefined} />
-                </>
-              }
-              actions={mode.kind !== 'edit' ? [] : recordActions}
-            >
-              {journey === undefined ? null : (
-                <BoardJourneyStrip
-                  journey={journey}
-                  tab={detailTab}
-                  onTab={(tab) => {
-                    // a step the person picked is not moved again by the auto step
-                    autoStepFor.current = journey.def.id;
-                    if (tab === 'definition') setEditing(true);
-                    setDetailTab(tab as DetailTab);
-                  }}
-                />
-              )}
-              {journey === undefined && mode.kind === 'edit' && hasArtworkTab(kind) && props.artworkAdapter !== undefined ? (
-                <nav className="cs-tabs cs-def-tabs" aria-label="definition detail">
-                  <button
-                    type="button"
-                    className={classes(detailTab === 'definition' && 'is-active')}
-                    aria-pressed={detailTab === 'definition'}
-                    onClick={() => setDetailTab('definition')}
-                  >
-                    Definition
-                  </button>
-                  <button
-                    type="button"
-                    className={classes(detailTab === 'artwork' && 'is-active')}
-                    aria-pressed={detailTab === 'artwork'}
-                    title="The picture this part draws as in the schematic, and its pin anchors"
-                    onClick={() => setDetailTab('artwork')}
-                  >
-                    Artwork
-                  </button>
-                </nav>
-              ) : null}
-              {mode.kind !== 'edit' ? null : props.recordPreview?.({ kind, id: mode.id, label: baseline?.label ?? mode.id })}
-            </RecordHead>
-
-            {/* the record's facts first, then its views and the host's sections */}
-            {mode.kind === 'edit' && openRow !== undefined ? <PropertiesGrid row={openRow} columns={factColumns(columns, openRow)} {...(usage === undefined ? {} : { used: usage.count })} quiet={readOnly} /> : null}
-            {mode.kind === 'edit' && journey !== undefined ? (
-              <BoardSourceRow
-                journey={journey}
-                onCheck={() => {
-                  autoStepFor.current = journey.def.id;
-                  setDetailTab('import');
-                  // the check sits in the Import step, below the record's sections
-                  requestAnimationFrame(() => editSectionRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
-                }}
-              />
-            ) : null}
-
-            {mode.kind === 'edit' && props.models !== undefined && MODEL_KINDS.has(kind) ? (
-              <ModelPanel
-                key={`${kind}/${mode.id}`}
-                kind={kind}
-                id={mode.id}
-                label={baseline?.label ?? 'Library item'}
-                models={props.models}
-                {...(props.artworkAdapter === undefined || !hasArtworkTab(kind) ? {} : { artwork: props.artworkAdapter })}
-                {...(kind === 'connectors' && baseline !== undefined ? connectorPreviewProps(db, baseline as ConnectorDefinition) : {})}
-                readOnly={definitions === undefined}
-                {...(props.modelCover === undefined ? {} : { cover: props.modelCover })}
-              />
-            ) : null}
-            {/* the record's own sections (parts, kits, use, reference), then the host's stack */}
-            {mode.kind === 'edit' && kind === 'pcbas' && baseline !== undefined ? (
-              <BoardComponentsSection
-                key={`bc:${mode.id}`}
-                db={db}
-                board={(baseline as PcbaDefinition).partNumber}
-                revision={(baseline as PcbaDefinition).revision}
-                defId={mode.id}
-                onOpenComponent={(id) => openRecordOf('components', id)}
-              />
-            ) : null}
-
-            {mode.kind === 'edit' && KIT_PART_KIND_OF[kind] !== undefined && (db.kits ?? []).length > 0 ? (
-              <InKits
-                db={db}
-                kind={kind}
-                id={mode.id}
-                readOnly={definitions === undefined || editLocked}
-                {...(definitions === undefined ? {} : { definitions })}
-                onChanged={(change) => props.onDefinitionsChange?.(change)}
-                onOpenKit={(id) => openRecordOf('kits', id)}
-              />
-            ) : null}
-            {mode.kind === 'edit' && openRow !== undefined ? (
-              <WhereUsed
-                usage={usage}
-                {...(props.onOpenDesign === undefined ? {} : { onOpenDesign: props.onOpenDesign })}
-                onOpenRecord={openRecordOf}
-                recordFacts={recordFacts}
-                {...(props.designFacts === undefined ? {} : { designFacts: props.designFacts })}
-              />
-            ) : null}
-            {mode.kind === 'edit' && baseline !== undefined ? <SourceBlock src={baseline.src} /> : null}
-            {mode.kind === 'edit' && props.detailExtras !== undefined ? (
-              <div className="cs-extension-slot" data-slot="library-detail">
-                {props.detailExtras({ kind, id: mode.id, readOnly: factsOnly })}
-              </div>
-            ) : null}
-
-            <section className="cs-record-edit" aria-label="edit" ref={editSectionRef}>
-            {journey !== undefined && isJourneyTab(detailTab) ? (
-              <VocabContext.Provider value={vocabScope}>
-                <fieldset className="cs-lock-fence" disabled={editLocked}>
-                  <BoardJourneyStep journey={journey} tab={detailTab} />
-                </fieldset>
-              </VocabContext.Provider>
-            ) : mode.kind === 'edit' &&
-            detailTab === 'artwork' &&
-            hasArtworkTab(kind) &&
-            props.artworkAdapter !== undefined ? (
-              <fieldset className="cs-lock-fence" disabled={editLocked}>
-              <LibraryArtworkTab
-                key={mode.id}
-                defId={mode.id}
-                adapter={props.artworkAdapter}
-                {...(kind === 'connectors' && baseline !== undefined
-                  ? connectorArtProps(db, baseline as ConnectorDefinition)
-                  : {})}
-                {...(props.assets === undefined ? {} : { assets: props.assets })}
-              />
-              </fieldset>
-            ) : factsOnly || (mode.kind === 'edit' && !editing && !dirty && !(kind === 'connectors' && (baseline as ConnectorDefinition | undefined)?.body !== undefined)) ? null : kind === 'connectors' && ((mode.kind === 'edit' && (baseline as ConnectorDefinition | undefined)?.body !== undefined) || mode.kind === 'new') ? (
-              <VocabContext.Provider value={vocabScope}>
-                <ConnectorJourney
-                  key={mode.kind === 'edit' ? `${mode.id}:${baselineVersion}` : `new:${journeyStart?.body ?? ''}:${journeyStart?.interface ?? ''}:${journeyStart?.variantOf?.id ?? ''}`}
-                  db={db}
-                  {...(definitions === undefined ? {} : { definitions })}
-                  {...(mode.kind === 'edit' && baseline !== undefined ? { connector: baseline as ConnectorDefinition } : {})}
-                  {...(mode.kind === 'new' && journeyStart !== undefined ? { start: journeyStart } : {})}
-                  readOnly={definitions === undefined || editLocked}
-                  takenIds={takenIds}
-                  onSaved={(record, created, changes) => {
-                    for (const change of changes) props.onDefinitionsChange?.(change);
-                    setStatus(created ? `Added ${record.label}.` : `Saved ${record.label}.`);
-                    setBaseline(record);
-                    setDraft(draftOfRecord('connectors', record, tags));
-                    setMode({ kind: 'edit', id: record.id });
-                    if (props.selectedId !== record.id) onSelectId?.(record.id);
-                    void refresh('connectors');
-                    if (definitions !== undefined) {
-                      void definitions.usage('connectors', record.id).then((outcome) => {
-                        if (outcome.ok) setUsage(outcome.value);
-                      });
-                    }
-                  }}
-                  onClose={() => close()}
-                  onDelete={() => setConfirming(true)}
-                  onOpenConnector={(id) => selectRecord(id)}
-                />
-              </VocabContext.Provider>
-            ) : (
-            <form
-              className={classes('cs-def-form', readOnly && 'is-readonly')}
-              onSubmit={(event) => event.preventDefault()}
-            >
-              <fieldset disabled={(readOnly && !tagsOnly) || busy || editLocked}>
-                <VocabContext.Provider value={vocabScope}>
-                <CatalogValuesContext.Provider value={values}>
-                <PartNumberContext.Provider value={pnScope}>
-                {draft.kind === 'connectors' ? (
-                  <ConnectorEditor
-                    draft={draft.value}
-                    idLocked={mode.kind === 'edit'}
-                    {...(bodyHousingOf(props.db, draft.value.body) === undefined ? {} : { bodyHousing: bodyHousingOf(props.db, draft.value.body) as HousingSpec })}
-                    onChange={(value) => setDraft((d) => ({ kind: 'connectors', value: mode.kind === 'new' && d?.kind === 'connectors' ? followNameId(d.value, value, takenIds) : value }))}
-                  />
-                ) : null}
-                {draft.kind === 'components' ? (
-                  <ComponentEditor
-                    draft={draft.value}
-                    idLocked={mode.kind === 'edit'}
-                    onChange={(value) => setDraft((d) => ({ kind: 'components', value: mode.kind === 'new' && d?.kind === 'components' ? followNameId(d.value, value, takenIds) : value }))}
-                  />
-                ) : null}
-                {draft.kind === 'wires' ? (
-                  <WireStockEditor
-                    draft={draft.value}
-                    idLocked={mode.kind === 'edit'}
-                    onChange={(value) => setDraft((d) => ({ kind: 'wires', value: mode.kind === 'new' && d?.kind === 'wires' ? followNameId(d.value, value, takenIds) : value }))}
-                    {...(props.renderCutaway === undefined ? {} : { render: props.renderCutaway })}
-                  />
-                ) : null}
-                {draft.kind === 'mechanicals' ? (
-                  <MechanicalEditor
-                    draft={draft.value}
-                    tools={(props.db.mechanicals ?? []).filter((m) => m.kind === 'tool').map((m) => ({ id: m.id, label: m.label }))}
-                    systems={[...new Set([...(props.db.mechanicals ?? []).flatMap((m) => m.termination?.systems ?? []), ...props.db.connectors.flatMap((c) => c.housing?.systems ?? []), ...(props.db.bodies ?? []).flatMap((b) => b.housing?.systems ?? [])])].sort()}
-                    idLocked={mode.kind === 'edit'}
-                    onChange={(value) => setDraft((d) => ({ kind: 'mechanicals', value: mode.kind === 'new' && d?.kind === 'mechanicals' ? followNameId(d.value, value, takenIds) : value }))}
-                  />
-                ) : null}
-                {draft.kind === 'kits' ? (
-                  <KitEditor
-                    draft={draft.value}
-                    idLocked={mode.kind === 'edit'}
-                    db={db}
-                    onOpenPart={(part, id) => openRecordOf(TAB_OF_PART[part], id)}
-                    onChange={(value) => setDraft((d) => ({ kind: 'kits', value: mode.kind === 'new' && d?.kind === 'kits' ? followNameId(d.value, value, takenIds) : value }))}
-                  />
-                ) : null}
-                {draft.kind === 'pcbas' ? (
-                  <PcbaEditor
-                    draft={draft.value}
-                    idLocked={mode.kind === 'edit'}
-                    locked={tagsOnly}
-                    db={db}
-                    onChange={(value) => setDraft((d) => ({ kind: 'pcbas', value: mode.kind === 'new' && d?.kind === 'pcbas' ? followNameId(d.value, value, takenIds) : value }))}
-                  />
-                ) : null}
-                </PartNumberContext.Provider>
-                </CatalogValuesContext.Provider>
-                </VocabContext.Provider>
-              </fieldset>
-
-              {fieldIssues.length === 0 ? null : (
-                <div className="cs-problem" role="status">
-                  <strong>Fix these before saving</strong>
-                  <ul className="cs-problem-list">
-                    {fieldIssues.map((issue, index) => (
-                      <li key={index}>
-                        <span className="cs-issue-where">{issue.where}</span> {issue.message}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {libraryIssues.length === 0 ? null : (
-                <div className="cs-problem" role="status">
-                  <strong>
-                    Saves with {libraryIssues.length === 1 ? 'a finding' : `${libraryIssues.length} findings`} elsewhere in the library
-                  </strong>
-                  <ul className="cs-problem-list">
-                    {libraryIssues.map((issue, index) => (
-                      <li key={index}>{describeIssue(issue)}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {problem === undefined ? null : <Problem problem={problem} />}
-
-              <div className="cs-def-actions">
-                <button
-                  type="button"
-                  className="cs-primary"
-                  disabled={(readOnly && !tagsOnly) || busy || !dirty || editLocked}
-                  title={dirty ? 'Write this to the catalog' : 'Nothing has changed'}
-                  onClick={() => void run(saveAll)}
-                >
-                  {busy ? 'Saving…' : mode.kind === 'new' ? `Add this ${DEFINITION_NOUNS[kind]}` : 'Save'}
-                </button>
-                {/* a new record has nothing to revert to */}
-                {mode.kind === 'new' ? null : (
-                  <button
-                    type="button"
-                    disabled={busy || !dirty || baseline === undefined}
-                    onClick={() => {
-                      if (baseline === undefined) return;
-                      setDraft(draftOfRecord(kind, baseline, tags));
-                      setProblem(undefined);
-                    }}
-                  >
-                    Revert
-                  </button>
-                )}
-                <button type="button" disabled={busy} onClick={() => close()}>
-                  {mode.kind === 'new' ? 'Cancel' : 'Close'}
-                </button>
-                {mode.kind === 'edit' && !readOnly ? (
-                  <button
-                    type="button"
-                    className="cs-danger-quiet"
-                    disabled={busy || editLocked}
-                    onClick={() => setConfirming(true)}
-                  >
-                    Delete…
-                  </button>
-                ) : null}
-                {/* nothing is saved yet on a blank new record: no "saved" chip */}
-                {mode.kind === 'new' && !dirty && status === undefined ? null : (
-                  <span className={classes('cs-chip', dirty && 'is-dirty')}>
-                    {dirty ? 'unsaved changes' : (status ?? 'saved')}
-                  </span>
-                )}
-              </div>
-
-              <details className="cs-advanced" open={advanced} onToggle={(event) => setAdvanced((event.target as HTMLDetailsElement).open)}>
-                <summary title="Exactly what will be written. Nothing on this screen needs you to read it — it is here for when you want to check a value against a spec sheet.">
-                  Advanced: the record as JSON
-                </summary>
-                <pre className="cs-json-view">{JSON.stringify(candidate, null, 2)}</pre>
-              </details>
-            </form>
-            )}
-            </section>
-            {/* module panels come last: the definition first, then what installed modules add */}
-            {mode.kind === 'edit' && props.moduleExtras !== undefined ? (
-              <div className="cs-extension-slot" data-slot="library-detail">
-                {props.moduleExtras({ kind, id: mode.id })}
-              </div>
-            ) : null}
-          </>
-        )}
+        {mode.kind === 'browse' ? null : <VocabContext.Provider value={vocabScope}>{detail}</VocabContext.Provider>}
 
         <Dialog
           open={forkAsk !== undefined}

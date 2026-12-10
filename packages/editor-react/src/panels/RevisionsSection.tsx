@@ -10,12 +10,25 @@ import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'rea
 
 import type { ArtworkAdapter } from '../artwork.ts';
 import { sourceRevisionModels } from '../asset-coverage.ts';
-import { Button, Section } from '../ui/index.ts';
+import { Badge, Button, Section } from '../ui/index.ts';
 import type { ModelLinkView, ModelsAdapter } from '../models.ts';
-import { compareSideId, type RevisionsAdapter, type RevisionsView, type SaveRevisionInput } from '../revisions.ts';
+import { compareSideId, type RevisionStep, type RevisionSummary, type RevisionsAdapter, type RevisionsView, type SaveRevisionInput } from '../revisions.ts';
 import { ModelPanel, pick2d } from './ModelPanel.tsx';
 
 const day = (iso: string | undefined): string => (iso === undefined ? '' : iso.slice(0, 10));
+
+const STEP_LABEL: Record<RevisionStep, string> = { release: 'Release', target: 'Mark target', submit: 'Submit', approve: 'Approve', reject: 'Reject' };
+const STATE_BADGE = { released: { tone: 'ok', text: 'released' }, superseded: { tone: 'neutral', text: 'superseded' }, target: { tone: 'info', text: 'target' } } as const;
+
+/** The release steps a revision offers now, the design versions' rules (`revisionStepProblem`, `revisionApprovalProblem`). */
+function stepsOf(r: RevisionSummary, view: RevisionsView): RevisionStep[] {
+  if (r.released) return [];
+  const newer = view.revisions.filter((o) => o.rev > r.rev);
+  if (newer.some((o) => o.released)) return [];
+  const state = r.approval?.state;
+  if (view.approvals === true) return state === 'submitted' ? ['approve', 'reject'] : ['submit'];
+  return [...(r.target === undefined && !newer.some((o) => o.target !== undefined) ? (['target'] as const) : []), 'release'];
+}
 
 export function RevisionsSection(props: {
   kind: string;
@@ -28,12 +41,19 @@ export function RevisionsSection(props: {
   onCompare?: (a: string, b?: string) => void;
   /** the record changed (a new variant number) */
   onChanged?: () => void;
+  /** the record page's Revisions tab: always open, no fold */
+  inline?: boolean;
+  /** told every time the list is (re)read or a revision is saved */
+  onView?: (view: RevisionsView) => void;
 }): JSX.Element | null {
   const { kind, id } = props;
   const [view, setView] = useState<RevisionsView | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
+  // the save found nothing changed: offer to save the same state again on purpose
+  const [unchanged, setUnchanged] = useState(false);
   const [saving, setSaving] = useState<{ note: string; label: string; renumber: boolean; next?: string } | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const [stepping, setStepping] = useState<{ rev: number; step: RevisionStep; comment: string } | undefined>(undefined);
   const [numberPending, setNumberPending] = useState(false);
   const suggestionRequest = useRef(0);
   const [sourceModels, setSourceModels] = useState<{ revision: string; link: ModelLinkView }[]>([]);
@@ -58,6 +78,11 @@ export function RevisionsSection(props: {
     return () => { live = false; };
   }, [props.models, id, view]);
 
+  const onView = props.onView;
+  useEffect(() => {
+    if (view !== undefined) onView?.(view);
+  }, [view, onView]);
+
   const reload = useCallback(async (): Promise<void> => {
     const out = await props.revisions.list(kind, id);
     if (out.ok) {
@@ -75,10 +100,11 @@ export function RevisionsSection(props: {
     return () => { suggestionRequest.current += 1; };
   }, [reload]);
 
-  const save = async (): Promise<void> => {
+  const save = async (force = false): Promise<void> => {
     if (saving === undefined || busy || numberPending) return;
     setBusy(true);
-    const input: SaveRevisionInput = { note: saving.note, ...(saving.label.trim() === '' ? {} : { label: saving.label }), ...(saving.renumber ? { renumber: true } : {}) };
+    setUnchanged(false);
+    const input: SaveRevisionInput = { note: saving.note, ...(saving.label.trim() === '' ? {} : { label: saving.label }), ...(saving.renumber ? { renumber: true } : {}), ...(force ? { force: true } : {}) };
     // keep the drawn art and the model as they are now
     if (props.artwork !== undefined) {
       const detail = await props.artwork.detail(id);
@@ -95,13 +121,34 @@ export function RevisionsSection(props: {
     const out = await props.revisions.save(kind, id, input);
     setBusy(false);
     if (!out.ok) {
-      setError(`${out.message}${out.hint === undefined ? '' : ` ${out.hint}`}`);
+      const same = out.issues?.some((i) => i.code === 'revision-unchanged') === true;
+      setUnchanged(same);
+      setError(same ? out.message : `${out.message}${out.hint === undefined ? '' : ` ${out.hint}`}`);
       return;
     }
     setView(out.value);
     setSaving(undefined);
     setError(undefined);
     if (saving.renumber) props.onChanged?.();
+  };
+
+  const runStep = async (r: RevisionSummary, step: RevisionStep, comment: string): Promise<void> => {
+    if (props.revisions.step === undefined || busy) return;
+    setBusy(true);
+    const out = await props.revisions.step(kind, id, r.rev, step, comment.trim() === '' ? {} : { comment: comment.trim() }, r.tag);
+    setBusy(false);
+    if (!out.ok) {
+      setError(`${out.message}${out.hint === undefined ? '' : ` ${out.hint}`}`);
+      return;
+    }
+    setView(out.value);
+    setStepping(undefined);
+    setError(undefined);
+  };
+  /** a target is marked at once; the rest ask for a comment (required with approvals, optional for a release) */
+  const startStep = (r: RevisionSummary, step: RevisionStep): void => {
+    if (step === 'target') void runStep(r, step, '');
+    else setStepping({ rev: r.rev, step, comment: '' });
   };
 
   const cancelSave = (): void => {
@@ -149,14 +196,14 @@ export function RevisionsSection(props: {
   const usesOf = (rev: number) => view?.whereUsed.byRev[rev] ?? [];
   const now = compareSideId({ kind, id });
   return (
-    <Section id="revisions" title="Revisions" testId="revisions" className="cs-revisions" defaultOpen={false} forceOpen={saving !== undefined}
+    <Section id="revisions" title="Revisions" testId="revisions" className="cs-revisions" defaultOpen={false} forceOpen={props.inline === true || saving !== undefined}
       summary={view === undefined ? undefined : (
         <span data-testid="revisions-now">
           {view.revisions.length === 0 ? '' : `${view.revisions.length} · `}
           {view.current.rev !== undefined
-            ? `As it is now: revision ${view.current.rev}.`
+            ? `As it is now: ${view.current.label ?? 'saved'}.`
             : view.current.changedSince !== undefined
-              ? `Changed since revision ${view.current.changedSince}.`
+              ? `Changed since ${view.current.changedSinceLabel ?? 'the last revision'}.`
               : ''}
         </span>
       )}
@@ -166,6 +213,7 @@ export function RevisionsSection(props: {
       {error === undefined ? null : (
         <p className="cs-err" role="alert">
           {error}
+          {unchanged ? <> <button type="button" className="cs-quiet" disabled={busy} onClick={() => void save(true)}>Save anyway</button></> : null}
         </p>
       )}
       {view === undefined ? null : (
@@ -173,8 +221,10 @@ export function RevisionsSection(props: {
           <ol className="cs-revision-list" reversed>
             {[...view.revisions].reverse().map((r) => (
               <li key={r.rev} data-rev={r.rev}>
-                <b>rev {r.rev}</b>
-                {r.label === undefined ? null : ` (${r.label})`} — {r.note === '' ? <em>no note</em> : r.note}
+                <b data-mono="true">{r.label}</b>
+                {r.state === 'saved' ? null : <> <Badge tone={STATE_BADGE[r.state].tone}>{STATE_BADGE[r.state].text}</Badge></>}
+                {r.approval?.state === 'submitted' && !r.released ? <> <Badge tone="warn">awaiting approval</Badge></> : null}
+                {' '}— {r.note === '' ? <em>no note</em> : r.note}
                 <span className="cs-small">
                   {' '}
                   · {day(r.savedAt)}
@@ -195,6 +245,25 @@ export function RevisionsSection(props: {
                   <button type="button" className="cs-quiet" onClick={() => props.onCompare?.(compareSideId({ kind, id, rev: r.rev }), now)}>
                     Compare with now
                   </button>
+                )}
+                {props.readOnly || props.revisions.step === undefined || stepping?.rev === r.rev ? null : stepsOf(r, view).map((step) => (
+                  <button key={step} type="button" className="cs-quiet" disabled={busy || (step === 'approve' || step === 'reject' ? r.blocked?.[step] !== undefined : false)} title={step === 'approve' || step === 'reject' ? r.blocked?.[step] : undefined} data-testid={`revision-${step}`} onClick={() => startStep(r, step)}>
+                    {STEP_LABEL[step]}{step === 'target' ? '' : '…'}
+                  </button>
+                ))}
+                {stepping?.rev !== r.rev ? null : (
+                  <div className="cs-revision-save" data-testid="revision-step">
+                    <label className="cs-field is-wide">
+                      <span>{stepping.step === 'release' ? 'Comment (optional)' : 'Comment'}</span>
+                      <textarea className="cs-textarea" rows={2} aria-label="Release comment" disabled={busy} value={stepping.comment} onChange={(e) => setStepping({ ...stepping, comment: e.target.value })} />
+                    </label>
+                    <div className="cs-modal-actions">
+                      <button type="button" className="cs-quiet" disabled={busy} onClick={() => setStepping(undefined)}>Cancel</button>
+                      <button type="button" className="cs-primary" disabled={busy || (stepping.step !== 'release' && stepping.comment.trim() === '')} onClick={() => void runStep(r, stepping.step, stepping.comment)}>
+                        {STEP_LABEL[stepping.step]}
+                      </button>
+                    </div>
+                  </div>
                 )}
               </li>
             ))}
@@ -250,8 +319,8 @@ export function RevisionsSection(props: {
                 <textarea className="cs-textarea" rows={2} aria-label="Revision note" disabled={busy} value={saving.note} onChange={(e) => setSaving({ ...saving, note: e.target.value })} />
               </label>
               <label className="cs-field">
-                <span>Name (optional)</span>
-                <input className="cs-input" aria-label="Revision name" disabled={busy} value={saving.label} placeholder="Rev B" onChange={(e) => setSaving({ ...saving, label: e.target.value })} />
+                <span>Source label (optional)</span>
+                <input className="cs-input" aria-label="Revision name" title="An outside system's name for it (a vendor's or a CAD revision); it is shown instead of the hub's label" disabled={busy} value={saving.label} placeholder="Rev B" onChange={(e) => setSaving({ ...saving, label: e.target.value })} />
               </label>
               <label className="cs-small">
                 <input type="checkbox" disabled={busy} checked={saving.renumber} onChange={(e) => void toggleRenumber(e.target.checked)} /> give it the next variant number

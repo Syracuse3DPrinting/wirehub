@@ -20,8 +20,8 @@
  *    is only mounted once the user opens the tab — so first load pays nothing.
  */
 
-import { knownPartNumbers, type CableDesign, type Db } from '@wirehub/model';
-import { BASE_EXPORTS, labelPresetOptions, labelPresetFor, isDarkTape, tapeContent, type LabelSheetOptions, PAPER_IDS, PAPERS, effectivePaper, paperSize, printedState, variationsOf, type DocumentFacts, type DrawingMeta, type FormatOptions, type PaperId, type TestParameters } from '@wirehub/docs';
+import { knownPartNumbers, withMouldSpelling, type CableDesign, type Db } from '@wirehub/model';
+import { BASE_EXPORTS, labelPresetOptions, labelPresetFor, isDarkTape, tapeContent, type LabelSheetOptions, PAPER_IDS, PAPERS, TITLE_BLOCK_LABELS, effectivePaper, paperSize, printedState, revisionCell, variationsOf, type DocumentFacts, type CostPricing, type DrawingMeta, type FormatOptions, type PaperId, type TestParameters } from '@wirehub/docs';
 import type { DepictionSource } from '@wirehub/render-svg';
 import { IconDownload, IconMarkdown, IconPrinter, IconTools } from '@tabler/icons-react';
 import { Popover } from 'radix-ui';
@@ -29,6 +29,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'rea
 
 import type { AssetsAdapter } from '../assets.ts';
 import { classes } from '../context.ts';
+import { CutawayArtMenu } from './CutawayArt.tsx';
 import { downloadOutput, type EditorExtensions, type ExtraExportContext, type ExtraExporter } from '../extensions.ts';
 import {
   DOCUMENT_BLURBS,
@@ -66,6 +67,7 @@ import { Button, Menu, Select, SegmentedControl } from '../ui/index.ts';
 import { DrawingForm, drawingDate } from './DrawingForm.tsx';
 import { SheetOptions } from './SheetOptions.tsx';
 import { TestParametersRow } from './TestParametersRow.tsx';
+import { TitleBlockSelect, useTitleBlockChoice } from './TitleBlockChoice.tsx';
 import { JsonPane } from './JsonPane.tsx';
 import { useUnsavedChangesGuard } from './useUnsavedChangesGuard.ts';
 import { useEditLocked } from './edit-session.ts';
@@ -130,6 +132,8 @@ export interface DocumentsProps {
    * each unmapped part with the scheme's proposal.
    */
   partNumbers?: PartNumberData;
+  /** planning prices for the BOM's cost (the hub's dated offers); used for the working copy only */
+  pricing?: CostPricing;
   /**
    * The host's short names for the title block — destination, sync, stock —
    * as its cable list shows them. Absent: derived.
@@ -143,6 +147,17 @@ const EMPTY_SIDECAR: DrawingSidecar = { meta: {} };
 
 function sameSidecar(a: DrawingSidecar, b: DrawingSidecar): boolean {
   return a.photo === b.photo && JSON.stringify(a.meta) === JSON.stringify(b.meta);
+}
+
+/**
+ * The draft as it is now, moved onto `next` (what a save just wrote from
+ * `sent`): a field edited since the save went out keeps its edit, every other
+ * field takes the written value.
+ */
+export function rebaseSidecar(sent: DrawingSidecar, now: DrawingSidecar, next: DrawingSidecar): DrawingSidecar {
+  const { merged } = mergeDrawingMeta(sent.meta, now.meta, next.meta);
+  const photo = mergeField(sent.photo, now.photo, next.photo).value;
+  return { meta: merged, ...(photo === undefined ? {} : { photo }) };
 }
 
 /**
@@ -263,7 +278,9 @@ function useDrawingSidecar(designId: string, adapter: DrawingAdapter | undefined
     }
     const next: DrawingSidecar = { meta: metaOutcome.value, ...(photo === undefined ? {} : { photo }) };
     setSaved(next);
-    setDraft(next);
+    // typing went on while the save was out: keep those keystrokes (on top of what was
+    // just written) — the draft stays dirty and the next autosave writes them
+    setDraft((now) => (now === mine ? next : rebaseSidecar(mine, now, next)));
     setConflict(undefined);
     setSaving(false);
     const said = effectiveBase === base
@@ -348,6 +365,20 @@ function frameAllowance(frame: HTMLIFrameElement): number {
  * whether the dialog could be asked for, so the UI can say so instead of
  * silently doing nothing.
  */
+/** One cutaway per stock the design is cut from, named by its first run (no maker names: the run and the stock's number). */
+function cutawayTargets(design: CableDesign, db: Db, rev: number | undefined): { target: { design: string; segment: string; rev?: number }; label: string }[] {
+  const seen = new Set<string>();
+  const out: { target: { design: string; segment: string; rev?: number }; label: string }[] = [];
+  for (const segment of design.instances.segments) {
+    if (seen.has(segment.def)) continue;
+    const wire = db.wires.find((w) => w.id === segment.def);
+    if (wire === undefined) continue;
+    seen.add(segment.def);
+    out.push({ target: { design: design.id, segment: segment.id, ...(rev === undefined ? {} : { rev }) }, label: `${segment.label ?? segment.id.toUpperCase()} · ${wire.partNumber ?? wire.id}` });
+  }
+  return out;
+}
+
 export function printDocumentFrame(frame: HTMLIFrameElement | null): boolean {
   const view = frame?.contentWindow;
   if (view === null || view === undefined || typeof view.print !== 'function') return false;
@@ -388,6 +419,7 @@ export function DocumentsPane({
   assets,
   release,
   partNumbers,
+  pricing,
   facts,
   testDefaults: testDefaultsProp,
   extensions,
@@ -440,13 +472,19 @@ export function DocumentsPane({
   // another saved revision prints with the artwork it was saved with
   const docDepictions = depictions !== false && shown?.depictions !== undefined ? shown.depictions : depictions;
   const unreleased = release !== undefined && target === 'working';
-  const revisionFixed = release === undefined ? undefined : targetRevision(target);
+  // REV: the drawing's own revision when it has one, the design revision label beside it (`revisionCell`, as the server prints)
+  const cell = release === undefined ? undefined : revisionCell(sidecar.draft.meta.revision, target, typeof target === 'number' ? (release.labels?.(target) ?? targetRevision(target, release)) : undefined, typeof target === 'number' && release.legacyRev?.(target) === true);
+  const revisionFixed = cell?.rev;
+  const versionFixed = cell?.version;
   // `'json'` is a sub-view, not a `DocumentKind`: it does not go through
   // `@wirehub/docs`'s `renderDocument` at all — it is `JsonPane`, the
   // editor's own design-document export/import, kept reachable from here
   // rather than a bottom dock chrome="host" no longer draws ().
   const [kind, setKind] = useState<DocumentKind | 'json'>('build-sheet');
   const [boardScale, setBoardScale] = useState(1);
+  // the title block this sheet is shown, printed and downloaded in: the hub's setting, or another for this view only
+  const block = useTitleBlockChoice();
+  const titleBlock = block.titleBlock;
   const [labelStock, setLabelStock] = useState('default');
   const [labelQr, setLabelQr] = useState('default');
   useEffect(() => { setLabelStock('default'); setLabelQr('default'); }, [design.id]);
@@ -457,14 +495,26 @@ export function DocumentsPane({
   // the drawing, the build sheet and the BOM read the sidecar (part number,
   // lengths, designer); the continuity spec does not, so its edits never re-render it
   const readsSidecar = kind === 'drawing' || kind === 'build-sheet' || kind === 'bom' || kind === 'formboard' || kind === 'labels';
+  // a revision released before the assembly illustration keeps its one-sheet drawing, as the server prints it
+  const legacyAssembly = release !== undefined && typeof target === 'number' && release.legacyAssembly?.(target) === true;
+  // …and one released before the three-band drawing keeps that layout and its BOM lines
+  const legacyLayout = release !== undefined && typeof target === 'number' ? release.legacyLayout?.(target) : undefined;
   const drawingInput = useMemo(
     () =>
       !readsSidecar
         ? undefined
-        : revisionFixed === undefined
+        : revisionFixed === undefined && !legacyAssembly && legacyLayout === undefined
           ? sidecar.draft
-          : { ...sidecar.draft, meta: { ...sidecar.draft.meta, revision: revisionFixed } },
-    [readsSidecar, sidecar.draft, revisionFixed],
+          : {
+              ...sidecar.draft,
+              meta: {
+                ...sidecar.draft.meta,
+                ...(revisionFixed === undefined ? {} : { revision: revisionFixed }),
+                ...(versionFixed === undefined ? {} : { version: versionFixed }),
+                ...(legacyAssembly ? { assembly: 'off' as const, rules: 'before-assembly' as const } : legacyLayout !== undefined ? { rules: legacyLayout } : {}),
+              },
+            },
+    [readsSidecar, sidecar.draft, revisionFixed, versionFixed, legacyAssembly, legacyLayout],
   );
   // a length family prints for all its variations, or for the one chosen here
   const { family, variations } = variationsOf(sidecar.draft.meta.partNumber ?? docDesign.productRef, sidecar.draft.meta.lengths);
@@ -501,9 +551,11 @@ export function DocumentsPane({
       ? sidecar.draft.meta.sheet
       : (() => {
           const { revision: _own, ...rest } = sidecar.draft.meta.sheet ?? {};
-          return { ...rest, status: printedState(target, rest.status, typeof target === 'number' ? release?.approvals?.(target) : undefined) };
+          return { ...rest, status: printedState(target, rest.status, typeof target === 'number' ? release?.approvals?.(target) : undefined, typeof target === 'number' ? release?.released?.(target) : undefined) };
         })();
   const sheetKey = sheetKind ? JSON.stringify([sheet, partNumber, revision]) : '';
+  // a saved revision keeps the record-price roll-up it was released with (as the server's documents)
+  const livePrices = typeof target === 'number' ? undefined : pricing;
   const sheetInput = useMemo(
     () => (sheetKind ? sheetRenderOptions({ ...(sheet === undefined ? {} : { sheet }), ...(partNumber === undefined ? {} : { partNumber }), ...(revision === undefined ? {} : { revision }) }, docDesign, () => drawingDate(new Date())) : {}),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the sheet fields' content, not the draft's identity
@@ -597,6 +649,8 @@ export function DocumentsPane({
     [design, saved, release, target],
   );
   const blockers = useMemo(() => documentBlockers(docDesign, docDb), [docDesign, docDb]);
+  // a revision released before the documents spelled it mold keeps "mould", as the server prints it
+  const legacyMould = release !== undefined && typeof target === 'number' && release.legacyMould?.(target) === true;
 
   useEffect(() => {
     if (kind === 'json') {
@@ -610,10 +664,11 @@ export function DocumentsPane({
     }
     setUpdating(true);
     const timer = setTimeout(() => {
-      const result = render(kind, docDesign, docDb, {
+      const result = withMouldSpelling(legacyMould, () => render(kind, docDesign, docDb, {
           depictions: docDepictions,
           paper: previewPaper,
           ...sheetInput,
+          ...(titleBlock === undefined ? {} : { titleBlock }),
           ...(sheetKind || stateText === undefined ? {} : { document: { status: stateText } }),
           ...(kind === 'drawing' && revisions !== undefined ? { revisions } : {}),
           ...(drawingInput === undefined ? {} : { drawing: drawingInput }),
@@ -623,16 +678,17 @@ export function DocumentsPane({
           ...(kind === 'formboard' ? { scale: boardScale } : {}),
           ...(kind === 'labels' ? { labels: labelOptions } : {}),
           ...(kind === 'bom' && buildQty !== undefined && buildQty > 1 ? { buildQty } : {}),
+          ...(livePrices === undefined ? {} : { pricing: livePrices }),
           ...(typeof target === 'number' ? { revisionNumber: target } : {}),
           ...(kind === 'test-spec' && sidecar.draft.meta.test !== undefined ? { testParameters: sidecar.draft.meta.test } : {}),
           ...((kind === 'test-spec' || kind === 'build-sheet') && testDefaults !== undefined ? { testDefaults } : {}),
-        });
+        }));
       setRendered({ kind, result });
       setUpdating(false);
     }, debounceMs);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target only matters as the revision number
-  }, [kind, docDesign, docDb, docDepictions, previewPaper, stateText, revisions, debounceMs, render, empty, pending, unreleased, drawingInput, sheetInput, pnInputs, docFacts, chosenVariation, boardScale, labelOptions, buildQty, typeof target === 'number' ? target : -1, kind === 'test-spec' ? sidecar.draft.meta.test : undefined, testDefaults]);
+  }, [kind, docDesign, docDb, docDepictions, previewPaper, titleBlock, stateText, revisions, debounceMs, render, empty, pending, unreleased, drawingInput, sheetInput, pnInputs, docFacts, chosenVariation, boardScale, labelOptions, buildQty, livePrices, typeof target === 'number' ? target : -1, kind === 'test-spec' ? sidecar.draft.meta.test : undefined, testDefaults, legacyMould]);
 
   const result = rendered?.kind === kind ? rendered.result : undefined;
   const html = result !== undefined && 'html' in result ? result.html : undefined;
@@ -649,6 +705,7 @@ export function DocumentsPane({
       ...(docFacts === undefined ? {} : { facts: docFacts }),
       ...(chosenVariation === undefined ? {} : { variation: chosenVariation }),
       ...(buildQty !== undefined && buildQty > 1 ? { buildQty } : {}),
+      ...(livePrices === undefined ? {} : { pricing: livePrices }),
       ...(docDepictions === false ? {} : { depictions: docDepictions }),
     });
     if (markdown === undefined) {
@@ -657,7 +714,7 @@ export function DocumentsPane({
     }
     if (await copyText(markdown)) say('success', onReport === undefined ? 'copied' : `${kind === 'bom' ? 'BOM' : 'Continuity spec'} copied as markdown.`);
     else say('error', 'the browser refused the copy');
-  }, [say, onReport, kind, docDesign, docDb, sheetInput, drawingInput, pnInputs, docFacts, chosenVariation, buildQty, docDepictions]);
+  }, [say, onReport, kind, docDesign, docDb, sheetInput, drawingInput, pnInputs, docFacts, chosenVariation, buildQty, livePrices, docDepictions]);
   const runExporter = useCallback(
     async (exporter: ExtraExporter): Promise<void> => {
       try {
@@ -689,11 +746,13 @@ export function DocumentsPane({
         ),
         drawing: meta,
         ...labelOptions,
+        ...(titleBlock === undefined ? {} : { titleBlock }),
         design: docDesign.id,
         ...(pnInputs === undefined ? {} : { partNumbers: pnInputs }),
         ...(docFacts === undefined ? {} : { facts: docFacts }),
         ...(chosenVariation === undefined ? {} : { variation: chosenVariation }),
         ...(buildQty !== undefined && buildQty > 1 ? { buildQty } : {}),
+        ...(livePrices === undefined ? {} : { pricing: livePrices }),
         ...(typeof target === 'number' ? { revisionNumber: target } : {}),
         ...(meta.test === undefined ? {} : { testParameters: meta.test }),
         ...(testDefaults === undefined ? {} : { testDefaults }),
@@ -706,7 +765,7 @@ export function DocumentsPane({
         say('success', onReport === undefined ? (notes === undefined ? '' : `Export downloaded. ${notes}`) : 'Export downloaded.', [made.output.fileName, notes].filter(Boolean).join('\n'));
       }
     },
-    [say, onReport, sidecar.draft.meta, docDesign, docDb, pnInputs, docFacts, chosenVariation, buildQty, target, revisionFixed, testDefaults, labelOptions],
+    [say, onReport, sidecar.draft.meta, docDesign, docDb, pnInputs, docFacts, chosenVariation, buildQty, livePrices, target, revisionFixed, testDefaults, labelOptions, titleBlock],
   );
   const tabLabel = kind === 'json' ? 'JSON' : DOCUMENT_LABELS[kind];
 
@@ -719,6 +778,11 @@ export function DocumentsPane({
         >
           {status.label}
         </span>
+        {titleBlock === undefined ? null : (
+          <span className="cs-chip is-draft" title="Shown in another title block than the hub’s for this view only: print and downloads use it too; nothing is saved.">
+            {TITLE_BLOCK_LABELS[titleBlock]} block · preview
+          </span>
+        )}
         {updating ? <span className="cs-count cs-updating">updating…</span> : null}
       </div>
 
@@ -747,6 +811,9 @@ export function DocumentsPane({
           JSON
         </button>
         <span className="cs-spacer" />
+        {kind === 'json' ? null : (
+          <TitleBlockSelect value={block.choice} paper={previewPaper} onChange={(next) => { setUpdating(true); block.setChoice(next); }} />
+        )}
         {kind !== 'formboard' ? null : (
           <Select className="cs-doc-variation" aria-label="Formboard scale" value={String(boardScale)}
             onValueChange={(value) => setBoardScale(Number(value))}
@@ -788,6 +855,9 @@ export function DocumentsPane({
             <IconMarkdown size={14} aria-hidden /> Copy
           </Button>
         ) : null}
+        {kind !== 'drawing' ? null : (
+          <CutawayArtMenu disabled={empty} targets={cutawayTargets(design, db, typeof target === 'number' ? target : undefined)} />
+        )}
         <Menu aria-label="Export formats" trigger={<Button disabled={empty || pending} icon={<IconDownload size={14} aria-hidden />}>Export…</Button>}
           items={(['production', 'tester', 'labels'] as const).flatMap((group, index) => [
             ...(index === 0 ? [] : [{ type: 'separator' as const }]),

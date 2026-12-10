@@ -110,17 +110,27 @@ A library record may carry an optional **price** (additive; records without one 
 
 - `unit` is per piece, or per **metre** for a wire stock (`per` says otherwise); `currency` is an ISO
   code and defaults to the hub's; `breaks` give the unit price from `minQty` up (the base price applies
-  below the first); `moq` is information. Edited in the Library under **Cost**, the breaks as a small table (one row per break, with its saving against the base price); `validateDb` checks it.
+  below the first); `moq` is the least a planning price buys (below). Edited in the Library under **Cost**, the breaks as a small table (one row per break, with its saving against the base price); `validateDb` checks it.
 - **Engineering settings, Costing**: the hub's `currency` and a `labourRatePerHour`. They are part of
   `data/settings/engineering.json` (`costing`).
 - A design records `labourMinutes` (hand labour for one cable; the model has no per-operation times, so it is
   one figure per design; edited at the foot of the notes panel). Per-operation times (cut, strip, crimp, solder)
-  are not in the model: they would be a shop's standard work, so they are an idea for a module, as are live
-  supplier pricing and FX rates (the base stays deterministic and offline).
+  are not in the model: the built-in `standard-work` module records them (`docs/costing-modules.md`), as
+  `suppliers` looks up live supplier prices and `fx-rates` keeps reference rates; the base stays
+  deterministic and offline.
 - The **BOM** (sheet, markdown, `bom.csv`, the XLSX) gains unit and extended cost per line, a Cost section
   with materials, labour and the total for one cable, and, for a **build quantity** (the field beside the BOM,
   `?quantity=N` on the API), the total for the build with quantity breaks read at line quantity x N.
 - Nothing is printed when no part is priced and no labour recorded. A part with no price is listed as
   unpriced and the total says it is a floor. Prices in another currency than the hub's are shown but left out
   of the total (there are no exchange rates). Labour with no rate is shown but not priced.
-- A module may supply live pricing by writing `cost` on records; `deriveCost` (`@wirehub/docs`) is pure.
+- **One price model.** Every cost the hub shows or rolls up — the BOM of the working copy, the product
+  lineup, the build view's planning cost — reads one resolution order, `planningPrice` (`@wirehub/model`):
+  the **newest dated supplier offer** on or before today (`docs/inventory.md`, "Offers"), bought in whole
+  packs when it names one, else the record's `cost` at its break, buying at least its `moq`. The extended
+  cost of a line is the build's purchase shared over its units, so a 100 m reel or a minimum order shows in
+  it; the sheet's cell says on hover which offer priced it. A saved revision's documents are rendered
+  without offers and minimum orders (the record-price roll-up above), so their released bytes and hashes
+  never move with a new offer.
+- A module may supply live pricing by writing `cost` on records or recording offers; `deriveCost`
+  (`@wirehub/docs`) is pure (the offers come in as `CostPricing`).

@@ -29,7 +29,7 @@ describe('schematic layout', () => {
     });
   }
 
-  it('the breakout cable keeps its mould', () => {
+  it('the breakout cable keeps its mold', () => {
     expect(layoutSchematic(loadDesign('dc-y-splitter'), db, { depictions: false }).breakouts?.[0]?.id).toBe('bk1');
   });
 });

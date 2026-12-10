@@ -352,6 +352,7 @@ Every file under `packages/catalog/data/` and `depictions/` (the codec coverage 
 | --- | --- | --- |
 | `designs/<id>.json` | truth | `entity(design)` + `record('')` |
 | `designs/_versions/<id>/<rev>.json` | truth (frozen once locked) | `design_revision` |
+| `revisions/<list>/<item>/<rev>.json` | truth (append-only; frozen once released) | `item_revision` |
 | `designs/_versions/<id>/working.json`, `drafts/<n>.json` | truth | `design_working`, `design_draft` |
 | `designs/_versions/<id>/artwork/<sha>.<ext>` | truth (bytes; one store per design, shared by its revisions) | `design_artwork` → `blob` |
 | `drawings/<id>.json` | truth | `record('drawing')` of the design |
@@ -1884,6 +1885,519 @@ GRANT SELECT, INSERT, DELETE ON studio.inv_offer TO studio_app;
 GRANT SELECT ON studio.inv_offer TO studio_ro;
 ```
 
+Unique serials per item, and a design rename the inventory follows (the only way the
+append-only inventory tables change):
+
+```sql ddl
+-- 0036_inventory_serials_rename — unique serials per item, and a design rename the inventory follows
+-- A serial names one good unit of an item: `inv_unit_serial` holds one row per serial a batch
+-- carries, its primary key the uniqueness (two batches recorded at the same moment cannot both
+-- take a serial), and an index by serial alone for finding a unit from a loose reference.
+-- Written with its batch, once; serials recorded twice before this migration keep their first row.
+CREATE TABLE studio.inv_unit_serial (
+  org_id     uuid NOT NULL REFERENCES studio.org,
+  item_kind  text NOT NULL,
+  item_id    text NOT NULL,
+  serial     text NOT NULL CHECK (length(serial) BETWEEN 1 AND 64),
+  batch_id   text NOT NULL,
+  n          integer NOT NULL CHECK (n >= 1),
+  PRIMARY KEY (org_id, item_kind, item_id, serial),
+  FOREIGN KEY (org_id, batch_id) REFERENCES studio.inv_batch (org_id, id)
+);
+CREATE INDEX inv_unit_serial_serial ON studio.inv_unit_serial (org_id, serial);
+
+INSERT INTO studio.inv_unit_serial (org_id, item_kind, item_id, serial, batch_id, n)
+SELECT b.org_id, b.item_kind, b.item_id, s.serial, b.id, s.n::integer
+FROM studio.inv_batch b, unnest(b.serials) WITH ORDINALITY AS s(serial, n)
+WHERE length(s.serial) BETWEEN 1 AND 64
+ORDER BY b.at, b.id, s.n
+ON CONFLICT DO NOTHING;
+
+ALTER TABLE studio.inv_unit_serial ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.inv_unit_serial FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.inv_unit_serial USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+
+-- written once, like the batch
+GRANT SELECT, INSERT ON studio.inv_unit_serial TO studio_app;
+GRANT SELECT ON studio.inv_unit_serial TO studio_ro;
+
+-- A design renamed in the catalog: the inventory rows that name it follow, in the caller's
+-- transaction and org. The ledger, batches, serials and unit tests stay insert-only for the app;
+-- this is the one change made to them, and it changes only which id they name.
+CREATE FUNCTION studio.inv_rename_design(from_id text, to_id text) RETURNS void
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = studio, pg_temp AS $$
+DECLARE org uuid := studio.current_org();
+BEGIN
+  IF org IS NULL OR from_id IS NULL OR to_id IS NULL OR length(to_id) NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'inv_rename_design: no org or a bad id';
+  END IF;
+  UPDATE studio.inv_lot SET item_id = to_id WHERE org_id = org AND item_kind = 'designs' AND item_id = from_id;
+  UPDATE studio.inv_movement SET item_id = to_id WHERE org_id = org AND item_kind = 'designs' AND item_id = from_id;
+  UPDATE studio.inv_batch SET item_id = to_id WHERE org_id = org AND item_kind = 'designs' AND item_id = from_id;
+  UPDATE studio.inv_unit_serial SET item_id = to_id WHERE org_id = org AND item_kind = 'designs' AND item_id = from_id;
+  UPDATE studio.inv_unit_test SET design_id = to_id WHERE org_id = org AND design_id = from_id;
+  UPDATE studio.inv_reservation SET design_id = to_id WHERE org_id = org AND design_id = from_id;
+  -- a build placing it as a sub-assembly names it on a line
+  UPDATE studio.inv_reservation r SET lines = (
+      SELECT jsonb_agg(CASE WHEN l -> 'item' ->> 'kind' = 'designs' AND l -> 'item' ->> 'id' = from_id
+        THEN jsonb_set(l, '{item,id}', to_jsonb(to_id)) ELSE l END ORDER BY i)
+      FROM jsonb_array_elements(r.lines) WITH ORDINALITY AS e(l, i))
+    WHERE r.org_id = org AND jsonb_array_length(r.lines) > 0
+      AND r.lines @> jsonb_build_array(jsonb_build_object('item', jsonb_build_object('kind', 'designs', 'id', from_id)));
+END $$;
+REVOKE ALL ON FUNCTION studio.inv_rename_design(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION studio.inv_rename_design(text, text) TO studio_app;
+```
+
+A design rename carries its supplier offers too, and the catalog commit runs it in its own
+transaction (`pg/commit.ts`):
+
+```sql ddl
+-- 0037_inventory_rename_offers — a design rename carries its supplier offers too
+-- Same function as 0036 plus the offers of the design (`inv_offer`), so the rename the catalog
+-- commit runs in its own transaction (`pg/commit.ts`) moves everything the inventory holds of it.
+CREATE OR REPLACE FUNCTION studio.inv_rename_design(from_id text, to_id text) RETURNS void
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = studio, pg_temp AS $$
+DECLARE org uuid := studio.current_org();
+BEGIN
+  IF org IS NULL OR from_id IS NULL OR to_id IS NULL OR length(to_id) NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'inv_rename_design: no org or a bad id';
+  END IF;
+  UPDATE studio.inv_lot SET item_id = to_id WHERE org_id = org AND item_kind = 'designs' AND item_id = from_id;
+  UPDATE studio.inv_movement SET item_id = to_id WHERE org_id = org AND item_kind = 'designs' AND item_id = from_id;
+  UPDATE studio.inv_batch SET item_id = to_id WHERE org_id = org AND item_kind = 'designs' AND item_id = from_id;
+  UPDATE studio.inv_unit_serial SET item_id = to_id WHERE org_id = org AND item_kind = 'designs' AND item_id = from_id;
+  UPDATE studio.inv_unit_test SET design_id = to_id WHERE org_id = org AND design_id = from_id;
+  UPDATE studio.inv_offer SET item_id = to_id WHERE org_id = org AND item_kind = 'designs' AND item_id = from_id;
+  UPDATE studio.inv_reservation SET design_id = to_id WHERE org_id = org AND design_id = from_id;
+  -- a build placing it as a sub-assembly names it on a line
+  UPDATE studio.inv_reservation r SET lines = (
+      SELECT jsonb_agg(CASE WHEN l -> 'item' ->> 'kind' = 'designs' AND l -> 'item' ->> 'id' = from_id
+        THEN jsonb_set(l, '{item,id}', to_jsonb(to_id)) ELSE l END ORDER BY i)
+      FROM jsonb_array_elements(r.lines) WITH ORDINALITY AS e(l, i))
+    WHERE r.org_id = org AND jsonb_array_length(r.lines) > 0
+      AND r.lines @> jsonb_build_array(jsonb_build_object('item', jsonb_build_object('kind', 'designs', 'id', from_id)));
+END $$;
+REVOKE ALL ON FUNCTION studio.inv_rename_design(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION studio.inv_rename_design(text, text) TO studio_app;
+```
+
+Release is a recorded step on a saved version (format 3); the revision guard lets a release, a
+working target and approval steps through on a locked revision, and refuses an unlock of a
+released one (`specs/design-versions.md`):
+
+```sql ddl
+-- 0038_version_release — release is a recorded step on a saved version (format 3)
+-- A locked revision stays frozen. Besides a rename (b), what may change on one:
+--   (a) an unlock: adds `unlocked` and one `unlock` entry — never on a released
+--       revision (a recorded `release`, or an approval);
+--   (c) an approval step: `approval` set or replaced, `release` added by an
+--       approve (from format 3 on), and one `submit`, `approve` or `reject` entry;
+--   (d) a release: `release` added and one `release` entry, on a revision not
+--       released yet; a working target: `target` added and one `target` entry.
+-- Data is not touched: a revision saved before keeps the meaning it had (the
+-- application reads older formats as released on save when approvals are off).
+CREATE OR REPLACE FUNCTION studio.guard_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  o jsonb := OLD.body::jsonb;
+  n jsonb;
+  kept jsonb;
+  step text;
+  released boolean;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.locked THEN RAISE EXCEPTION 'revision % of design % is locked and cannot be deleted', OLD.rev, OLD.design_id USING ERRCODE = 'integrity_constraint_violation'; END IF;
+    RETURN OLD;
+  END IF;
+  IF NOT OLD.locked THEN RETURN NEW; END IF;
+  n := NEW.body::jsonb;
+  IF NEW.rev <> OLD.rev OR NEW.org_id <> OLD.org_id THEN
+    RAISE EXCEPTION 'revision % is locked: rev and org are immutable', OLD.rev USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  -- (b) rename
+  IF (n #- '{designId}' #- '{design,id}') = (o #- '{designId}' #- '{design,id}') THEN RETURN NEW; END IF;
+  SELECT coalesce(jsonb_agg(e ORDER BY i), '[]'::jsonb) INTO kept
+    FROM jsonb_array_elements(n -> 'history') WITH ORDINALITY AS t(e, i)
+   WHERE i <= jsonb_array_length(o -> 'history');
+  IF NEW.design_id <> OLD.design_id
+     OR kept <> (o -> 'history')
+     OR jsonb_array_length(n -> 'history') <> jsonb_array_length(o -> 'history') + 1 THEN
+    RAISE EXCEPTION 'revision % of design % is locked: unlock it first', OLD.rev, OLD.design_id USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  step := n -> 'history' -> -1 ->> 'action';
+  released := (o -> 'release') IS NOT NULL OR coalesce((o -> 'approval' ->> 'state') = 'approved', false);
+  -- (a) unlock, of a revision not released
+  IF step = 'unlock' AND NOT released
+     AND (n -> 'unlocked') IS NOT NULL
+     AND (n - 'unlocked' - 'history') = (o - 'history') THEN
+    RETURN NEW;
+  END IF;
+  -- (c) an approval step
+  IF step IN ('submit', 'approve', 'reject')
+     AND (n -> 'unlocked') IS NULL
+     AND (n -> 'approval') IS NOT NULL
+     AND (n - 'approval' - 'release' - 'history') = (o - 'approval' - 'release' - 'history')
+     AND ((n -> 'release') IS NOT DISTINCT FROM (o -> 'release') OR (step = 'approve' AND (o -> 'release') IS NULL)) THEN
+    RETURN NEW;
+  END IF;
+  -- (d) a release or a working target, of a revision not released
+  IF step IN ('release', 'target') AND NOT released
+     AND (n -> 'unlocked') IS NULL
+     AND (n - 'release' - 'target' - 'history') = (o - 'release' - 'target' - 'history')
+     AND ((step = 'release' AND (n -> 'release') IS NOT NULL AND (n -> 'target') IS NOT DISTINCT FROM (o -> 'target'))
+       OR (step = 'target' AND (n -> 'target') IS NOT NULL AND (o -> 'target') IS NULL AND (n -> 'release') IS NULL)) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'revision % of design % is locked: unlock it first', OLD.rev, OLD.design_id USING ERRCODE = 'integrity_constraint_violation';
+END $$;
+```
+
+Custom item types and generic items get their storage kinds, the entity's type column and stock of
+custom items and kits (`specs/item-backbone.md` §6.1, P3):
+
+```sql ddl
+-- 0039_item_types — custom item types and generic items (specs/item-backbone.md §6.1)
+-- Two new storage kinds: `item-type` (a row of data/item-types.json) and `item`
+-- (a row of data/items.json, every custom type in one list); `product` and
+-- `device` are reserved for their own step. `entity.item_type` names a generic
+-- item's type, kept from its record by a trigger (NULL = the list's built-in
+-- type). Stock may be held of a custom item and of a kit. No row changes.
+ALTER TABLE studio.entity DROP CONSTRAINT entity_kind_check;
+ALTER TABLE studio.entity ADD CONSTRAINT entity_kind_check CHECK (kind IN (
+  'design', 'connector', 'component', 'wire', 'pcba', 'body', 'interface',
+  'mechanical', 'kit', 'wire-part', 'wire-recipe', 'vocab', 'build', 'depiction',
+  'item', 'item-type', 'product', 'device'));
+ALTER TABLE studio.entity ADD COLUMN item_type text;
+CREATE INDEX entity_item_type ON studio.entity (org_id, item_type) WHERE item_type IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION studio.record_item_type() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.collection = '' THEN
+    UPDATE studio.entity e SET item_type = NEW.body::jsonb ->> 'type'
+     WHERE e.id = NEW.entity_id AND e.kind = 'item'
+       AND e.item_type IS DISTINCT FROM NEW.body::jsonb ->> 'type';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER record_item_type AFTER INSERT OR UPDATE OF body ON studio.record
+  FOR EACH ROW EXECUTE FUNCTION studio.record_item_type();
+
+ALTER TABLE studio.inv_lot DROP CONSTRAINT inv_lot_item_kind_check;
+ALTER TABLE studio.inv_lot ADD CONSTRAINT inv_lot_item_kind_check CHECK (item_kind IN ('connectors', 'wires', 'components', 'pcbas', 'mechanicals', 'designs', 'items', 'kits'));
+ALTER TABLE studio.inv_batch DROP CONSTRAINT inv_batch_item_kind_check;
+ALTER TABLE studio.inv_batch ADD CONSTRAINT inv_batch_item_kind_check CHECK (item_kind IN ('connectors', 'wires', 'components', 'pcbas', 'mechanicals', 'designs', 'items', 'kits'));
+ALTER TABLE studio.inv_offer DROP CONSTRAINT inv_offer_item_kind_check;
+ALTER TABLE studio.inv_offer ADD CONSTRAINT inv_offer_item_kind_check CHECK (item_kind IN ('connectors', 'wires', 'components', 'pcbas', 'mechanicals', 'designs', 'items', 'kits'));
+```
+
+Every non-design item's frozen revisions, and the released-row rule on `design_revision`
+(`specs/item-backbone.md` §4.2, P5):
+
+```sql ddl
+-- 0040_item_revision — one revision engine: frozen revisions of every non-design item
+-- A saved item revision (`ItemRevisionFile`, `wirehub/item-revision@1`) is never deleted. An
+-- UPDATE may only add `release`, `target`, `approval` or `standing` and append history lines, and
+-- none at all once it is released (a recorded `release`, or an approval). The application checks
+-- the same rule first (`itemRevisionChangeProblem`, `refuseAppendOnlyRewrites`).
+-- Old histories (`data/revisions/<list>/<id>.json`, catalog_doc rows) are not touched here: the
+-- application converts them (`POST /api/admin/convert-revisions`, also run at start) and keeps them
+-- readable until an owner removes them.
+CREATE TABLE studio.item_revision (
+  id          uuid PRIMARY KEY DEFAULT uuidv7(),
+  org_id      uuid NOT NULL,
+  item_id     uuid NOT NULL,                 -- the item's entity (connector, pcba, …)
+  rev         integer NOT NULL CHECK (rev >= 1),
+  body        json NOT NULL,                 -- ItemRevisionFile, JSON.stringify
+  doc         jsonb GENERATED ALWAYS AS (body::jsonb) STORED,
+  etag        text GENERATED ALWAYS AS (studio.content_etag(body::text)) STORED,
+  released    boolean GENERATED ALWAYS AS ((body::jsonb -> 'release') IS NOT NULL
+                                           OR coalesce(body::jsonb #>> '{approval,state}' = 'approved', false)) STORED,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  created_by  uuid REFERENCES studio.person,
+  FOREIGN KEY (org_id, item_id) REFERENCES studio.entity (org_id, id) ON DELETE RESTRICT,
+  UNIQUE (item_id, rev),
+  UNIQUE (org_id, id),
+  CHECK ((body::jsonb ->> 'rev')::int = rev)
+);
+CREATE INDEX item_revision_released ON studio.item_revision (org_id, item_id) WHERE released;
+
+CREATE FUNCTION studio.guard_item_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  o jsonb := OLD.body::jsonb;
+  n jsonb;
+  kept jsonb;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'revision % of item % is saved and cannot be deleted', OLD.rev, OLD.item_id USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  n := NEW.body::jsonb;
+  IF NEW.rev <> OLD.rev OR NEW.org_id <> OLD.org_id OR NEW.item_id <> OLD.item_id THEN
+    RAISE EXCEPTION 'revision % of item %: rev, item and org are immutable', OLD.rev, OLD.item_id USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  IF n = o THEN RETURN NEW; END IF;
+  IF OLD.released THEN
+    RAISE EXCEPTION 'revision % of item % is released and cannot be changed', OLD.rev, OLD.item_id USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  SELECT coalesce(jsonb_agg(e ORDER BY i), '[]'::jsonb) INTO kept
+    FROM jsonb_array_elements(n -> 'history') WITH ORDINALITY AS t(e, i)
+   WHERE i <= jsonb_array_length(o -> 'history');
+  IF (n - 'release' - 'target' - 'approval' - 'standing' - 'history') = (o - 'release' - 'target' - 'approval' - 'standing' - 'history')
+     AND kept = (o -> 'history')
+     AND jsonb_array_length(n -> 'history') > jsonb_array_length(o -> 'history')
+     AND ((o -> 'target') IS NULL OR (n -> 'target') = (o -> 'target')) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'revision % of item % is saved: only a release, a target mark, an approval step or a standing may be added', OLD.rev, OLD.item_id USING ERRCODE = 'integrity_constraint_violation';
+END $$;
+CREATE TRIGGER item_revision_guard BEFORE UPDATE OR DELETE ON studio.item_revision FOR EACH ROW EXECUTE FUNCTION studio.guard_item_revision();
+CREATE TRIGGER item_revision_audit AFTER INSERT OR UPDATE OR DELETE ON studio.item_revision FOR EACH ROW EXECUTE FUNCTION studio.audit_row();
+
+ALTER TABLE studio.item_revision ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.item_revision FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.item_revision USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+-- the app inserts and adds release steps; it never deletes (the guard refuses it too)
+GRANT SELECT, INSERT, UPDATE ON studio.item_revision TO studio_app;
+GRANT SELECT ON studio.item_revision TO studio_ro;
+
+-- design_revision: a released revision takes no approval step either (released is immutable;
+-- 0038 already refused an unlock and a second release of one). Otherwise as 0038.
+CREATE OR REPLACE FUNCTION studio.guard_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  o jsonb := OLD.body::jsonb;
+  n jsonb;
+  kept jsonb;
+  step text;
+  released boolean;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.locked THEN RAISE EXCEPTION 'revision % of design % is locked and cannot be deleted', OLD.rev, OLD.design_id USING ERRCODE = 'integrity_constraint_violation'; END IF;
+    RETURN OLD;
+  END IF;
+  IF NOT OLD.locked THEN RETURN NEW; END IF;
+  n := NEW.body::jsonb;
+  IF NEW.rev <> OLD.rev OR NEW.org_id <> OLD.org_id THEN
+    RAISE EXCEPTION 'revision % is locked: rev and org are immutable', OLD.rev USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  -- (b) rename
+  IF (n #- '{designId}' #- '{design,id}') = (o #- '{designId}' #- '{design,id}') THEN RETURN NEW; END IF;
+  SELECT coalesce(jsonb_agg(e ORDER BY i), '[]'::jsonb) INTO kept
+    FROM jsonb_array_elements(n -> 'history') WITH ORDINALITY AS t(e, i)
+   WHERE i <= jsonb_array_length(o -> 'history');
+  IF NEW.design_id <> OLD.design_id
+     OR kept <> (o -> 'history')
+     OR jsonb_array_length(n -> 'history') <> jsonb_array_length(o -> 'history') + 1 THEN
+    RAISE EXCEPTION 'revision % of design % is locked: unlock it first', OLD.rev, OLD.design_id USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  step := n -> 'history' -> -1 ->> 'action';
+  released := (o -> 'release') IS NOT NULL OR coalesce((o -> 'approval' ->> 'state') = 'approved', false);
+  -- (a) unlock, of a revision not released
+  IF step = 'unlock' AND NOT released
+     AND (n -> 'unlocked') IS NOT NULL
+     AND (n - 'unlocked' - 'history') = (o - 'history') THEN
+    RETURN NEW;
+  END IF;
+  -- (c) an approval step
+  IF step IN ('submit', 'approve', 'reject') AND NOT released
+     AND (n -> 'unlocked') IS NULL
+     AND (n -> 'approval') IS NOT NULL
+     AND (n - 'approval' - 'release' - 'history') = (o - 'approval' - 'release' - 'history')
+     AND ((n -> 'release') IS NOT DISTINCT FROM (o -> 'release') OR (step = 'approve' AND (o -> 'release') IS NULL)) THEN
+    RETURN NEW;
+  END IF;
+  -- (d) a release or a working target, of a revision not released
+  IF step IN ('release', 'target') AND NOT released
+     AND (n -> 'unlocked') IS NULL
+     AND (n - 'release' - 'target' - 'history') = (o - 'release' - 'target' - 'history')
+     AND ((step = 'release' AND (n -> 'release') IS NOT NULL AND (n -> 'target') IS NOT DISTINCT FROM (o -> 'target'))
+       OR (step = 'target' AND (n -> 'target') IS NOT NULL AND (o -> 'target') IS NULL AND (n -> 'release') IS NULL)) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'revision % of design % is locked: unlock it first', OLD.rev, OLD.design_id USING ERRCODE = 'integrity_constraint_violation';
+END $$;
+```
+
+The structure every parent emits, derived and rebuilt by the commit (`specs/item-backbone.md` §5.2–§5.3, P6):
+
+```sql ddl
+-- 0041_structure_line — the structure every parent emits (a design's folded parts, a kit's
+-- contents, a board's own connectors), derived by the commit from the records: never truth.
+-- parent_rev -1 is the working copy (saved design versions start at 0); a saved version's lines
+-- are written once, at save.
+-- A child is named by kind and slug as the record does; `child` is its entity once it exists
+-- (a line naming a record the catalog does not have keeps child NULL, as ref_dangling does).
+CREATE TABLE studio.structure_line (
+  org_id        uuid NOT NULL,
+  parent        uuid NOT NULL,
+  parent_rev    integer NOT NULL DEFAULT -1 CHECK (parent_rev >= -1),
+  line_key      text NOT NULL,
+  ord           integer NOT NULL,              -- the order the parent emits its lines in
+  child         uuid,
+  child_kind    text NOT NULL,
+  child_slug    text NOT NULL,
+  child_rev     integer,
+  child_variant text,
+  qty           numeric NOT NULL,
+  uom           text NOT NULL CHECK (uom IN ('ea', 'set', 'mm', 'm', 'g', 'kg', 'ml', 'l', 'cm2')),
+  refs          text[],
+  within_key    text,                         -- delivered inside the parent's line with this key
+  line          json NOT NULL,                -- the whole StructureLine, as the model emits it
+  PRIMARY KEY (parent, parent_rev, line_key),
+  FOREIGN KEY (org_id, parent) REFERENCES studio.entity (org_id, id) ON DELETE CASCADE
+);
+CREATE INDEX structure_line_child ON studio.structure_line (org_id, child, child_rev);
+CREATE INDEX structure_line_dangling ON studio.structure_line (org_id, child_kind, child_slug) WHERE child IS NULL;
+-- the catalog version the lines were last derived at; no row (or an older version) = not current,
+-- and readers fall back to the model
+CREATE TABLE studio.structure_state (
+  org_id   uuid PRIMARY KEY REFERENCES studio.org,
+  version  bigint NOT NULL
+);
+ALTER TABLE studio.structure_line ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.structure_line FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.structure_line USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+ALTER TABLE studio.structure_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.structure_state FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.structure_state USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+GRANT SELECT, INSERT, UPDATE, DELETE ON studio.structure_line, studio.structure_state TO studio_app;
+GRANT SELECT ON studio.structure_line, studio.structure_state TO studio_ro;
+```
+
+The custom attributes of every record, indexed for the item list's filters and sorts (`specs/item-backbone.md` §6.3):
+
+```sql ddl
+-- 0042_item_attr — the custom attributes of every record, indexed for filters and sorts
+-- (`/api/items?attr.<key>=…`). Derived by the commit from each record's `attributes`, never truth:
+-- one row per attribute, text and/or a number (a quantity in the SI base unit of its dimension,
+-- `@wirehub/model` `attribute-index.ts`). `item_attr_state` names the catalog version the rows are
+-- current at; a hub with none (the first start after this migration, an import) builds them all,
+-- and until then readers filter from the records.
+CREATE TABLE studio.item_attr (
+  org_id      uuid NOT NULL,
+  record      uuid NOT NULL,
+  key         text NOT NULL,
+  text_value  text,
+  num_value   double precision,
+  PRIMARY KEY (record, key),
+  FOREIGN KEY (org_id, record) REFERENCES studio.record (org_id, id) ON DELETE CASCADE
+);
+CREATE INDEX item_attr_num ON studio.item_attr (org_id, key, num_value);
+CREATE INDEX item_attr_text ON studio.item_attr USING gin (text_value gin_trgm_ops);
+CREATE INDEX item_attr_key_text ON studio.item_attr (org_id, key, lower(text_value));
+CREATE TABLE studio.item_attr_state (
+  org_id   uuid PRIMARY KEY REFERENCES studio.org,
+  version  bigint NOT NULL
+);
+ALTER TABLE studio.item_attr ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.item_attr FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.item_attr USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+ALTER TABLE studio.item_attr_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.item_attr_state FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.item_attr_state USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+GRANT SELECT, INSERT, UPDATE, DELETE ON studio.item_attr, studio.item_attr_state TO studio_app;
+GRANT SELECT ON studio.item_attr, studio.item_attr_state TO studio_ro;
+```
+
+Change orders and deviations, their own rows beside the catalog (`specs/change-orders.md` §1):
+
+```sql ddl
+-- 0043_change_orders — change orders and deviations (light change control)
+-- A change record names catalog records and their revisions; it is not catalog data itself: no
+-- change set, catalog export or git mirror reads these tables. The thread (`change_event`) is
+-- append-only for the app.
+CREATE TABLE studio.change_record (
+  org_id      uuid NOT NULL REFERENCES studio.org,
+  id          text NOT NULL CHECK (id ~ '^chg-[0-9a-f]{10}$'),
+  kind        text NOT NULL CHECK (kind IN ('order', 'deviation')),
+  number      text NOT NULL CHECK (length(number) BETWEEN 1 AND 64),
+  title       text NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
+  reason      text NOT NULL DEFAULT '' CHECK (length(reason) <= 4000),
+  status      text NOT NULL CHECK (status IN ('draft', 'review', 'approved', 'released', 'rejected', 'cancelled')),
+  reviewers   jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(reviewers) = 'array' AND pg_column_size(reviewers) <= 16384),
+  -- a deviation's scope: { qty?, batches?, serials?, until? }
+  scope       jsonb CHECK (scope IS NULL OR (jsonb_typeof(scope) = 'object' AND pg_column_size(scope) <= 16384)),
+  expires     date,
+  created_by  text NOT NULL CHECK (length(created_by) <= 320),
+  created_email text CHECK (length(created_email) <= 320),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  released_at timestamptz,
+  version     integer NOT NULL DEFAULT 1,
+  PRIMARY KEY (org_id, id),
+  UNIQUE (org_id, number)
+);
+CREATE INDEX change_record_status ON studio.change_record (org_id, status);
+
+CREATE TABLE studio.change_item (
+  org_id      uuid NOT NULL,
+  change_id   text NOT NULL,
+  position    integer NOT NULL CHECK (position >= 0),
+  -- the record key notes and history use: design:<id>, definition:<kind>:<id>
+  record      text NOT NULL CHECK (length(record) BETWEEN 3 AND 300),
+  from_rev    integer CHECK (from_rev >= 0),
+  to_rev      integer CHECK (to_rev >= 0),
+  disposition text CHECK (disposition IN ('use-as-is', 'rework', 'scrap', 'none')),
+  note        text CHECK (length(note) <= 2000),
+  -- the content hash of to_rev when the order was submitted
+  to_hash     text CHECK (length(to_hash) <= 80),
+  PRIMARY KEY (org_id, change_id, record),
+  FOREIGN KEY (org_id, change_id) REFERENCES studio.change_record (org_id, id) ON DELETE CASCADE
+);
+CREATE INDEX change_item_record ON studio.change_item (org_id, record);
+
+CREATE TABLE studio.change_event (
+  org_id      uuid NOT NULL,
+  change_id   text NOT NULL,
+  seq         bigint GENERATED ALWAYS AS IDENTITY,
+  at          timestamptz NOT NULL DEFAULT now(),
+  actor       text NOT NULL CHECK (length(actor) <= 320),
+  actor_email text CHECK (length(actor_email) <= 320),
+  action      text NOT NULL CHECK (action IN ('created', 'edited', 'submitted', 'approved', 'rejected', 'withdrawn', 'reopened', 'released', 'cancelled', 'comment')),
+  comment     text CHECK (length(comment) <= 4000),
+  PRIMARY KEY (org_id, change_id, seq),
+  FOREIGN KEY (org_id, change_id) REFERENCES studio.change_record (org_id, id) ON DELETE CASCADE
+);
+
+ALTER TABLE studio.change_record ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.change_record FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.change_record USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+ALTER TABLE studio.change_item ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.change_item FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.change_item USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+ALTER TABLE studio.change_event ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.change_event FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.change_event USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+GRANT SELECT, INSERT, UPDATE, DELETE ON studio.change_record, studio.change_item TO studio_app;
+GRANT SELECT, INSERT ON studio.change_event TO studio_app;
+GRANT SELECT ON studio.change_record, studio.change_item, studio.change_event TO studio_ro;
+```
+
+The answers of POSTs sent with an `Idempotency-Key`, for safe retries (`docs/integration.md`):
+
+```sql ddl
+-- 0044_idempotency_key — the answers of POSTs sent with an Idempotency-Key (server/idempotency.ts).
+-- One row per caller (an API token, else the person) and key: the request's fingerprint and, once
+-- it finished, its answer. Not catalog data: no change set, export or git mirror reads it. Rows
+-- older than 24 hours are dead (never answered) and removed by the worker's daily blob-gc job.
+CREATE TABLE studio.idempotency_key (
+  org_id       uuid NOT NULL REFERENCES studio.org,
+  caller       text NOT NULL CHECK (length(caller) BETWEEN 1 AND 400),
+  key          text NOT NULL CHECK (length(key) BETWEEN 1 AND 200),
+  fingerprint  text NOT NULL CHECK (length(fingerprint) = 64),
+  state        text NOT NULL CHECK (state IN ('running', 'done')),
+  status       integer CHECK (status BETWEEN 100 AND 599),
+  answer       jsonb,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, caller, key),
+  CHECK ((state = 'done') = (answer IS NOT NULL AND status IS NOT NULL))
+);
+CREATE INDEX idempotency_key_created ON studio.idempotency_key (org_id, created_at);
+ALTER TABLE studio.idempotency_key ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio.idempotency_key FORCE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation ON studio.idempotency_key USING (org_id = studio.current_org()) WITH CHECK (org_id = studio.current_org());
+GRANT SELECT, INSERT, UPDATE, DELETE ON studio.idempotency_key TO studio_app;
+GRANT SELECT ON studio.idempotency_key TO studio_ro;
+```
+
 ---
 
 ## 4. PgStore
@@ -2089,7 +2603,9 @@ batch). The request runs exactly as a real one, up to the commit, and the unit o
 then **discarded**. The answer is the would-be change set: per record the kind, key, op,
 before and after ETags, and a JSON diff of the bodies (RFC 6902 patch plus a short text
 diff), plus the derived records it would recompute. Nothing is written, and no lock is
-taken. Dry runs count against the rate limit like a write.
+taken. Dry runs count against the rate limit like a write. A write route that cannot
+preview (jobs, packs, tool runs, offers, secrets …; the list of those that can is
+`apps/studio/server/dry-run-routes.ts`) refuses `?dryRun=1` with 400 instead of writing.
 
 **Imported docs.** Files an importer or script writes and no GUI route writes (a module's
 reports) get one route: `PUT /api/docs/*path` (scope `imports`, If-Match, text or JSON
@@ -2291,6 +2807,10 @@ in-memory post-commit state for derive.
    - `/usage` of every definition and `GET /api/models` are deep-equal;
    - the `derived_doc` bodies equal the files;
    - after the `model-cache` job finishes, every live key exists.
+5. Run `ANALYZE` as the owner role after a large import or a `pg_restore` (or wait for autovacuum, about a
+   minute). A freshly loaded database has no planner statistics: in the 2026-11-26 benchmark at 10x the
+   largest hub the snapshot read took 2.8 s instead of 0.14 s until it had them. The app role does not own
+   the tables, so the importer cannot do it itself.
 
 The same importer is what the clean install uses to load the starter catalog (§9.4).
 
@@ -2448,9 +2968,14 @@ part better than a bundled job would:
 1. `backup-dump` — `pg_dump -Fc` into the `backups` volume at start and daily at
    `BACKUP_DUMP_AT`, keeping `BACKUP_KEEP_DUMPS`. After Phase S it connects as
    `studio_ro` and writes a per-table row-count file beside each dump.
-2. `backup-mirror` — an rclone mirror of the bucket into the same volume with the
-   **read-only** key. Only **record** blobs belong in a backup: once derived blobs share
-   the bucket (§5.5) they move under their own prefix, which the mirror excludes.
+2. `backup-mirror` — an rclone mirror of the blob store into the same volume: the bucket
+   with the **read-only** key, or the fs store's directory (`WIREHUB_BLOBS=fs:…`, its
+   volume mounted read-only). Record blobs are what a backup must hold; derived blobs
+   live under their own prefix (§5.5), mirrored in a second pass without the record
+   pass's delete limit (a converter bump expires them all at once), or left out with
+   `BACKUP_MIRROR_DERIVED=skip`. Copied by default: tool-pack outputs are derived blobs
+   too, and a run cannot always be repeated with the image it recorded; and a restored
+   `derived_blob` row whose object is missing is not rebuilt until the row is cleared.
 3. `backrest` — restic with a web UI; it snapshots the dump, the mirror and the `catalog`
    and `auth` volumes to a repository the deployer chooses (a restic REST server on
    another machine, S3/B2/R2, SFTP), with retention, checks and notifications.

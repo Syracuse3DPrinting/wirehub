@@ -221,6 +221,53 @@ function occurrenceBoard(parts: readonly MeshPart[]): { board: MeshPart; members
   return { board: { ...first, positions, indices, ...(normals === undefined ? {} : { normals }) }, members: new Set(group) };
 }
 
+/** A painted face's loose sheets: at most this thick (mm) — an exporter writes them as zero-thickness faces. */
+export const SURFACE_SHEET_MAX_THICKNESS = 0.01;
+/** …and lying no further than this (mm) outside the board's top or bottom face: mask and silkscreen sit a copper's height off it. */
+export const SURFACE_SHEET_MAX_GAP = 0.2;
+
+/**
+ * A flat, colourless sheet lying on one of the board's faces, inside its
+ * outline's bounds: the surface layer an exporter writes as plain faces
+ * (KiCad's `--include-soldermask` / `--include-silkscreen`). A layer split
+ * into islands — a soldermask with a full-width opening — reaches the
+ * default reader as unnamed bodies (`part-N`), so the `soldermask` name
+ * never filters it out; left in, it covers that face's painted art with the
+ * viewer's plain white. Gerber art already draws these layers. A body with a
+ * colour of its own (copper, a component) is never one; neither is anything
+ * thicker than a sheet or out beside the board.
+ */
+export function isSurfaceSheet(part: Pick<MeshPart, 'positions' | 'color' | 'image'>, board: { bounds: Bounds2D; minZ: number; maxZ: number }): boolean {
+  if (part.color !== undefined || part.image !== undefined || part.positions.length === 0) return false;
+  const tol = 0.05;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  const p = part.positions;
+  for (let i = 0; i < p.length; i += 3) {
+    const x = p[i]!;
+    const y = p[i + 1]!;
+    if (x < board.bounds.minX - tol || x > board.bounds.maxX + tol || y < board.bounds.minY - tol || y > board.bounds.maxY + tol) return false;
+    const z = p[i + 2]!;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  if (maxZ - minZ > SURFACE_SHEET_MAX_THICKNESS) return false;
+  const onTop = minZ >= board.maxZ - SURFACE_SHEET_MAX_THICKNESS && minZ <= board.maxZ + SURFACE_SHEET_MAX_GAP;
+  const onBottom = maxZ <= board.minZ + SURFACE_SHEET_MAX_THICKNESS && maxZ >= board.minZ - SURFACE_SHEET_MAX_GAP;
+  return onTop || onBottom;
+}
+
+function zRange(part: Pick<MeshPart, 'positions'>): { minZ: number; maxZ: number } {
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 2; i < part.positions.length; i += 3) {
+    const z = part.positions[i]!;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return { minZ, maxZ };
+}
+
 /** Paint one source board's faces and its explicitly associated coating shells. */
 export async function applyBoardTexture(parts: readonly MeshPart[], art: BoardArt | undefined, profile: BoardTextureProfile = 'exporter'): Promise<MeshPart[]> {
   if (art === undefined) return [...parts];
@@ -231,8 +278,12 @@ export async function applyBoardTexture(parts: readonly MeshPart[], art: BoardAr
   const board = grouped?.board ?? parts[at]!;
   const split = splitBoardFaces(board);
   if (split === undefined) return [...parts];
-  const withoutSoldermask = (profile === 'occurrence' || profile === 'appearance') ? [...parts] : parts.filter((_, i) => i === at || !/soldermask/i.test(parts[i]!.name));
   const bounds = boundsOfXY(board);
+  // `exporter` (board-texture-3) also leaves off the unnamed surface sheets; `exporter-2` and `legacy` keep their bytes
+  const sheet = profile === 'exporter' ? { bounds, ...zRange(board) } : undefined;
+  const withoutSoldermask = (profile === 'occurrence' || profile === 'appearance')
+    ? [...parts]
+    : parts.filter((part, i) => i === at || (!/soldermask/i.test(part.name) && (sheet === undefined || !isSurfaceSheet(part, sheet))));
   // Render serially: simultaneous large renders would double resident memory.
   const rasters: Uint8Array[] = [];
   for (const svg of [art.top, art.bottom]) {

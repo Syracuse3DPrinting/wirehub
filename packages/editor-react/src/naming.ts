@@ -9,7 +9,7 @@
  * - Angle only where the family has several (`DIN-8 270°` / `262°`).
  * - Gender as `male` / `female` — never plug / jack.
  * - Construction, short, once known: `solder cup`, `PCB mount`, `PCB edge
- *   mount`, `card edge`, `moulded` … — the thing that tells two otherwise
+ *   mount`, `card edge`, `molded` … — the thing that tells two otherwise
  *   identical connectors apart (two DIN-8 270° plugs, say).
  * - Use in parentheses: the devices or the job, never the part number.
  *
@@ -21,7 +21,7 @@ import type { ConnectorBody, Interface, Vocab } from '@wirehub/model';
 
 export const CONNECTOR_NAMING_RULE = '<Family>[ <pins>-pin][ <angle>] <gender>[, <construction>] (<use>)';
 
-/** The short form a construction takes inside a name. */
+/** The short form a construction takes inside a name (the construction id stays `moulded`, as stored; `molded` reads the same). */
 export const CONSTRUCTION_SHORT: Readonly<Record<string, string>> = {
   'solder-cup': 'solder cup',
   'pcb-mount-th': 'PCB mount',
@@ -29,7 +29,8 @@ export const CONSTRUCTION_SHORT: Readonly<Record<string, string>> = {
   'pcb-edge-mount': 'PCB edge mount',
   'card-edge': 'card edge',
   crimp: 'crimp',
-  moulded: 'moulded',
+  moulded: 'molded',
+  molded: 'molded',
 };
 
 /** The id suffix a construction variant takes (`din8-270` → `din8-270-pcb`). */
@@ -40,7 +41,8 @@ export const CONSTRUCTION_ID_SUFFIX: Readonly<Record<string, string>> = {
   'pcb-edge-mount': 'edge',
   'card-edge': 'edge',
   crimp: 'crimp',
-  moulded: 'moulded',
+  moulded: 'molded',
+  molded: 'molded',
 };
 
 /** A construction's label: the vocab's, else the short form, else the id. */

@@ -28,6 +28,7 @@ import { isJobKind, isModuleJobKind, REPEATABLE_KINDS, type JobKind, type JobRun
 export const JOB_ROUTES = [
   'GET    /api/jobs',
   'POST   /api/jobs',
+  'GET    /api/jobs/cleanup',
   'GET    /api/jobs/:id',
   'POST   /api/jobs/:id/publish',
   'POST   /api/jobs/:id/cancel',
@@ -162,6 +163,14 @@ export async function handleJobRequest(request: ApiRequest, deps: WorkbenchDeps)
       return { status: 202, body: { job: jobView(job) }, headers: { Location: `/api/jobs/${job.id}` } };
     }
     return fail(405, `${method} is not something this address accepts.`, 'It answers GET and POST.');
+  }
+  if (id === 'cleanup' && action === undefined) {
+    if (method !== 'GET') return fail(405, `${method} is not something this address accepts.`, 'It answers GET.');
+    const pending = await jobs.cleanup?.();
+    if (pending === undefined) return { status: 200, body: { available: false } };
+    const [last] = await jobs.list({ kind: 'blob-gc', limit: 1 });
+    const lastRun = last === undefined ? undefined : { id: last.id, status: last.status, ...(last.finishedAt === undefined ? {} : { at: last.finishedAt }), ...(last.error === undefined ? {} : { error: last.error }) };
+    return { status: 200, body: { available: true, pending, ...(lastRun === undefined ? {} : { lastRun }) } };
   }
   if (!JOB_ID.test(id)) return fail(400, `${JSON.stringify(id)} is not a job id.`);
   const job = await jobs.get(id);

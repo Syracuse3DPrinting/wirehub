@@ -294,7 +294,13 @@ async function mustOpen(tx: InvTx, id: string, ifMatch: string | undefined): Pro
 
 const heldOf = (a: Allocation): number => roundQty(a.qty - a.consumed);
 
+/**
+ * Close a reservation once nothing is held and every unit is recorded. A build with units still to
+ * finish stays open even when its holds ran out (consumed or released line by line): Finish units
+ * must still be able to record them. Only Release of everything closes it early, on purpose.
+ */
 function closeIfDone(r: Reservation, now: string): void {
+  if ((r.unitsDone ?? 0) < r.buildQty) return;
   if (r.lines.every((l) => l.released === true || l.allocations.every((a) => heldOf(a) <= 0))) {
     r.status = 'closed';
     r.closedAt = now;
@@ -469,7 +475,7 @@ async function checkBatch(tx: InvTx, item: ItemRef, input: BatchInput): Promise<
     seen.add(s);
   }
   if (serials.length > 0) {
-    const used = (await tx.batches({ item })).flatMap((b) => b.serials).filter((s) => seen.has(s));
+    const used = await tx.serialsTaken(item, serials);
     if (used.length > 0) throw new InventoryError(409, `Serial ${used.slice(0, 3).join(', ')} is already recorded for this item.`);
   }
   for (const [key, v] of Object.entries(input.measured ?? {})) {
@@ -543,12 +549,8 @@ export async function completeUnits(tx: InvTx, id: string, input: BatchInput, if
     }
     r.status = 'closed';
     r.closedAt = tx.now();
-  } else closeIfDone(r, tx.now());
-  // a build whose held stock ran out early stays open until its units are recorded
-  if (r.status === 'closed' && r.unitsDone < r.buildQty) {
-    r.status = 'open';
-    delete r.closedAt;
   }
+  // else: a build whose held stock ran out early stays open until its units are recorded (closeIfDone)
   await tx.putReservation(r);
   return { reservation: r, batch, movements, ...(lot === undefined ? {} : { lot }) };
 }
@@ -560,9 +562,12 @@ export interface ConsumeFromLot {
 
 /**
  * A batch made without a reservation, such as a print: the stock it used is taken straight from
- * the named lots' free stock (filament by the gram), and the good units may go on the shelf.
+ * the named lots' free stock (filament by the gram), and the good units may go on the shelf. A
+ * design batch made elsewhere (a contract maker) consumes nothing and names the saved `rev` it
+ * was built to, so its units' tests are checked against that revision.
  */
-export async function recordBatch(tx: InvTx, input: BatchInput & { item: ItemRef; variant?: string; consume: ConsumeFromLot[] }): Promise<{ batch: Batch; movements: Movement[]; lot?: Lot }> {
+export async function recordBatch(tx: InvTx, input: BatchInput & { item: ItemRef; variant?: string; rev?: number; consume: ConsumeFromLot[] }): Promise<{ batch: Batch; movements: Movement[]; lot?: Lot }> {
+  if (input.rev !== undefined && input.item.kind !== 'designs') throw new InventoryError(422, 'Only a design batch is built to a revision.');
   const { units, failed, serials } = await checkBatch(tx, input.item, input);
   const batchId = tx.newId('bat');
   const note = input.note === undefined ? {} : { note: input.note };
@@ -582,6 +587,7 @@ export async function recordBatch(tx: InvTx, input: BatchInput & { item: ItemRef
   const batch: Batch = {
     id: batchId,
     item: input.item,
+    ...(input.rev === undefined ? {} : { rev: input.rev }),
     ...(input.variant === undefined ? {} : { variant: input.variant }),
     units,
     failed,

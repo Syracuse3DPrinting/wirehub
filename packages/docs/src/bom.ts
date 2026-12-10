@@ -1,5 +1,9 @@
 /**
- * `deriveBom(design, db)` — every physical part the cable consumes.
+ * `deriveBom(design, db)` — every physical part the cable consumes, as a printed BOM.
+ *
+ * The fold (which instances are one line, how many) is `foldParts` in `@wirehub/model`, shared
+ * with the design's structure lines (`designStructure`); this module formats the lines and
+ * states the gaps.
  *
  * The BOM is not authored anywhere. It is a fold of the design's instances
  * against the definition library: four connector instances of the same def
@@ -25,17 +29,17 @@
  */
 
 import {
-  cavityRows,
   designInstances,
   wireRangeText,
   insulationRangeText,
-  integratedConnectorDuplicates,
   findComponent,
   findConnector,
   findInstance,
   findMechanical,
   findPcba,
   findWire,
+  fittedSeparately,
+  foldParts,
   flattenSubassemblies,
   hasSubassemblies,
   humanizeNote,
@@ -47,6 +51,8 @@ import {
   type CableDesign,
   type Db,
   type Issue,
+  type PartFold,
+  type Uom,
 } from '@wirehub/model';
 
 import { byKeys, compareStrings, facts } from './text.ts';
@@ -102,7 +108,12 @@ export interface BomLine {
   category: BomCategory;
   /** pieces for `ea`; the same number of pieces for wire, whose length is separate */
   qty: number;
-  unit: 'ea';
+  /**
+   * The unit `qty` counts in (`Uom`, `@wirehub/model`). Every line of this document counts pieces
+   * (`ea`, a stock line's length is `length`/`totalMm`), so released documents keep their bytes;
+   * the design's structure lines (`designStructure`) carry stock as a length in metres.
+   */
+  unit: Uom;
   /** definition id the line folds */
   ref: string;
   label: string;
@@ -125,6 +136,8 @@ export interface BomLine {
   provenance: string[];
   /** the definition's own citation */
   src?: string;
+  /** folded from lines of one part that serve different places (`groupParts`) */
+  grouped?: true;
   /**
    * A sub-assembly line: the design it places and the revision (absent: the
    * working copy). Its build is that design's own build sheet; its cost, that
@@ -133,8 +146,15 @@ export interface BomLine {
   subassembly?: { design: string; rev?: number };
 }
 
-/** How the BOM treats sub-assemblies. */
+/** How the BOM treats sub-assemblies, and whether identical parts share a line. */
 export interface BomOptions {
+  /**
+   * One line per part: connectors, shells, hardware and components of one definition share a line
+   * whatever role or plug they serve (two identical RCA plugs, a mold on each), their places and
+   * instances listed — as the drawing sheet's BOM groups them. Off (the default) keeps the model's
+   * fold (`foldParts`: per role, per attached plug), as a revision released before prints it.
+   */
+  groupParts?: boolean;
   /**
    * List each sub-assembly's parts instead of one line for it (the parts of
    * the placed designs, all the way down, folded with this design's own).
@@ -331,26 +351,24 @@ function rollUpNotes(design: CableDesign, db: Db): BomNote[] {
  * deriveBom
  * ------------------------------------------------------------------ */
 
-interface Fold {
-  line: Omit<BomLine, 'qty' | 'provenance'>;
-  provenance: string[];
-}
-
-function foldInto(map: Map<string, Fold>, key: string, line: Fold['line'], instance: string): void {
-  const existing = map.get(key);
-  if (existing === undefined) map.set(key, { line, provenance: [instance] });
-  else existing.provenance.push(instance);
+/** `integrated: a, b` — a board's own connector definitions, sorted; undefined when there are none. */
+function integratedText(lead: string, entries: { connectorDefId: string }[]): string | undefined {
+  if (entries.length === 0) return undefined;
+  return `${lead}: ${entries.map((entry) => entry.connectorDefId).sort(compareStrings).join(', ')}`;
 }
 
 const WHIP = /\bwhip|pigtail\b/i;
 const LEG = /\bleg\b/i;
 const TRUNK = /\btrunk\b/i;
 
+/** The line one fold prints, from its first instance (a board line names every place it sits). */
+type LineFields = Omit<BomLine, 'qty' | 'provenance'>;
+
 export function deriveBom(design: CableDesign, db: Db, options: BomOptions = {}): Bom {
   if (options.explode === true && hasSubassemblies(design) && db.assemblies !== undefined) {
     // every placed design's parts, as if they were this design's own
     const flat = flattenSubassemblies(design, db);
-    const bom = deriveBom(flat.design, flat.db);
+    const bom = deriveBom(flat.design, flat.db, options.groupParts === true ? { groupParts: true } : {});
     return {
       ...bom,
       notes: rollUpNotes(design, db),
@@ -358,343 +376,300 @@ export function deriveBom(design: CableDesign, db: Db, options: BomOptions = {})
       issues: validateDesign(design, db),
     };
   }
-  const folds = new Map<string, Fold>();
-  const gaps: string[] = [];
-  // Mechanical instances carry their own qty per entry ("4 screws" is one
-  // instance, not four) — folded lines' qty comes from summing these rather
-  // than from provenance.length like every other category.
-  const mechanicalQtyByKey = new Map<string, number>();
-
-  /* --- wire stock ------------------------------------------------- */
-  // a run that passes through a breakout mould uncut is its trunk's own cut
-  // (the jacket stripped back past the mould): no wire of its own — the trunk
-  // is cut to its length plus the longest run
-  const runs = passThroughRuns(design, db);
-  const runIds = new Set(runs.map((r) => r.segment));
-  // an end the contract manufacturer delivers terminated: its parts (and the trunk) are the one sub-assembly
+  // the fold itself — which instances are one line, and how many — is the model's (`foldParts`),
+  // shared with the design's structure lines; this formats each line and states the gaps
   const supplied = suppliedEnds(design, db);
-  const covered = new Set(supplied.flatMap((s) => [...s.covers]));
-  for (const instance of design.instances.segments) {
-    if (runIds.has(instance.id) || covered.has(instance.id)) continue;
-    const wire = findWire(db, instance.def);
-    const role = instance.role ?? 'wire run';
-    const own = runs.filter((r) => r.trunk === instance.id);
-    let cutMm = instance.lengthMm;
-    let runText: string | undefined;
-    if (own.length > 0) {
-      const lengths = own.map((r) => r.lengthMm);
-      const ids = own.map((r) => r.segment).join(', ');
-      if (cutMm !== undefined && lengths.every((l): l is number => l !== undefined)) {
-        const longest = Math.max(...lengths);
-        cutMm += longest;
-        runText = `incl. ${longest} mm run out of the breakout (${ids})`;
-      } else {
-        runText = `plus the runs out of the breakout (${ids}), length TBD`;
-        gaps.push(`segment ${instance.id}: the runs out of breakout ${own[0]!.breakout} (${ids}) have no length — the ${wire === undefined ? instance.def : wireDisplayName(db, instance.def)} cut is ${instance.lengthMm ?? '?'} mm plus the longest run`);
-      }
-    }
-    const key = `wire|${instance.def}|${role}|${cutMm ?? 'unspecified'}`;
-    const length = cutMm === undefined ? undefined : lengthFromMm(cutMm);
-    if (wire === undefined) {
-      gaps.push(`segment ${instance.id}: wire definition '${instance.def}' is not in the catalog`);
-    } else if (wire.partNumber === undefined) {
-      gaps.push(`wire '${wireDisplayName(db, wire.id)}': the definition carries no part number`);
-    }
-    if (instance.lengthMm === undefined) {
-      gaps.push(`segment ${instance.id}: no length recorded — cut length must come from the SWI`);
-    }
-    foldInto(
-      folds,
-      key,
-      {
-        key,
-        category: 'wire',
-        unit: 'ea',
-        ref: instance.def,
-        // the neutral construction name, never the maker
-        label: wire === undefined ? instance.def : wireDisplayName(db, instance.def),
-        ...(wire?.partNumber === undefined ? {} : { partNumber: wire.partNumber }),
-        value: length?.text ?? 'length not specified',
-        location: role,
-        // never the maker here either (it stays in the wire's own detail view
-        // and the wire spec sheet only); a figure-8 gives both dimensions
-        detail: facts([
-          wire?.profile !== undefined
-            ? `${wire.profile.widthMm} × ${wire.profile.heightMm} mm figure-8`
-            : wire?.odMm === undefined
-              ? undefined
-              : `Ø ${wire.odMm} mm`,
-          runText,
-        ]),
-        ...(length === undefined ? {} : { length }),
-        ...(wire?.src === undefined ? {} : { src: wire.src }),
-      },
-      instance.id,
-    );
-    // one piece per trunk; its runs ride on its line (provenance), not as pieces
-    mechanicalQtyByKey.set(key, (mechanicalQtyByKey.get(key) ?? 0) + 1);
-    if (own.length > 0) folds.get(key)!.provenance.push(...own.map((r) => r.segment));
-  }
-
-  /* --- PCBAs ------------------------------------------------------ */
-  for (const instance of design.instances.pcbas) {
-    if (covered.has(instance.id)) continue;
-    const pcba = findPcba(db, instance.def);
-    const side = placeOf(design, attachedEnds(design, instance.id));
-    // every occurrence of one board is one line with its count; the places it sits are listed
-    const key = `pcba|${instance.def}`;
-    if (pcba === undefined) {
-      gaps.push(`pcba ${instance.id}: definition '${instance.def}' is not in the catalog`);
-    }
-    const seen = folds.get(key);
-    if (seen !== undefined && !seen.line.location.split('; ').includes(side)) seen.line = { ...seen.line, location: `${seen.line.location}; ${side}` };
-    foldInto(
-      folds,
-      key,
-      {
-        key,
-        category: 'pcba',
-        unit: 'ea',
-        ref: instance.def,
-        label: pcba?.label ?? instance.def,
-        ...(pcba?.partNumber === undefined ? {} : { partNumber: pcba.partNumber }),
-        value: facts([pcba?.revision, pcba?.build]),
-        location: side,
-        detail: facts([
-          pcba?.kicadProject,
-          pcba?.integratedConnectors === undefined || pcba.integratedConnectors.length === 0
-            ? undefined
-            : `integrated: ${pcba.integratedConnectors
-                .map((integrated) => integrated.connectorDefId)
-                .sort(compareStrings)
-                .join(', ')}`,
-        ]),
-        ...(pcba?.src === undefined ? {} : { src: pcba.src }),
-      },
-      instance.id,
-    );
-  }
-
-  /* --- connectors ------------------------------------------------- */
-  // a connector instance standing for a board's own integrated connector is the board's line, not a second part
-  const onBoard = integratedConnectorDuplicates(db, design);
-  for (const instance of design.instances.connectors) {
-    if (covered.has(instance.id) || onBoard.has(instance.id)) continue;
-    const connector = findConnector(db, instance.def);
-    const role = instance.role ?? 'unspecified';
-    const key = `connector|${instance.def}|${role}`;
-    // A connector is orderable by its own part number. One with none keeps
-    // the honest "order by description" gap — a kit is
-    // a different stock item (data model v2 §7.1), never a stand-in for it.
-    const identity = connector?.partNumber;
-    // the kits that ship this connector, as information beside the line
-    const kits = connector === undefined
-      ? []
-      : kitsContaining(db, { kind: 'connector', def: connector.id }).map((kit) => kit.sku).sort(compareStrings);
-    // pre-made-lead (e.g. RCA male/female, BNC male are usually bought as
-    // finished whips) — the connector is the
-    // factory-terminated end of a purchased lead, not a part the bench
-    // solders or crimps; the line stays a 'connector' BOM line (still
-    // orderable, still shown at its role) but flags that no termination step
-    // belongs to it.
-    const preMadeLead = connector?.sourcing === 'pre-made-lead';
-    if (connector === undefined) {
-      gaps.push(`connector ${instance.id}: definition '${instance.def}' is not in the catalog`);
-    } else if (identity === undefined) {
-      const gap = `connector '${connector.label}': no part number in the catalog — order by description`;
-      if (!gaps.includes(gap)) gaps.push(gap);
-    }
-    foldInto(
-      folds,
-      key,
-      {
-        key,
-        category: 'connector',
-        unit: 'ea',
-        ref: instance.def,
-        label: connector?.label ?? instance.def,
-        ...(identity === undefined ? {} : { partNumber: identity }),
-        value: facts([connector?.family, connector?.gender]),
-        location: role,
-        detail: facts([
-          preMadeLead ? 'purchased pre-made lead — not terminated on the bench' : undefined,
-          connector === undefined ? undefined : `${connector.pins.length} pins`,
-          kits.length === 0 ? undefined : `kit ${kits.join(', ')}`,
-          `attaches: ${attachesText(design, instance.id)}`,
-        ]),
-        ...(connector?.src === undefined ? {} : { src: connector.src }),
-      },
-      instance.id,
-    );
-  }
-
-  /* --- crimp contacts, seals and plugs, counted per cavity ---------- */
-  // a tool is not consumed, so it is never a line (the build sheet lists it)
-  for (const instance of design.instances.connectors) {
-    if (covered.has(instance.id) || onBoard.has(instance.id)) continue;
-    const role = instance.role ?? 'unspecified';
-    for (const row of cavityRows(design, db, instance.id)) {
-      for (const part of [row.contact, row.seal, row.plug]) {
-        if (part === undefined) continue;
-        const key = `termination|${part.id}|${role}`;
-        if (part.partNumber === undefined) {
-          const gap = `${part.kind} '${part.label}': no part number in the catalog`;
-          if (!gaps.includes(gap)) gaps.push(gap);
-        }
-        foldInto(
-          folds,
-          key,
-          {
-            key,
-            category: 'termination',
-            unit: 'ea',
-            ref: part.id,
-            label: part.label,
-            ...(part.partNumber === undefined ? {} : { partNumber: part.partNumber }),
-            value: facts([part.kind, part.termination?.plating]),
-            location: role,
-            detail: facts([
-              part.kind === 'contact' ? wireRangeText(part.termination) : insulationRangeText(part.termination),
-              `in ${instance.id}`,
-            ]),
-            ...(part.src === undefined ? {} : { src: part.src }),
-          },
-          `${instance.id}:${row.pin}`,
-        );
-      }
-    }
-  }
-
-  /* --- discrete components ---------------------------------------- */
+  const { folds } = foldParts(design, db, { supplied });
+  const gaps: string[] = [];
+  const gapOnce = (gap: string): void => {
+    if (!gaps.includes(gap)) gaps.push(gap);
+  };
+  const runs = passThroughRuns(design, db);
   const componentNotes = new Map<string, string[]>();
-  for (const instance of design.instances.components) {
-    if (covered.has(instance.id)) continue;
-    const component = findComponent(db, instance.def);
-    const location = instance.location ?? 'inline';
-    const key = `component|${instance.def}|${location}`;
-    if (component === undefined) {
-      gaps.push(`component ${instance.id}: definition '${instance.def}' is not in the catalog`);
-    } else if (component.partNumber === undefined) {
-      const gap = `component '${component.label}'${component.value === undefined ? '' : ` (${component.value})`}: no part number in the catalog`;
-      if (!gaps.includes(gap)) gaps.push(gap);
-    }
-    if (instance.note !== undefined) {
-      const bucket = componentNotes.get(key);
-      const entry = `${instance.id}: ${instance.note}`;
-      if (bucket === undefined) componentNotes.set(key, [entry]);
-      else bucket.push(entry);
-    }
-    foldInto(
-      folds,
-      key,
-      {
-        key,
-        category: 'component',
-        unit: 'ea',
-        ref: instance.def,
-        label: component?.label ?? instance.def,
-        ...(component?.partNumber === undefined ? {} : { partNumber: component.partNumber }),
-        ...(component?.value === undefined ? {} : { value: component.value }),
-        location,
-        ...(component?.src === undefined ? {} : { src: component.src }),
-      },
-      instance.id,
-    );
-  }
+  const segmentOf = (id: string) => design.instances.segments.find((s) => s.id === id)!;
+  const connectorOf = (id: string) => design.instances.connectors.find((c) => c.id === id)!;
+  const pcbaOf = (id: string) => design.instances.pcbas.find((c) => c.id === id)!;
 
-  /* --- mechanical: shells and hardware ----------------------------- */
-  for (const instance of design.instances.mechanical ?? []) {
-    if (covered.has(instance.id)) continue;
-    const def = findMechanical(db, instance.def);
-    const bought = supplied.find((s) => s.instance === instance.id);
-    const category: BomCategory = bought !== undefined ? 'assembly' : def?.kind === 'shell' ? 'shell' : 'hardware';
-    const attached = instance.attachedTo === undefined ? undefined : findInstance(design, instance.attachedTo);
-    const attachedConnector =
-      attached?.kind === 'connector'
-        ? design.instances.connectors.find((c) => c.id === attached.id)
-        : undefined;
-    const location =
-      bought !== undefined
-        ? `${bought.side === 'a' ? 'source' : 'destination'} end — supplied terminated by the contract manufacturer`
-        : (attachedConnector?.role ?? (instance.attachedTo === undefined ? 'unspecified' : instance.attachedTo));
-    const key = `mechanical|${instance.def}|${instance.attachedTo ?? 'unspecified'}`;
-    if (def === undefined) {
-      gaps.push(`mechanical instance ${instance.id}: definition '${instance.def}' is not in the catalog`);
-    } else if (def.partNumber === undefined) {
-      const gap = `mechanical '${def.label}': no part number in the catalog`;
-      if (!gaps.includes(gap)) gaps.push(gap);
+  const lineOf = (fold: PartFold): LineFields => {
+    const first = fold.instances[0]!;
+    switch (fold.category) {
+      case 'wire': {
+        let runText: string | undefined;
+        for (const id of fold.instances) {
+          const instance = segmentOf(id);
+          const wire = findWire(db, instance.def);
+          const own = runs.filter((r) => r.trunk === instance.id);
+          if (own.length > 0) {
+            const lengths = own.map((r) => r.lengthMm);
+            const ids = own.map((r) => r.segment).join(', ');
+            let text: string;
+            if (instance.lengthMm !== undefined && lengths.every((l): l is number => l !== undefined)) {
+              text = `incl. ${Math.max(...lengths)} mm run out of the breakout (${ids})`;
+            } else {
+              text = `plus the runs out of the breakout (${ids}), length TBD`;
+              gaps.push(`segment ${instance.id}: the runs out of breakout ${own[0]!.breakout} (${ids}) have no length — the ${wire === undefined ? instance.def : wireDisplayName(db, instance.def)} cut is ${instance.lengthMm ?? '?'} mm plus the longest run`);
+            }
+            if (id === first) runText = text;
+          }
+          if (wire === undefined) {
+            gaps.push(`segment ${instance.id}: wire definition '${instance.def}' is not in the catalog`);
+          } else if (wire.partNumber === undefined) {
+            gaps.push(`wire '${wireDisplayName(db, wire.id)}': the definition carries no part number`);
+          }
+          if (instance.lengthMm === undefined) {
+            gaps.push(`segment ${instance.id}: no length recorded — cut length must come from the SWI`);
+          }
+        }
+        const instance = segmentOf(first);
+        const wire = findWire(db, instance.def);
+        const length = fold.cutMm === undefined ? undefined : lengthFromMm(fold.cutMm);
+        return {
+          key: fold.key,
+          category: 'wire',
+          unit: 'ea',
+          ref: instance.def,
+          // the neutral construction name, never the maker
+          label: wire === undefined ? instance.def : wireDisplayName(db, instance.def),
+          ...(wire?.partNumber === undefined ? {} : { partNumber: wire.partNumber }),
+          value: length?.text ?? 'length not specified',
+          location: instance.role ?? 'wire run',
+          // never the maker here either (it stays in the wire's own detail view
+          // and the wire spec sheet only); a figure-8 gives both dimensions
+          detail: facts([
+            wire?.profile !== undefined
+              ? `${wire.profile.widthMm} × ${wire.profile.heightMm} mm figure-8`
+              : wire?.odMm === undefined
+                ? undefined
+                : `Ø ${wire.odMm} mm`,
+            runText,
+          ]),
+          ...(length === undefined ? {} : { length }),
+          ...(wire?.src === undefined ? {} : { src: wire.src }),
+        };
+      }
+      case 'pcba': {
+        // every occurrence of one board is one line with its count; the places it sits are listed
+        let location: string | undefined;
+        for (const id of fold.instances) {
+          const side = placeOf(design, attachedEnds(design, id));
+          if (location === undefined) location = side;
+          else if (!location.split('; ').includes(side)) location = `${location}; ${side}`;
+          if (findPcba(db, fold.def) === undefined) gaps.push(`pcba ${id}: definition '${fold.def}' is not in the catalog`);
+        }
+        const pcba = findPcba(db, fold.def);
+        return {
+          key: fold.key,
+          category: 'pcba',
+          unit: 'ea',
+          ref: fold.def,
+          label: pcba?.label ?? fold.def,
+          ...(pcba?.partNumber === undefined ? {} : { partNumber: pcba.partNumber }),
+          value: facts([pcba?.revision, pcba?.build]),
+          location: location!,
+          detail: facts([
+            pcba?.kicadProject,
+            integratedText('integrated', (pcba?.integratedConnectors ?? []).filter((entry) => !fittedSeparately(entry))),
+            integratedText('without (fitted separately)', (pcba?.integratedConnectors ?? []).filter(fittedSeparately)),
+          ]),
+          ...(pcba?.src === undefined ? {} : { src: pcba.src }),
+        };
+      }
+      case 'connector': {
+        const connector = findConnector(db, fold.def);
+        if (fold.key.startsWith(`connector|${fold.def}|fitted to `)) {
+          // a board's own connector fitted separately: bought and fitted with the cable, one per board occurrence
+          for (const id of fold.instances) {
+            if (connector === undefined) gaps.push(`pcba ${id}: connector definition '${fold.def}' is not in the catalog`);
+            else if (connector.partNumber === undefined) gapOnce(`connector '${connector.label}': no part number in the catalog — order by description`);
+          }
+          const board = pcbaOf(first);
+          const pcba = findPcba(db, board.def);
+          const entry = (pcba?.integratedConnectors ?? []).find((e) => fittedSeparately(e) && e.connectorDefId === fold.def)!;
+          return {
+            key: fold.key,
+            category: 'connector',
+            unit: 'ea',
+            ref: fold.def,
+            label: connector?.label ?? fold.def,
+            ...(connector?.partNumber === undefined ? {} : { partNumber: connector.partNumber }),
+            value: facts([connector?.family, connector?.gender]),
+            location: placeOf(design, attachedEnds(design, first)),
+            detail: facts([
+              connector === undefined ? undefined : `${connector.pins.length} pins`,
+              `fitted to ${pcba?.label ?? board.def} (${entry.terminalPrefix}) when the cable is built`,
+            ]),
+            ...(connector?.src === undefined ? {} : { src: connector.src }),
+          };
+        }
+        for (const id of fold.instances) {
+          // A connector is orderable by its own part number. One with none keeps
+          // the honest "order by description" gap — a kit is
+          // a different stock item (data model v2 §7.1), never a stand-in for it.
+          if (connector === undefined) gaps.push(`connector ${id}: definition '${fold.def}' is not in the catalog`);
+          else if (connector.partNumber === undefined) gapOnce(`connector '${connector.label}': no part number in the catalog — order by description`);
+        }
+        const instance = connectorOf(first);
+        const identity = connector?.partNumber;
+        // the kits that ship this connector, as information beside the line
+        const kits = connector === undefined
+          ? []
+          : kitsContaining(db, { kind: 'connector', def: connector.id }).map((kit) => kit.sku).sort(compareStrings);
+        // pre-made-lead (e.g. RCA male/female, BNC male are usually bought as
+        // finished whips) — the connector is the factory-terminated end of a
+        // purchased lead, not a part the bench solders or crimps; the line
+        // stays a 'connector' BOM line (still orderable, still shown at its
+        // role) but flags that no termination step belongs to it.
+        const preMadeLead = connector?.sourcing === 'pre-made-lead';
+        return {
+          key: fold.key,
+          category: 'connector',
+          unit: 'ea',
+          ref: instance.def,
+          label: connector?.label ?? instance.def,
+          ...(identity === undefined ? {} : { partNumber: identity }),
+          value: facts([connector?.family, connector?.gender]),
+          location: instance.role ?? 'unspecified',
+          detail: facts([
+            preMadeLead ? 'purchased pre-made lead — not terminated on the bench' : undefined,
+            connector === undefined ? undefined : `${connector.pins.length} pins`,
+            kits.length === 0 ? undefined : `kit ${kits.join(', ')}`,
+            `attaches: ${attachesText(design, instance.id)}`,
+          ]),
+          ...(connector?.src === undefined ? {} : { src: connector.src }),
+        };
+      }
+      case 'termination': {
+        // a contact, seal or plug, counted per cavity; a tool is not consumed (the build sheet lists it)
+        const part = findMechanical(db, fold.def)!;
+        if (part.partNumber === undefined) gapOnce(`${part.kind} '${part.label}': no part number in the catalog`);
+        const instance = connectorOf(first.slice(0, first.lastIndexOf(':')));
+        return {
+          key: fold.key,
+          category: 'termination',
+          unit: 'ea',
+          ref: part.id,
+          label: part.label,
+          ...(part.partNumber === undefined ? {} : { partNumber: part.partNumber }),
+          value: facts([part.kind, part.termination?.plating]),
+          location: instance.role ?? 'unspecified',
+          detail: facts([
+            part.kind === 'contact' ? wireRangeText(part.termination) : insulationRangeText(part.termination),
+            `in ${instance.id}`,
+          ]),
+          ...(part.src === undefined ? {} : { src: part.src }),
+        };
+      }
+      case 'component': {
+        const component = findComponent(db, fold.def);
+        for (const id of fold.instances) {
+          const instance = design.instances.components.find((c) => c.id === id)!;
+          if (component === undefined) {
+            gaps.push(`component ${id}: definition '${fold.def}' is not in the catalog`);
+          } else if (component.partNumber === undefined) {
+            gapOnce(`component '${component.label}'${component.value === undefined ? '' : ` (${component.value})`}: no part number in the catalog`);
+          }
+          if (instance.note !== undefined) {
+            const bucket = componentNotes.get(fold.key);
+            const entry = `${id}: ${instance.note}`;
+            if (bucket === undefined) componentNotes.set(fold.key, [entry]);
+            else bucket.push(entry);
+          }
+        }
+        const instance = design.instances.components.find((c) => c.id === first)!;
+        return {
+          key: fold.key,
+          category: 'component',
+          unit: 'ea',
+          ref: instance.def,
+          label: component?.label ?? instance.def,
+          ...(component?.partNumber === undefined ? {} : { partNumber: component.partNumber }),
+          ...(component?.value === undefined ? {} : { value: component.value }),
+          location: instance.location ?? 'inline',
+          ...(component?.src === undefined ? {} : { src: component.src }),
+        };
+      }
+      case 'assembly':
+      case 'shell':
+      case 'hardware': {
+        const def = findMechanical(db, fold.def);
+        for (const id of fold.instances) {
+          if (def === undefined) gaps.push(`mechanical instance ${id}: definition '${fold.def}' is not in the catalog`);
+          else if (def.partNumber === undefined) gapOnce(`mechanical '${def.label}': no part number in the catalog`);
+        }
+        const instance = (design.instances.mechanical ?? []).find((m) => m.id === first)!;
+        const bought = supplied.find((s) => s.instance === instance.id);
+        const attached = instance.attachedTo === undefined ? undefined : findInstance(design, instance.attachedTo);
+        const attachedConnector =
+          attached?.kind === 'connector'
+            ? design.instances.connectors.find((c) => c.id === attached.id)
+            : undefined;
+        const location =
+          bought !== undefined
+            ? `${bought.side === 'a' ? 'source' : 'destination'} end — supplied terminated by the contract manufacturer`
+            : (attachedConnector?.role ?? (instance.attachedTo === undefined ? 'unspecified' : instance.attachedTo));
+        return {
+          key: fold.key,
+          category: fold.category,
+          unit: 'ea',
+          ref: instance.def,
+          label: def?.label ?? instance.def,
+          ...(def?.partNumber === undefined ? {} : { partNumber: def.partNumber }),
+          ...(def?.revision === undefined ? {} : { value: `Rev${def.revision}` }),
+          location,
+          ...(bought !== undefined
+            ? { detail: `in it: ${[...bought.covers].sort(compareStrings).join(', ')}` }
+            : instance.attachedTo === undefined
+              ? {}
+              : { detail: `attaches: ${instance.attachedTo}` }),
+          ...(def?.src === undefined ? {} : { src: def.src }),
+        };
+      }
+      case 'subassembly': {
+        // one line each, by the placed design's number
+        let placed: CableDesign | undefined;
+        for (const id of fold.instances) {
+          const instance = (design.instances.subassemblies ?? []).find((s) => s.id === id)!;
+          const opened = placedDesign(db, instance);
+          const p = opened?.ok === true ? opened.placed.design : undefined;
+          if (id === first) placed = p;
+          if (opened !== undefined && !opened.ok) {
+            gaps.push(`sub-assembly ${id}: ${opened.issue.message}`);
+          } else if (p?.productRef === undefined) {
+            gapOnce(`design '${p?.label ?? 'Unavailable sub-assembly'}': no product part number — order or build it by name`);
+          }
+        }
+        const instance = (design.instances.subassemblies ?? []).find((s) => s.id === first)!;
+        const rev = instance.rev;
+        return {
+          key: fold.key,
+          category: 'subassembly',
+          unit: 'ea',
+          ref: instance.def,
+          label: placed?.label ?? instance.def,
+          ...(placed?.productRef === undefined ? {} : { partNumber: placed.productRef }),
+          value: rev === undefined ? 'working copy (not frozen)' : `Rev ${rev}`,
+          location: instance.role ?? 'sub-assembly',
+          detail: facts([`design ${instance.def}`, rev === undefined ? 'working copy (not frozen)' : `Rev ${rev}`, 'built to its own build sheet']),
+          ...(placed?.src === undefined ? {} : { src: placed.src }),
+          subassembly: { design: instance.def, ...(rev === undefined ? {} : { rev }) },
+        };
+      }
     }
-    foldInto(
-      folds,
-      key,
-      {
-        key,
-        category,
-        unit: 'ea',
-        ref: instance.def,
-        label: def?.label ?? instance.def,
-        ...(def?.partNumber === undefined ? {} : { partNumber: def.partNumber }),
-        ...(def?.revision === undefined ? {} : { value: `Rev${def.revision}` }),
-        location,
-        ...(bought !== undefined
-          ? { detail: `in it: ${[...bought.covers].sort(compareStrings).join(', ')}` }
-          : instance.attachedTo === undefined
-            ? {}
-            : { detail: `attaches: ${instance.attachedTo}` }),
-        ...(def?.src === undefined ? {} : { src: def.src }),
-      },
-      instance.id,
-    );
-    // the parts inside it ride on its line (provenance), not as lines of their own
-    if (bought !== undefined) folds.get(key)!.provenance.push(...[...bought.covers].sort(compareStrings));
-    mechanicalQtyByKey.set(key, (mechanicalQtyByKey.get(key) ?? 0) + instance.qty);
-  }
-
-  /* --- sub-assemblies: one line each, by the placed design's number -- */
-  for (const instance of design.instances.subassemblies ?? []) {
-    const opened = placedDesign(db, instance);
-    const placed = opened?.ok === true ? opened.placed.design : undefined;
-    const role = instance.role ?? 'sub-assembly';
-    const rev = instance.rev;
-    const key = `subassembly|${instance.def}|${rev ?? 'working'}|${role}`;
-    if (opened !== undefined && !opened.ok) {
-      gaps.push(`sub-assembly ${instance.id}: ${opened.issue.message}`);
-    } else if (placed?.productRef === undefined) {
-      const gap = `design '${placed?.label ?? 'Unavailable sub-assembly'}': no product part number — order or build it by name`;
-      if (!gaps.includes(gap)) gaps.push(gap);
-    }
-    foldInto(
-      folds,
-      key,
-      {
-        key,
-        category: 'subassembly',
-        unit: 'ea',
-        ref: instance.def,
-        label: placed?.label ?? instance.def,
-        ...(placed?.productRef === undefined ? {} : { partNumber: placed.productRef }),
-        value: rev === undefined ? 'working copy (not frozen)' : `Rev ${rev}`,
-        location: role,
-        detail: facts([`design ${instance.def}`, rev === undefined ? 'working copy (not frozen)' : `Rev ${rev}`, 'built to its own build sheet']),
-        ...(placed?.src === undefined ? {} : { src: placed.src }),
-        subassembly: { design: instance.def, ...(rev === undefined ? {} : { rev }) },
-      },
-      instance.id,
-    );
-  }
+  };
 
   /* --- finish the lines ------------------------------------------- */
-  const lines: BomLine[] = [...folds.values()].map((fold) => {
-    const provenance = [...fold.provenance].sort(compareStrings);
-    const notes = componentNotes.get(fold.line.key);
+  const lines: BomLine[] = folds.map((fold) => {
+    const fields = lineOf(fold);
+    const provenance = fold.provenance;
+    const notes = componentNotes.get(fold.key);
     const detail =
       notes === undefined
-        ? fold.line.detail
-        : facts([fold.line.detail, [...notes].sort(compareStrings).join('; ')]);
+        ? fields.detail
+        : facts([fields.detail, [...notes].sort(compareStrings).join('; ')]);
     const line: BomLine = {
-      ...fold.line,
+      ...fields,
       ...(detail === undefined || detail === '' ? {} : { detail }),
-      qty: mechanicalQtyByKey.get(fold.line.key) ?? provenance.length,
+      qty: fold.pieces,
       provenance,
     };
     if (line.category === 'wire' && line.length !== undefined) {
@@ -704,6 +679,8 @@ export function deriveBom(design: CableDesign, db: Db, options: BomOptions = {})
     if (line.value === '') delete line.value;
     return line;
   });
+
+  if (options.groupParts === true) lines.splice(0, lines.length, ...groupIdentical(lines));
 
   lines.sort(
     byKeys<BomLine>(
@@ -729,6 +706,63 @@ export function deriveBom(design: CableDesign, db: Db, options: BomOptions = {})
     ...(trunk === undefined ? {} : { trunk }),
     issues: validateDesign(design, db),
   };
+}
+
+/** The categories whose lines are one part whatever it serves (a board, a contact per cavity, a supplied end keep theirs; stock, one cut length). */
+const GROUPED: ReadonlySet<BomCategory> = new Set(['wire', 'connector', 'shell', 'hardware', 'component']);
+
+/** What makes two lines one part: the definition, its number and value; for stock, its cut length too. */
+function partIdentity(line: BomLine): string {
+  return [line.category, line.ref, line.partNumber ?? '', line.value ?? '', line.category === 'wire' ? String(line.length?.mm ?? '') : ''].join('|');
+}
+
+/**
+ * Lines of one part merged (`BomOptions.groupParts`): same category, definition, part number and
+ * value. The first line's key and wording; quantities added; places and details joined, each once
+ * ("attaches: j3, j4"); instances merged.
+ */
+function groupIdentical(lines: readonly BomLine[]): BomLine[] {
+  const out: BomLine[] = [];
+  const merged = new Map<string, BomLine[]>();
+  for (const line of lines) {
+    if (!GROUPED.has(line.category)) {
+      out.push(line);
+      continue;
+    }
+    const id = partIdentity(line);
+    const list = merged.get(id);
+    if (list === undefined) {
+      merged.set(id, [line]);
+      out.push(line);
+    } else list.push(line);
+  }
+  return out.map((line) => {
+    if (!GROUPED.has(line.category)) return line;
+    const list = merged.get(partIdentity(line))!;
+    if (list.length === 1) return line;
+    const once = (values: (string | undefined)[]): string[] => [...new Set(values.filter((v): v is string => v !== undefined && v !== ''))];
+    // details are "a · b · attaches: x" facts: each fact once, the attachments joined
+    const attaches: string[] = [];
+    const rest: string[] = [];
+    for (const detail of list.map((l) => l.detail ?? '')) {
+      for (const fact of detail.split(' · ').filter((f) => f !== '')) {
+        if (fact.startsWith('attaches: ')) attaches.push(...fact.slice('attaches: '.length).split(', '));
+        else rest.push(fact);
+      }
+    }
+    const detail = facts([...once(rest), attaches.length === 0 ? undefined : `attaches: ${once(attaches).sort(compareStrings).join(', ')}`]);
+    const { detail: _detail, totalMm: _total, ...first } = line;
+    const qty = list.reduce((sum, l) => sum + l.qty, 0);
+    return {
+      ...first,
+      qty,
+      ...(line.category === 'wire' && line.length !== undefined ? { totalMm: line.length.mm * qty } : {}),
+      location: once(list.map((l) => l.location)).join('; '),
+      ...(detail === '' ? {} : { detail }),
+      provenance: [...new Set(list.flatMap((l) => l.provenance))].sort(compareStrings),
+      grouped: true as const,
+    };
+  });
 }
 
 /* ------------------------------------------------------------------ *

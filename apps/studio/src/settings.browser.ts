@@ -60,6 +60,10 @@ export interface BrandingInput {
   paper?: PaperId | '';
   /** the title-block layout; empty keeps the paper's own convention */
   titleBlock?: TitleBlockStandard | '';
+  /** the studio block instead of the standard title block */
+  studioBlock?: boolean;
+  /** the organisation's website (the studio block's rights cell) */
+  website?: string;
   /** the wire labels' stock (a label-preset id; empty keeps the paper's own grid), a QR code on each, and its URL pattern (empty: the part number and revision) */
   labelPreset?: string;
   labelQr?: boolean;
@@ -115,7 +119,10 @@ export interface EngineeringSettings {
   testDefaults?: Record<string, number>;
   electrical?: { enabled?: boolean; ampacityDerate?: number; contactDerate?: number; maxDropV?: number; maxDropPct?: number };
   costing?: { currency?: string; labourRatePerHour?: number };
-  approvals?: { enabled: boolean; approverRoles?: ('owner' | 'editor')[] };
+  approvals?: { enabled: boolean; approverRoles?: ('owner' | 'editor')[]; selfApproval?: boolean };
+  /** how saved versions are labelled; absent: Rev N */
+  revisionLabels?: { scheme: 'rev' | 'semver' };
+  changeControl?: { required: boolean };
   /** read-only context from the server */
   env?: { testDefaults: Record<string, number> | null };
   builtIn?: { electrical: { maxDropV: number; maxDropPct: number; ampacityDerate: number; contactDerate: number } };
@@ -133,7 +140,7 @@ export async function fetchEngineering(base = '/api'): Promise<Outcome<Engineeri
   return out.ok ? { ok: true, value: { ...out.value, etag } } : out;
 }
 
-export async function saveEngineering(input: Pick<EngineeringSettings, 'testDefaults' | 'electrical' | 'approvals' | 'costing'>, etag: string, base = '/api'): Promise<Outcome<EngineeringView>> {
+export async function saveEngineering(input: Pick<EngineeringSettings, 'testDefaults' | 'electrical' | 'approvals' | 'costing' | 'revisionLabels' | 'changeControl'>, etag: string, base = '/api'): Promise<Outcome<EngineeringView>> {
   let next = '';
   const out = await request<EngineeringSettings>(`${base}/settings/engineering`, { method: 'PUT', body: input, headers: { 'if-match': etag } }, (r) => {
     next = r.headers.get('etag') ?? '';

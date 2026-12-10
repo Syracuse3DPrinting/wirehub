@@ -2,6 +2,7 @@
 export const SETTINGS_SECTIONS = [
   { id: 'documents', label: 'Documents', description: 'Organisation, document text, fonts and drawing art.', help: "Who the documents are issued by. Leave a field empty to keep the generic text. A module that supplies its own title-block art takes precedence." },
   { id: 'engineering', label: 'Engineering', description: 'Test defaults and engineering parameters.' },
+  { id: 'item-types', label: 'Item types', description: 'Your own kinds of item, and the attributes every type records.', help: 'A custom type (a bracket, a label, a document) gets its records in Library › Items, edited from its attributes. Built-in types can be renamed and given attributes too. Changing a type never rewrites records: a value that no longer fits is a finding on the record.' },
   { id: 'numbering', label: 'Part numbering', description: 'Part-number schemes and suggestions.' },
   { id: 'rules', label: 'Validation rules', description: 'Checks applied to designs.', help: 'Checks written as data: what each rule is about, which of those it applies to, what must hold, a severity and a message. They run with the built-in checks, so they show in each design’s issues panel, and an error blocks a save. No code runs; complex cases stay code rules in a module.' },
   { id: 'processes', label: 'Processes', description: 'Manufacturing processes designs need.', help: 'A design declares the ones it needs; a process with a "derived when" condition is added to every design it matches. Saved versions keep the list they were saved with.' },

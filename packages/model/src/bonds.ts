@@ -111,7 +111,7 @@ export type ScreenTermination = 'joint' | 'pigtail' | 'bonded' | 'through';
  * - `pigtail` — it is a member of a pigtail that has a landing;
  * - `bonded`  — another member of its bonded set is terminated at that end,
  *   so the mass is (the cut bonded multi-core drain, the mini-coax drain on the foil);
- * - `through` — it passes uncut through a breakout mould and continues on a
+ * - `through` — it passes uncut through a breakout mold and continues on a
  *   leg: terminated wherever that leg is.
  */
 export function screenTerminations(design: CableDesign, db: Db): Map<string, ScreenTermination> {

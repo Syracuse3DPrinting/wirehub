@@ -1,7 +1,7 @@
 /**
  * The route table — see `specs/ui-redesign.md` "Information architecture".
  *
- * Code-based routes (no file-based codegen): `/` redirects to `/cables`;
+ * Code-based routes (no file-based codegen): `/` is Home, the hub's worklist;
  * `/cables` is the placeholder list (the real table is kcf.5); `/cables/$id`
  * is the workspace, with `view` and `sel` living in the URL so a reload or a
  * shared link opens the same place; `/library` and `/library/$kind/$id` render
@@ -24,6 +24,7 @@ import {
   type RouterHistory,
 } from '@tanstack/react-router';
 
+import { isRecordTab, type RecordTabId } from '@wirehub/editor-react';
 import { Shell } from './shell/Shell.tsx';
 import { NotFoundView } from './shell/NotFoundView.tsx';
 import { CablesRoute } from './routes/CablesRoute.tsx';
@@ -42,14 +43,16 @@ import { ProductRoute, ProductsRoute } from './routes/ProductsRoute.tsx';
 import { FirmwareProjectRoute, FirmwareRoute, validateFirmwareSearch } from './routes/FirmwareRoute.tsx';
 import { ExploreRoute, validateExploreSearch } from './routes/ExploreRoute.tsx';
 import { ProjectRoute, ProjectsRoute } from './routes/ProjectsRoute.tsx';
-import { InventoryRoute } from './routes/InventoryRoute.tsx';
+import { ChangeRoute, ChangesRoute } from './routes/ChangesRoute.tsx';
+import { InventoryRoute, isInventoryTab, type InventoryTab } from './routes/InventoryRoute.tsx';
+import { HomeRoute } from './routes/HomeRoute.tsx';
 import { setupNeeded } from './setup.browser.ts';
 import { setSetupMode } from './setup-mode.ts';
 // the Library page loads on first visit, not with the main chunk
 const LibraryRoute = lazyRouteComponent(() => import('./routes/LibraryRoute.tsx'), 'LibraryRoute');
 
 /** The workspace content a cable's URL can ask for; `build` is the default. */
-export type CableView = 'build' | 'schematic' | 'documents' | 'device';
+export type CableView = 'build' | 'schematic' | 'documents' | 'structure' | 'device';
 
 export interface CableSearch {
   view: CableView;
@@ -64,7 +67,7 @@ export interface CableSearch {
 }
 
 function isCableView(value: unknown): value is CableView {
-  return value === 'build' || value === 'schematic' || value === 'documents' || value === 'device';
+  return value === 'build' || value === 'schematic' || value === 'documents' || value === 'structure' || value === 'device';
 }
 
 /** `/cables`' sortable columns — see `CablesRoute.tsx`. */
@@ -129,8 +132,8 @@ export const indexRoute = createRoute({
   // a fresh hub (the server asks for it: WIREHUB_SETUP_PROMPT) opens on first-run setup
   beforeLoad: async () => {
     if (await setupNeeded()) throw redirect({ to: '/setup' });
-    throw redirect({ to: '/cables' });
   },
+  component: HomeRoute,
 });
 
 export const setupRoute = createRoute({
@@ -150,7 +153,7 @@ export const cablesRoute = createRoute({
     ...(stringArray(search['wire']) !== undefined ? { wire: stringArray(search['wire']) } : {}),
     ...(stringArray(search['board']) !== undefined ? { board: stringArray(search['board']) } : {}),
     ...(stringArray(search['source']) !== undefined ? { source: stringArray(search['source']) } : {}),
-    ...(stringArray(search['status']) !== undefined ? { status: stringArray(search['status']) } : {}),
+    ...(stringList(search['status']) !== undefined ? { status: stringList(search['status']) } : {}),
     ...(stringList(search['tag']) !== undefined ? { tag: stringList(search['tag']) } : {}),
     ...(stringList(search['project']) !== undefined ? { project: stringList(search['project']) } : {}),
     ...(stringList(search['route']) !== undefined ? { route: stringList(search['route']) } : {}),
@@ -174,8 +177,12 @@ export const cableRoute = createRoute({
   component: CableRoute,
 });
 
-function librarySearch(search: Record<string, unknown>): { pack?: string; compare?: string } {
+function librarySearch(search: Record<string, unknown>): { pack?: string; compare?: string; tab?: RecordTabId; new?: string } {
   return {
+    // `new=<item type>`: open a new item of that type (the palette's "New item…")
+    ...(typeof search['new'] === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(search['new']) ? { new: search['new'] } : {}),
+    // the record page's tab (Overview when absent)
+    ...(isRecordTab(search['tab']) && search['tab'] !== 'overview' ? { tab: search['tab'] } : {}),
     ...(typeof search['pack'] === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(search['pack']) ? { pack: search['pack'] } : {}),
     // `kinds/id@rev` or `kinds/id@design:rev`: open the record compared with that saved revision, or a
     // saved design version's frozen copy (a version's "Changed since" link)
@@ -292,10 +299,16 @@ export const historyRoute = createRoute({
   component: HistoryRoute,
 });
 
+/** `/changes`: change orders and deviations (specs/change-orders.md) */
+export const changesRoute = createRoute({ getParentRoute: () => rootRoute, path: '/changes', component: ChangesRoute });
+/** `/changes/$number`: one change order or deviation */
+export const changeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/changes/$number', component: ChangeRoute });
+
 /** `/resolver`: "Which cable do I need?" — devices in, ranked options out, a design made from one (docs/resolver.md) */
 export const resolverRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/resolver',
+  validateSearch: (search: Record<string, unknown>): { tab?: 'proposals' | 'library' } => (search['tab'] === 'proposals' || search['tab'] === 'library' ? { tab: search['tab'] } : {}),
   component: ResolverRoute,
 });
 
@@ -311,6 +324,7 @@ export const exploreRoute = createRoute({
 export const productsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/products',
+  validateSearch: (search: Record<string, unknown>): { tab?: 'lineup' } => (search['tab'] === 'lineup' ? { tab: 'lineup' } : {}),
   component: ProductsRoute,
 });
 
@@ -343,7 +357,18 @@ export const projectRoute = createRoute({
 export const inventoryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/inventory',
+  validateSearch: (search: Record<string, unknown>): { tab?: InventoryTab } => (isInventoryTab(search['tab']) ? { tab: search['tab'] } : {}),
   component: InventoryRoute,
+});
+
+/** `/help/<page>`: the documentation, read in the app (`routes/HelpRoute.tsx`); `/help` is its overview */
+export const helpRoute = createRoute({ getParentRoute: () => rootRoute, path: '/help/$', component: lazyRouteComponent(() => import('./routes/HelpRoute.tsx'), 'HelpRoute') });
+export const helpIndexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/help',
+  beforeLoad: () => {
+    throw redirect({ to: '/help/$', params: { _splat: '' } });
+  },
 });
 
 /** Session-gated account and people controls, with the same app navigation. */
@@ -392,6 +417,8 @@ const routeTree = rootRoute.addChildren([
   settingsRoute,
   partNumbersRoute,
   historyRoute,
+  changesRoute,
+  changeRoute,
   resolverRoute,
   exploreRoute,
   productsRoute,
@@ -401,6 +428,8 @@ const routeTree = rootRoute.addChildren([
   projectsRoute,
   projectRoute,
   inventoryRoute,
+  helpIndexRoute,
+  helpRoute,
   ...devRoutes,
 ]);
 

@@ -15,6 +15,7 @@ import {
   facetOptions,
   filterRows,
   sortRows,
+  type RangeFilter,
   type LibraryColumn,
   type LibraryRow,
   type LibrarySort,
@@ -22,9 +23,9 @@ import {
 import { Button } from '../ui/Button.tsx';
 import { Checkbox } from '../ui/Controls.tsx';
 import { DataTable, type DataColumn, type DataSort } from '../ui/DataTable.tsx';
-import { FilterChip } from '../ui/FilterChip.tsx';
-import { Select } from '../ui/Select.tsx';
+import { FilterChip, RangeChip } from '../ui/FilterChip.tsx';
 import { Toolbar } from '../ui/Page.tsx';
+import { LifecycleChip } from '../ui/LifecycleChip.tsx';
 
 export interface LibraryTableProps {
   kind: LibraryKind;
@@ -64,6 +65,13 @@ function Cell({ row, column, marker }: { row: LibraryRow; column: LibraryColumn;
       </span>
     );
   }
+  if (column.id === 'status' && row.lifecycle !== undefined) {
+    return (
+      <span className="cs-lt-cell">
+        <LifecycleChip lifecycle={row.lifecycle} />
+      </span>
+    );
+  }
   const value = cell?.text ?? '';
   return (
     <span className={classes('cs-lt-cell', row.pn.sharedBody !== undefined && (column.id === 'pn' || column.id === 'name') && 'has-number-context', cell?.faint === true && 'is-faint')} title={cell?.title ?? (value === '' ? undefined : value)}>
@@ -82,6 +90,7 @@ export function LibraryTable(props: LibraryTableProps): JSX.Element {
   const { kind, rows, columns, query } = props;
   const [sort, setSort] = useState<LibrarySort | undefined>(undefined);
   const [facets, setFacets] = useState<Record<string, string[]>>({});
+  const [ranges, setRanges] = useState<Record<string, RangeFilter>>({});
   const [localPack, setLocalPack] = useState<string | undefined>(undefined);
   const pack = props.onPackFilterChange === undefined ? localPack : props.packFilter;
   const packOptions = useMemo(() => [...new Set([...rows.flatMap((r) => r.pack === undefined ? [] : [r.pack.pack]), ...(pack === undefined ? [] : [pack])])].sort(), [rows, pack]);
@@ -89,13 +98,22 @@ export function LibraryTable(props: LibraryTableProps): JSX.Element {
   useEffect(() => {
     setSort(undefined);
     setFacets({});
+    setRanges({});
   }, [kind]);
 
-  const facetColumns = columns.filter((c) => c.facet === true);
-  const shownRows = useMemo(() => sortRows(filterRows(rows, query, facets).filter((r) => pack === undefined || r.pack?.pack === pack), sort), [rows, query, facets, sort, pack]);
+  // an attribute's chip shows while one type that declares it is listed (or while it filters)
+  const listedTypes = useMemo(() => {
+    const picked = facets['type'] ?? [];
+    return new Set(rows.map((r) => r.cells['type']?.text ?? '').filter((t) => t !== '' && (picked.length === 0 || picked.includes(t))));
+  }, [rows, facets]);
+  const attributeShown = (c: LibraryColumn): boolean =>
+    c.types === undefined || (listedTypes.size === 1 && c.types.includes([...listedTypes][0]!)) || (facets[c.id] ?? []).length > 0 || ranges[c.id] !== undefined;
+  const facetColumns = columns.filter((c) => c.facet === true && attributeShown(c));
+  const rangeColumns = columns.filter((c) => c.range !== undefined && attributeShown(c));
+  const shownRows = useMemo(() => sortRows(filterRows(rows, query, facets, ranges).filter((r) => pack === undefined || r.pack?.pack === pack), sort), [rows, query, facets, ranges, sort, pack]);
   const onCount = props.onCount;
   useEffect(() => onCount?.(shownRows.length, rows.length), [onCount, shownRows.length, rows.length]);
-  const anyFacet = Object.values(facets).some((v) => v.length > 0);
+  const anyFacet = Object.values(facets).some((v) => v.length > 0) || Object.keys(ranges).length > 0;
   // the open record's row stays in view (a deep link, a palette jump, the list narrowing beside a record)
   const rootRef = useRef<HTMLDivElement>(null);
   const selectedId = props.selectedId;
@@ -145,6 +163,20 @@ export function LibraryTable(props: LibraryTableProps): JSX.Element {
       />
     );
   });
+  const rangeChips = rangeColumns.map((column) => (
+    <RangeChip
+      key={column.id}
+      label={column.header}
+      {...(column.range?.unit === undefined ? {} : { unit: column.range.unit })}
+      value={ranges[column.id] ?? {}}
+      onChange={(next) =>
+        setRanges((current) => {
+          const { [column.id]: _old, ...rest } = current;
+          return next.min === undefined && next.max === undefined ? rest : { ...rest, [column.id]: next };
+        })
+      }
+    />
+  ));
 
   return (
     <div ref={rootRef} className={classes('cs-lt', props.compact === true && 'is-compact')}>
@@ -152,20 +184,22 @@ export function LibraryTable(props: LibraryTableProps): JSX.Element {
       {props.compact === true && (packOptions.length === 0 || pack === undefined) ? null : (
         <Toolbar label="filters" className="cs-lt-bar">
           {props.compact === true ? null : props.lead}
-          {packOptions.length === 0 ? null : <Select
-            className="cs-lt-sources"
-            aria-label="Catalog pack"
-            value={pack ?? '__all__'}
-            onValueChange={(value) => {
-              const next = value === '__all__' ? undefined : value;
-              if (props.onPackFilterChange === undefined) setLocalPack(next);
-              else props.onPackFilterChange(next);
+          {packOptions.length === 0 ? null : <FilterChip
+            group={{
+              label: 'Source',
+              options: packOptions,
+              selected: pack === undefined ? [] : [pack],
+              onChange: (next) => {
+                const picked = next.filter((v) => v !== pack).pop();
+                if (props.onPackFilterChange === undefined) setLocalPack(picked);
+                else props.onPackFilterChange(picked);
+              },
             }}
-            options={[{ value: '__all__', label: 'All sources' }, ...packOptions.map((id) => ({ value: id, label: id }))]}
           />}
           {props.compact === true ? null : facetChips}
+          {props.compact === true ? null : rangeChips}
           {anyFacet && props.compact !== true ? (
-            <Button variant="ghost" size="xs" onClick={() => setFacets({})}>
+            <Button variant="ghost" size="xs" onClick={() => { setFacets({}); setRanges({}); }}>
               Reset
             </Button>
           ) : null}

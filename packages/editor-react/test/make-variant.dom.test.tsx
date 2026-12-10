@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DesignLifecycleDialogs } from '../src/panels/DesignLifecycleDialogs.tsx';
 import { useDesignLifecycle } from '../src/panels/useDesignLifecycle.ts';
 import { canSwapTrunkStock, swappableStocks, withTrunkStock } from '../src/stock-swap.ts';
+import { choose, optionNames } from './choose.ts';
 import { loadDbFromDisk, loadDesignFromDisk } from './fixture.ts';
 import { memoryPersistence } from './memory-persistence.ts';
 
@@ -58,14 +59,14 @@ describe('Make variant dialog', () => {
     render(<Host adapter={adapter} onChange={onChange} />);
     fireEvent.click(screen.getByText('open variant'));
     const dialog = await screen.findByRole('dialog', { name: 'Make a variant' });
-    const select = within(dialog).getByLabelText('Wire stock') as HTMLSelectElement;
-    const offered = [...select.options].map((o) => o.value);
-    expect(offered).toEqual(swappableStocks(DESIGN, db).map((w) => w.id));
+    const stocks = swappableStocks(DESIGN, db);
+    const offered = stocks.map((w) => w.id);
+    expect(await optionNames('Wire stock')).toEqual(stocks.map((w) => w.label));
     // the preview shows a row per conductor colour of the current stock
     expect(within(dialog).getAllByRole('row').length).toBeGreaterThan(1);
     // choose a stock whose move succeeds without errors
     const target = offered.find((id) => adapterAccepts(id)) ?? offered[0]!;
-    fireEvent.change(select, { target: { value: target } });
+    await choose('Wire stock', stocks.find((w) => w.id === target)!.label);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Make variant' }));
     await waitFor(() => expect(onChange).toHaveBeenCalled());
     const change = onChange.mock.calls[0]![0] as { kind: string; from: string; design: CableDesign };

@@ -76,3 +76,15 @@ describe('depictions on the sheet', () => {
     expect(faceFor(de9, pinIds).source).toBe('drawn');
   });
 });
+
+describe('the drawn cutaway', () => {
+  it('names an overall foil as the layer it is, and leaves the callouts off on request', () => {
+    const wire = findWire(db, 'shielded-2pair-24awg')!;
+    const drawn = cutawayFor(wire, 'drawn');
+    expect(drawn.body).toContain('Outer Aluminium Foil Shield');
+    expect(drawn.body).not.toMatch(/ground/i);
+    const bare = cutawayFor(wire, 'drawn', { callouts: false });
+    expect(bare.body).not.toContain('<text');
+    expect(bare.picture?.height).toBeLessThan(bare.height);
+  });
+});

@@ -15,7 +15,6 @@ import {
   findLibraryRecord,
   freezeDefinitions,
   pinSubassemblies,
-  revisionFilePath,
   revisionOfRecord,
   stableJson,
   type ArtworkFiles,
@@ -26,8 +25,9 @@ import {
   type EffectiveInputKind,
   type EffectiveInputs,
   type FrozenDefinitions,
-  type RecordRevisionFile,
 } from '@wirehub/model';
+
+import { readItemRevisions } from './storage/item-revision-store.ts';
 
 import type { Awaitable } from './storage/change-set.ts';
 import type { DocStore } from './storage/doc-store.ts';
@@ -50,7 +50,7 @@ export interface DesignRef {
   rev?: number;
 }
 
-const LISTS: readonly Exclude<EffectiveInputKind, 'designs'>[] = ['pcbas', 'connectors', 'bodies', 'interfaces', 'wires', 'components', 'mechanicals'];
+const LISTS: readonly Exclude<EffectiveInputKind, 'designs'>[] = ['pcbas', 'connectors', 'bodies', 'interfaces', 'wires', 'components', 'mechanicals', 'processes'];
 /** the lists that keep artwork (depictions are per definition id) */
 const ART_LISTS: ReadonlySet<string> = new Set(['pcbas', 'connectors', 'wires', 'components', 'mechanicals']);
 
@@ -62,9 +62,8 @@ const idOf = (record: { id?: string; sku?: string }): string => record.id ?? rec
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
 
 async function recordRevOf(deps: InputDeps, kind: string, id: string, record: unknown): Promise<number | undefined> {
-  const stored = await deps.docs?.read(revisionFilePath(kind, id));
-  if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return undefined;
-  return revisionOfRecord(stored as RecordRevisionFile, record)?.rev;
+  if (deps.docs === undefined) return undefined;
+  return revisionOfRecord(await readItemRevisions(deps.docs, kind, id), record)?.rev;
 }
 
 async function coverOf(deps: InputDeps, id: string): Promise<{ view: string; lineage: string } | undefined> {
@@ -94,9 +93,9 @@ export async function inputsOf(
 ): Promise<EffectiveInputs> {
   const inputs: EffectiveInput[] = [];
   for (const kind of LISTS) {
-    for (const def of definitions[kind] as unknown as readonly Record<string, unknown>[]) {
+    for (const def of (definitions[kind] ?? []) as unknown as readonly Record<string, unknown>[]) {
       const id = idOf(def as { id?: string });
-      const recordRev = await recordRevOf(deps, kind, id, def);
+      const recordRev = kind === 'processes' ? undefined : await recordRevOf(deps, kind, id, def);
       const art = ART_LISTS.has(kind) ? artworkHash(depictions[id]) : undefined;
       const cover = kind === 'pcbas' && options.withCovers ? await coverOf(deps, id) : undefined;
       const pn = str(def['partNumber']) ?? str(def['sku']);
@@ -136,7 +135,13 @@ export async function inputsOf(
 
 /** A version's own list: stored at save, else derived from what it froze. */
 export async function versionInputs(deps: InputDeps, file: DesignVersionFile): Promise<EffectiveInputs> {
-  if (file.inputs !== undefined) return file.inputs;
+  if (file.inputs !== undefined) {
+    // a list stored before processes were inputs: add the entries the version froze (its list is otherwise as captured)
+    const missing = (file.definitions.processes ?? []).filter((p) => !file.inputs!.inputs.some((i) => i.kind === 'processes' && i.id === p.id));
+    if (missing.length === 0) return file.inputs;
+    const added = await inputsOf(deps, file.design, { ...file.definitions, connectors: [], bodies: [], interfaces: [], wires: [], components: [], pcbas: [], mechanicals: [], processes: missing }, {}, 'derived', { withCovers: false, at: file.savedAt });
+    return { ...file.inputs, inputs: [...file.inputs.inputs.filter((i) => i.kind !== 'designs'), ...added.inputs.filter((i) => i.kind === 'processes'), ...file.inputs.inputs.filter((i) => i.kind === 'designs')] };
+  }
   return inputsOf(deps, file.design, file.definitions, file.depictions, 'derived', { withCovers: false, at: file.savedAt });
 }
 
@@ -239,8 +244,7 @@ export async function inputsStatus(deps: InputDeps, captured: EffectiveInputs, f
       const now = await coverOf(deps, input.id);
       if (now?.view !== input.cover.view || now?.lineage !== input.cover.lineage) changed.push('cover');
     }
-    const history = await deps.docs?.read(revisionFilePath(input.kind, input.id));
-    const file = typeof history === 'object' && history !== null && !Array.isArray(history) ? (history as RecordRevisionFile) : undefined;
+    const file = input.kind === 'processes' || deps.docs === undefined ? undefined : await readItemRevisions(deps.docs, input.kind, input.id);
     const nowRev = revisionOfRecord(file, record)?.rev;
     const latestRev = file?.revisions.at(-1)?.rev;
     out.push({

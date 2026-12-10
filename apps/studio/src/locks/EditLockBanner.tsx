@@ -23,7 +23,11 @@ export type EditLockBannerState =
   /** a takeover remains visible even after the new holder leaves */
   | { kind: 'lost'; lost: LostLock }
   /** this tab handed it over and is waiting for the other side */
-  | { kind: 'handed-over' };
+  | { kind: 'handed-over' }
+  /** this person may only look (a viewer); `lock` when someone is editing it */
+  | { kind: 'view-only'; lock?: LockView }
+  /** back from the back/forward cache, the lease could not be taken again yet (offline?) */
+  | { kind: 'retrying' };
 
 export interface EditLockBannerProps {
   state: EditLockBannerState;
@@ -33,12 +37,36 @@ export interface EditLockBannerProps {
   onHandOver: () => void;
   onKeep: () => void;
   onEdit: () => void;
+  /** `retrying`: try again now */
+  onRetry?: () => void;
 }
 
 export function EditLockBanner(props: EditLockBannerProps): JSX.Element {
   const { state } = props;
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  if (state.kind === 'view-only') {
+    const since = state.lock === undefined ? '' : clockTime(state.lock.since);
+    return (
+      <div role="status" data-testid="edit-lock-banner" data-lock="view-only" className={`${BAR} border-line2`}>
+        <IconLock size={14} className="shrink-0 text-dim" aria-hidden />
+        <span className="min-w-0 flex-1 truncate text-dim">
+          {state.lock === undefined ? 'View only' : `View only · ${state.lock.holder.name} is editing${since === '' ? '' : ` (since ${since})`}`}
+        </span>
+      </div>
+    );
+  }
+
+  if (state.kind === 'retrying') {
+    return (
+      <div role="status" data-testid="edit-lock-banner" data-lock="retrying" className={`${BAR} border-warn`}>
+        <IconLock size={14} className="shrink-0 text-warn" aria-hidden />
+        <span className="min-w-0 flex-1 truncate text-ink">Could not take the edit lock back — retrying. Your changes are kept in this tab.</span>
+        {props.onRetry === undefined ? null : <button type="button" className={PLAIN_BUTTON} onClick={props.onRetry}>Retry now</button>}
+      </div>
+    );
+  }
 
   if (state.kind === 'lost') {
     return (

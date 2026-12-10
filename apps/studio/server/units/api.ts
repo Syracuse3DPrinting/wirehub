@@ -18,7 +18,7 @@ import type { EventHub } from '../events.ts';
 import type { InventoryStore } from '../inventory/store.ts';
 import { actorName, type StudioUser } from '../me.ts';
 import { coverageFor, withApplicability, type CoverageDeps } from './coverage.ts';
-import { designBatches, unitsOfBatches, type UnitRow } from './resolve.ts';
+import { designBatches, unitRowById, unitsOfBatches, type UnitRow } from './resolve.ts';
 import type { UnitTestStore } from './store.ts';
 
 export const UNIT_ROUTES = [
@@ -42,12 +42,8 @@ async function labelsOf(deps: UnitDeps): Promise<Map<string, string>> {
 
 /** One built unit by its id; undefined when its batch or place does not exist. */
 async function unitById(deps: UnitDeps, id: string): Promise<UnitRow | undefined> {
-  if (deps.inventory === undefined || !UNIT_ID.test(id)) return undefined;
-  const batch = id.slice(0, id.lastIndexOf('.'));
-  const all = await designBatches(deps.inventory);
-  const found = all.find((b) => b.id === batch);
-  if (found === undefined) return undefined;
-  return unitsOfBatches([found], await labelsOf(deps)).find((u) => u.id === id);
+  if (deps.inventory === undefined) return undefined;
+  return unitRowById(deps.inventory, id, await labelsOf(deps));
 }
 
 async function latestOf(deps: UnitDeps, design: string, tests: UnitTest[]): Promise<BuiltUnit['latest']> {
@@ -121,6 +117,11 @@ export async function handleUnitsRequest(request: { method: string; path: string
       at: new Date().toISOString(),
       by: actorName(user) ?? user.email ?? 'unknown',
     };
+    // ?dryRun=1: the result is checked and shown as it would be saved; nothing is written
+    if (query.get('dryRun') === '1') {
+      const [preview] = await withApplicability(deps, unit.design, [test]);
+      return { status: 200, body: { dryRun: true, status: 201, body: { test: preview ?? test } } };
+    }
     await store.add(test);
     deps.events?.publish({ type: 'inventory' });
     const [view] = await withApplicability(deps, unit.design, [test]);

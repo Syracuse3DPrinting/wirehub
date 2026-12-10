@@ -10,7 +10,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { useMemo, useRef, useState, type JSX } from 'react';
 import { toast } from 'sonner';
-import { Button, Chip, Combobox, ConfirmDialog, DataTable, FileDrop, Field, Input, Page, PageBody, Select, Textarea, type DataColumn } from '@wirehub/editor-react';
+import { Button, Chip, Combobox, ConfirmDialog, DataTable, FileDrop, Field, FilterChip, Input, Page, PageBody, SearchBox, Select, Textarea, Toolbar, type DataColumn } from '@wirehub/editor-react';
 
 import { PROJECT_STATUSES, describeRef, matchesKnowledge, projectRecord, type Attachment, type Project, type ProjectStatus, type ProjectSummary } from '../knowledge.ts';
 import { createProject, deleteProject, fetchKnowledgeIndex, fetchProject, knowledgeKey, knowledgeIndexKey, projectKey, saveProject, uploadAttachment, type ProjectDraft } from '../knowledge.browser.ts';
@@ -35,8 +35,9 @@ export function ProjectsRoute(): JSX.Element {
   const client = useQueryClient();
   const query = useQuery({ queryKey: knowledgeIndexKey, queryFn: fetchKnowledgeIndex, retry: false });
   const [filter, setFilter] = useState('');
+  const [statuses, setStatuses] = useState<string[]>([]);
   const [creating, setCreating] = useState<{ title: string; summary: string }>();
-  const rows = useMemo(() => (query.data?.projects ?? []).filter((p) => matchesKnowledge(p, filter)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [query.data, filter]);
+  const rows = useMemo(() => (query.data?.projects ?? []).filter((p) => matchesKnowledge(p, filter) && (statuses.length === 0 || statuses.includes(p.status))).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [query.data, filter, statuses]);
   // the table keeps its column choices per definition: the columns must be stable between renders
   const columns = useMemo((): DataColumn<ProjectSummary>[] => {
   const notesFor = (p: ProjectSummary): number => (query.data?.notes ?? []).filter((n) => n.links.includes(projectRecord(p.id))).length;
@@ -60,9 +61,12 @@ export function ProjectsRoute(): JSX.Element {
   return <Page testId="projects">
     <RouteHeader title="Projects" count={query.data === undefined ? undefined : `${query.data.projects.length} ${query.data.projects.length === 1 ? 'project' : 'projects'}`}
       primary={readOnly ? undefined : <Button variant="primary" disabled={creating !== undefined} onClick={() => setCreating({ title: '', summary: '' })}>New project…</Button>} />
+    <Toolbar label="Project filters">
+      <SearchBox label="Filter projects" value={filter} onChange={setFilter} />
+      <FilterChip group={{ label: 'Status', options: [...PROJECT_STATUSES], selected: statuses, onChange: setStatuses, optionLabel: statusLabel }} />
+    </Toolbar>
     <PageBody>
-      <div className="flex flex-col gap-2 px-4 py-2">
-        <Input aria-label="Filter projects" placeholder="Filter projects…" value={filter} onChange={(e) => setFilter(e.target.value)} className="max-w-xs" />
+      <div className="flex flex-col gap-2 px-4">
         {creating === undefined ? null : <form className="flex max-w-xl flex-col gap-2 rounded border border-line bg-raised p-2" aria-label="New project" onSubmit={(e) => { e.preventDefault(); void create(); }}>
           <Field label="Title"><Input autoFocus value={creating.title} maxLength={200} onChange={(e) => setCreating({ ...creating, title: e.target.value })} placeholder="Bench power supply rework" /></Field>
           <Field label="Summary" hint="Markdown"><Textarea rows={3} value={creating.summary} onChange={(e) => setCreating({ ...creating, summary: e.target.value })} /></Field>

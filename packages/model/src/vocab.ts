@@ -554,3 +554,20 @@ export function appendVocabEntry(
   ];
   return issues.length === 0 ? { ok: true, list: next } : { ok: false, issues };
 }
+
+/** Today's lists with a version's frozen entries laid over them by id (frozen wins; an entry it never named reads live). */
+export function overlayVocab(frozen: Vocab | undefined, live: Vocab | undefined): Vocab | undefined {
+  if (frozen === undefined) return live;
+  const out: Vocab = { ...(live ?? {}) };
+  for (const [listId, list] of Object.entries(frozen)) {
+    const now = live?.[listId];
+    if (now === undefined) {
+      out[listId] = list;
+      continue;
+    }
+    const mine = new Map(list.entries.map((e) => [e.id, e]));
+    const have = new Set(now.entries.map((e) => e.id));
+    out[listId] = { ...now, entries: [...now.entries.map((e) => mine.get(e.id) ?? e), ...list.entries.filter((e) => !have.has(e.id))] };
+  }
+  return out;
+}

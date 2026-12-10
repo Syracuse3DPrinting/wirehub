@@ -1,6 +1,6 @@
 ---
 name: wirehub-module
-description: Create or change a WireHub module package (modules/<id> in this repo, or a private module in its own repo) - scaffold from modules/example, write the manifest with defineModule, add extension points (catalog packs, setup, importers, exporters, part-number scheme, validation rules, integrations, panels, compare views, routes, auth providers, commit hook, documents, derived records, bench steps, settings), then either build it into the image (apps/studio/modules.config.ts) or ship it as a signed runtime code module (wirehub-module build, a store or an upload), choose a licence, test it, and run it. Load when asked to add a module, a domain module, a runtime/store code module, or any extension point.
+description: Create or change a WireHub module package (modules/<id> in this repo, or a private module in its own repo) - scaffold from modules/example, write the manifest with defineModule, add extension points (catalog packs, setup, importers, exporters, part-number scheme, validation rules, integrations, panels, compare views, routes, auth providers, commit hook, documents, derived records, bench steps, settings, costing), then either build it into the image (apps/studio/modules.config.ts) or ship it as a signed runtime code module (wirehub-module build, a store or an upload), choose a licence, test it, and run it. Load when asked to add a module, a domain module, a runtime/store code module, or any extension point.
 ---
 
 # Authoring a WireHub module
@@ -106,6 +106,7 @@ details"); `modules/example/src/index.ts` has one working instance of each. Quic
 | Derived files | `derived: [{ id, label, files, derive({ designs, db }) }]` | written to `data/derived/<module>/<file>` by the commit that changes their inputs |
 | Bench steps | `bench: { rules?, provider? }` | the shop's work instructions on the build sheet: `rules` is JSON (`{ id, phase: prep\|end\|assembly\|solder\|qa, when?: { connector, family, wire, stockFamily }, steps: [{ text, src, images?, tools?, checks? }] }`, every step needs a `src`), `provider` is a `BenchStepsProvider` (types in `@wirehub/model`); validated at start; `modules/example` shows both |
 | Art | `art: { connectors, bodyLayouts, drawing }` | parsed JSON of the pack's `art/` files (import with `with { type: 'json' }`); SVG faces go in `pack/depictions/<id>/`; formats and rules in `specs/drawing-language.md` §7 |
+| Cost conversion | `costing: { convert({ totals, design, db }) }` | API 1.8; turns a roll-up's per-currency totals into one figure `{ amount, currency, date, source }` (or `undefined`); the base holds no exchange rates (`docs/costing-modules.md`) |
 | Own tables | `migrations: { dir }` | Postgres backend only: `NNNN_<module_id>_<name>.sql` files applied into schema `mod_<id>` after the base's migrations; tables with `org_id` need forced RLS and an `org_isolation` policy (docs/modules.md, "Module tables") |
 
 Per-design data of your own goes under `CableDesign.extensions[<module id>]`; carry a `schema`

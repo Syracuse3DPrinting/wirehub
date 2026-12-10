@@ -1,7 +1,7 @@
 {
   "schemaVersion": 4,
   "id": "trs-to-2rca-y",
-  "label": "3.5 mm TRS → moulded Y → 2× RCA, stereo splitter",
+  "label": "3.5 mm TRS → molded Y → 2× RCA, stereo splitter",
   "productRef": "CBL-02001",
   "instances": {
     "connectors": [
@@ -48,7 +48,7 @@
         "id": "m1",
         "def": "overmold-y",
         "qty": 1,
-        "note": "the moulded Y the stem splits in"
+        "note": "the molded Y the stem splits in"
       }
     ],
     "breakouts": [
@@ -167,7 +167,7 @@
         "terminal": "left",
         "end": "a"
       },
-      "note": "left spliced onto the L leg in the mould"
+      "note": "left spliced onto the L leg in the mold"
     },
     {
       "a": {
@@ -180,7 +180,7 @@
         "terminal": "right",
         "end": "a"
       },
-      "note": "right spliced onto the R leg in the mould"
+      "note": "right spliced onto the R leg in the mold"
     },
     {
       "a": {
@@ -193,7 +193,7 @@
         "terminal": "shield",
         "end": "a"
       },
-      "note": "stem shield to each leg shield in the mould"
+      "note": "stem shield to each leg shield in the mold"
     },
     {
       "a": {
@@ -253,8 +253,8 @@
     }
   ],
   "notes": [
-    "TRS tip is left, ring is right, sleeve is ground; the ground is common to both legs in the mould.",
-    "The spare core of each leg is not connected in the mould."
+    "TRS tip is left, ring is right, sleeve is ground; the ground is common to both legs in the mold.",
+    "The spare core of each leg is not connected in the mold."
   ],
-  "src": "synthetic example: a stereo Y cable — one 3.5 mm TRS plug, a moulded breakout, and two RCA plugs, the same two-core stock on all three legs (the spare core of each leg is NC in the mould)"
+  "src": "synthetic example: a stereo Y cable — one 3.5 mm TRS plug, a molded breakout, and two RCA plugs, the same two-core stock on all three legs (the spare core of each leg is NC in the mold)"
 }

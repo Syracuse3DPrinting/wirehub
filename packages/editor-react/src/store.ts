@@ -25,6 +25,13 @@ import type { Finding } from './ui/Findings.tsx';
 import {
   addInstance,
   addJoint,
+  addPinBond,
+  addPinToBond,
+  bondText,
+  jointsToBond,
+  removePinBond,
+  removePinFromBond,
+  updatePinBond,
   cleanTags,
   describeJointMove,
   designInstances,
@@ -41,6 +48,10 @@ import {
   removeInstance,
   removeJoint,
   removeJoints,
+  ncPinsAt,
+  removedPinsAt,
+  setNcPins,
+  setRemovedPins,
   terminalKey,
   updateInstance,
   validateDesign,
@@ -195,6 +206,22 @@ export type EditorAction =
   | { type: 'delete-instances'; ids: string[] }
   | { type: 'add-joint'; a: TerminalRef; b: TerminalRef }
   | { type: 'delete-joint'; index: number }
+  /**
+   * Pin bonds (`ConnectorInstance.bonds`): pins of one connector that are one
+   * node, drawn as a labelled bus. `add-bond` bonds `pins` (merging any bond
+   * they touch, dropping the same-part joints inside it); `joints-to-bond` is
+   * the quick action that turns selected same-part joints into bonds.
+   */
+  | { type: 'add-bond'; instance: string; pins: string[]; label?: string }
+  | { type: 'add-bond-pin'; instance: string; index: number; pin: string }
+  | { type: 'remove-bond-pin'; instance: string; index: number; pin: string }
+  | { type: 'delete-bond'; instance: string; index: number }
+  | { type: 'update-bond'; instance: string; index: number; patch: { label?: string; note?: string } }
+  | { type: 'joints-to-bond'; indices: number[] }
+  /** Removed pins (`ConnectorInstance.removedPins`): the connector's pulled contacts set to `pins` (empty = none). */
+  | { type: 'set-removed-pins'; instance: string; pins: string[] }
+  /** Not-connected pins (`ConnectorInstance.ncPins`): left in the plug, crossed out on the drawing (empty = none). */
+  | { type: 'set-nc-pins'; instance: string; pins: string[] }
   /**
    * Re-pin: move one end of each of these joints to another terminal.
    * The joints keep their place in the list and their other end; their note
@@ -397,6 +424,7 @@ export function setCommitHook(hook: CommitHook | undefined): void {
 const EDIT_SLIPS: ReadonlySet<string> = new Set([
   'unknown-instance', 'unknown-terminal', 'unknown-pigtail', 'unknown-def', 'missing-end', 'unexpected-end',
   'self-joint', 'pad-unknown', 'through-invalid', 'unknown-attached-instance', 'subassembly-unknown-port',
+  'bond-too-few-pins', 'bond-pin-unknown', 'bond-pin-duplicate',
 ]);
 
 const issueKeyOf = (i: Issue): string => `${i.code}\u0000${i.where ?? ''}\u0000${i.message}`;
@@ -918,6 +946,62 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       return committed.design !== state.design ? { ...committed, selection: undefined } : committed;
     }
 
+    case 'add-bond': {
+      if (state.design.instances.connectors.every((c) => c.id !== action.instance)) {
+        return reject(state, `bond rejected — no connector '${action.instance}'`);
+      }
+      if (new Set(action.pins).size < 2) return reject(state, 'bond rejected — pick two pins or more');
+      const next = addPinBond(state.design, action.instance, action.pins, action.label === undefined ? {} : { label: action.label });
+      return commit(state, next, `bond ${action.instance} ${[...action.pins].join(', ')}`);
+    }
+
+    case 'add-bond-pin':
+    case 'remove-bond-pin':
+    case 'delete-bond':
+    case 'update-bond': {
+      const bond = state.design.instances.connectors.find((c) => c.id === action.instance)?.bonds?.[action.index];
+      if (bond === undefined) return reject(state, `edit rejected — no bond ${action.index + 1} on '${action.instance}'`);
+      switch (action.type) {
+        case 'add-bond-pin':
+          return commit(state, addPinToBond(state.design, action.instance, action.index, action.pin), `bond ${action.instance} ${action.pin} into ${bondText(bond)}`);
+        case 'remove-bond-pin':
+          return commit(state, removePinFromBond(state.design, action.instance, action.index, action.pin), `unbond ${action.instance} ${action.pin} from ${bondText(bond)}`);
+        case 'delete-bond':
+          return commit(state, removePinBond(state.design, action.instance, action.index), `delete bond ${action.instance} ${bondText(bond)}`);
+        default:
+          return commit(state, updatePinBond(state.design, action.instance, action.index, action.patch), `edit bond ${action.instance} ${bondText(bond)}`);
+      }
+    }
+
+    case 'set-removed-pins': {
+      if (state.design.instances.connectors.every((c) => c.id !== action.instance)) {
+        return reject(state, `edit rejected — no connector '${action.instance}'`);
+      }
+      const before = removedPinsAt(state.design, action.instance);
+      const after = [...new Set(action.pins)];
+      if (before.length === after.length && after.every((p) => before.includes(p))) return state;
+      const next = setRemovedPins(state.design, action.instance, after);
+      return commit(state, next, after.length === 0 ? `put back every pin of ${action.instance}` : `remove pins ${action.instance} ${[...after].sort().join(', ')}`);
+    }
+
+    case 'set-nc-pins': {
+      if (state.design.instances.connectors.every((c) => c.id !== action.instance)) {
+        return reject(state, `edit rejected — no connector '${action.instance}'`);
+      }
+      const before = ncPinsAt(state.design, action.instance);
+      const after = [...new Set(action.pins)];
+      if (before.length === after.length && after.every((p) => before.includes(p))) return state;
+      const next = setNcPins(state.design, action.instance, after);
+      return commit(state, next, after.length === 0 ? `clear not-connected pins of ${action.instance}` : `not connected ${action.instance} ${[...after].sort().join(', ')}`);
+    }
+
+    case 'joints-to-bond': {
+      const next = jointsToBond(state.design, state.db, action.indices);
+      if (next === state.design) return reject(state, 'convert rejected — none of those joints joins two pins of one connector');
+      const committed = commit(state, next, `bond ${action.indices.length} same-part joints`);
+      return committed.design !== state.design ? { ...committed, selection: undefined } : committed;
+    }
+
     case 'update-instance': {
       if (findInstance(state.design, action.id) === undefined) {
         return reject(state, `edit rejected — no instance '${action.id}'`);
@@ -974,16 +1058,16 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
     case 'apply-design': {
       // A panel's async replacement must not overwrite a draft that moved meanwhile.
       if (action.expectedDesign !== undefined && state.design !== action.expectedDesign) return state;
-      // breakout moulds are drawn nodes too
-      const moulds = (action.design.instances.breakouts ?? []).map((b) => b.id);
-      const ids = [...designInstances(action.design).map((i) => i.id), ...moulds];
+      // breakout molds are drawn nodes too
+      const molds = (action.design.instances.breakouts ?? []).map((b) => b.id);
+      const ids = [...designInstances(action.design).map((i) => i.id), ...molds];
       const missing = ids.filter((id) => state.positions[id] === undefined);
       let positions: Record<string, XY> | undefined;
       if (missing.length > 0) {
         const fresh = autoLayout(action.design, state.db, state.depictions).positions;
         positions = Object.fromEntries(ids.map((id) => [id, state.positions[id] ?? fresh[id] ?? { x: 0, y: 0 }]));
         // a part a breakout edit adds drops clear of what is already placed
-        if (moulds.some((id) => missing.includes(id)) && Object.keys(state.positions).length > 0) {
+        if (molds.some((id) => missing.includes(id)) && Object.keys(state.positions).length > 0) {
           for (const id of missing) positions[id] = vacantPosition(action.design, state.db, id, positions, state.depictions);
         }
       }

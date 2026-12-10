@@ -12,6 +12,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { handleWorkbenchRequest, type ApiRequest, type ApiResponse, type WorkbenchDeps } from '../server/api.ts';
 import { formatDesignJson, type DesignStore } from '../server/designs.ts';
 import { memoryDrawingStore } from '../server/drawings.ts';
+import { memoryLockStore } from '../server/locks/lock-store.ts';
 import { contentETag } from '../server/etag.ts';
 import { memoryVersionStore, type VersionListing } from '../server/versions.ts';
 import { withLoadedVersion } from './loaded-version.ts';
@@ -103,7 +104,8 @@ describe('the library and where used', () => {
     const library = await call('GET', `/api/assemblies?designs=${Y}`);
     expect(library.status).toBe(200);
     expect(library.body.working.map((d: CableDesign) => d.id)).toEqual([Y, LEAD]);
-    expect(library.body.versions).toEqual([expect.objectContaining({ designId: LEAD, rev: 0, released: true })]);
+    // saved is not released: release is its own step
+    expect(library.body.versions).toEqual([expect.objectContaining({ designId: LEAD, rev: 0, released: false })]);
     expect((await call('GET', '/api/assemblies?designs=../etc')).status).toBe(400);
   });
 
@@ -171,5 +173,31 @@ describe('documents and exports', () => {
     expect(sheet).toContain('build to the build sheet of dc-pigtail-lead');
     const bomSheet = text(await call('GET', `/api/designs/${Y}/documents/bom?format=html&explode=1`));
     expect(bomSheet).not.toContain('data-section="subassemblies"');
+  });
+
+  it('never edits a released parent unseen: a revision a released parent pins never unlocks, and a save skips a locked child', async () => {
+    // a save quotes the working copy it was made from
+    expect((await call('POST', `/api/designs/${Y}/versions`, { note: 'blind' }, {})).status).toBe(428);
+    const saved = await call('POST', `/api/designs/${Y}/versions`, { note: 'Y released' });
+    expect(saved.body.captured).toEqual([{ design: LEAD, rev: 0, auto: true }]);
+    // Y's revision is released (acknowledging that the lead's Rev 0 is not): the lead's Rev 0 is part of that release
+    expect((await call('POST', `/api/designs/${Y}/versions/${saved.body.version.rev}/release`, {})).status).toBe(409);
+    expect((await call('POST', `/api/designs/${Y}/versions/${saved.body.version.rev}/release`, { acknowledge: true })).status).toBe(200);
+    const refused = await call('POST', `/api/designs/${LEAD}/versions/0/unlock`, { reason: 'fix a label' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.issues).toEqual([expect.objectContaining({ code: 'pinned-by-released-parent', where: `${Y}@${saved.body.version.rev}` })]);
+    expect((await call('POST', `/api/designs/${LEAD}/versions/0/unlock`, { reason: 'fix a label', force: true })).status).toBe(409);
+    expect((await deps.versions!.read(LEAD, 0))!.unlocked).toBeUndefined();
+
+    // someone else is editing the lead: Y's next save pins the lead's last saved revision instead of saving their working copy
+    deps.locks = memoryLockStore();
+    deps.lockClock = () => 1_000;
+    await deps.locks.acquire(`design:${LEAD}`, { tabId: 'other-tab', clientId: 'other-client', name: 'Other person' }, 1_000);
+    await put({ ...loadDesign(LEAD), label: 'Lead, mid-edit' });
+    await put({ ...loadDesign(Y), label: 'Y, second' });
+    const second = await call('POST', `/api/designs/${Y}/versions`, { note: 'second' });
+    expect(second.status).toBe(201);
+    expect(second.body.captured).toEqual([{ design: LEAD, rev: 0, auto: false, lockedBy: 'Other person' }]);
+    expect(await deps.versions!.revisions(LEAD)).toEqual([0]);
   });
 });

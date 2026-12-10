@@ -145,6 +145,8 @@ export async function handleLockRequest(request: EditLockRequest, deps: EditLock
     return ok({ locks: locks.map((lock) => lockView(lock)), now: new Date(now).toISOString(), leaseMs: LEASE_MS });
   }
   if (method !== 'POST') return fail(405, `${method} is not something this address accepts.`, 'It answers POST.');
+  // a lease is for someone who may edit: a viewer neither takes nor keeps one (the login gate refuses it first)
+  if (request.user?.role === 'viewer') return fail(403, 'Edit locks are for editors and owners.', 'Nothing was changed. Ask an owner for the editor role.');
 
   const body = (typeof request.body === 'object' && request.body !== null ? request.body : {}) as Record<string, unknown>;
   const record = body['record'];

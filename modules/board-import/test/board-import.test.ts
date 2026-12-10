@@ -286,6 +286,19 @@ describe('Gerber set → board art', () => {
     expect(new TextDecoder().decode((await readZip(zip))[0]!.bytes)).toBe('deflated text, deflated text, deflated text');
   });
 
+  it('stops inflating a zip entry that unpacks past its header (a zip bomb)', async () => {
+    // 32 MB of zeros deflate to ~32 KB; the headers claim 1 KB
+    const packed = deflateRawSync(new Uint8Array(32 * 1024 * 1024));
+    const zip = writeZip([{ path: 'bomb.gbr', bytes: packed }]);
+    const view = new DataView(zip.buffer);
+    view.setUint16(8, 8, true);
+    view.setUint32(22, 1024, true);
+    const central = 30 + 'bomb.gbr'.length + packed.length;
+    view.setUint16(central + 10, 8, true);
+    view.setUint32(central + 24, 1024, true);
+    await expect(readZip(zip)).rejects.toThrow(/unpacks to more than the 1024 bytes/);
+  });
+
   it('renders top and bottom art over the KiCad import’s pads, every anchor on copper', async () => {
     const source = parseKicadPcb(kicadPcb(), 'synthetic-adapter.kicad_pcb');
     const { pcba } = deriveBoard(source, { sha256: SHA });

@@ -1,4 +1,4 @@
-/** Optional runtime module; installed and enabled explicitly by a deployment. */
+/** Built-in, switchable module: supplier lookups, inert until an owner enables a provider and enters its credentials. */
 import { defineModule } from '@wirehub/modules';
 import { importQuote, requirementsCsv } from './logic.ts';
 import { SUPPLIER_SETTINGS, supplierIntegration } from './server.ts';

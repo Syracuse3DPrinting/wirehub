@@ -1,24 +1,24 @@
 /**
- * Breakout moulds on the canvas.
+ * Breakout molds on the canvas.
  *
- * A breakout (`instances.breakouts`) is a point along the cable — a mould —
+ * A breakout (`instances.breakouts`) is a point along the cable — a mold —
  * where a trunk end meets its legs. It has no terminals of its own in the
- * model, so the canvas gives it a node of its own: a compact mould with one
+ * model, so the canvas gives it a node of its own: a compact mold with one
  * row per conductor of the trunk end. Each row has an **in** handle facing
- * the trunk and, when something leaves the mould on it, an **out** handle
+ * the trunk and, when something leaves the mold on it, an **out** handle
  * facing the legs:
  *
  * - a **through** conductor draws one unbroken run: trunk → in, a line
- *   straight across the mould, out → the same conductor on its leg;
- * - a **terminated** one ends inside the mould on a solder dot; the joints it
+ *   straight across the mold, out → the same conductor on its leg;
+ * - a **terminated** one ends inside the mold on a solder dot; the joints it
  *   is soldered with (to a housed jack, spliced onto a leg) leave from the
- *   mould's out handle instead of the trunk's face — which is where they are;
- * - an **NC** one is listed in the mould, cut back, with its reason.
+ *   mold's out handle instead of the trunk's face — which is where they are;
+ * - an **NC** one is listed in the mold, cut back, with its reason.
  *
  * Everything here is presentation: the canvas draws a *view* of the design
  * (`canvasDesign`) in which those runs are extra joints (appended after the
  * real ones, so every real joint keeps its index) and the terminated joints
- * are re-sourced to the mould. Nothing of it is ever written back.
+ * are re-sourced to the mold. Nothing of it is ever written back.
  */
 
 import {
@@ -44,10 +44,10 @@ import { bondFoldedPaths, conductorPaint } from '@wirehub/render-svg';
 
 import { connectorArt, dockCaption, dockedLayout, type ConnectorArt, type ConnectorArtLayout } from './connector-art.ts';
 
-/** The node kind a mould draws as. */
-export const MOULD_KIND = 'breakout' as const;
+/** The node kind a mold draws as. */
+export const MOLD_KIND = 'breakout' as const;
 
-export type MouldRow = {
+export type MoldRow = {
   /** the trunk terminal key (`w1:core-red.center@b`), or its pigtail's */
   key: string;
   /** short name: `red`, `red braid`, `drain`, `twist aud` */
@@ -66,13 +66,13 @@ export type MouldRow = {
 };
 
 /**
- * A connector the design houses in the mould (`BreakoutInstance.housed`,
- * — e.g. a female TRS inside the breakout): drawn as part of the mould itself, its opening
+ * A connector the design houses in the mold (`BreakoutInstance.housed`,
+ * — e.g. a female TRS inside the breakout): drawn as part of the mold itself, its opening
  * facing outward, never as a separate plug on a lead. `art`/`layout` are
  * absent only for a connector definition or family the canvas has no
- * drawing for; the mould still lists it, undrawn.
+ * drawing for; the mold still lists it, undrawn.
  */
-export interface MouldHoused {
+export interface MoldHoused {
   instanceId: string;
   def: string;
   /** `3.5 mm TRS jack (female)` */
@@ -82,30 +82,30 @@ export interface MouldHoused {
   layout?: ConnectorArtLayout;
 }
 
-export type MouldNodeData = {
-  kind: typeof MOULD_KIND;
+export type MoldNodeData = {
+  kind: typeof MOLD_KIND;
   instanceId: string;
   def: string;
   title: string;
   subtitle: string;
-  rows: MouldRow[];
+  rows: MoldRow[];
   /** the leg ends' own NC conductors, listed under the rows */
   legNotes: string[];
   missingDef: boolean;
-  /** connectors housed inside this mould — drawn here, not on a lead */
-  housed: MouldHoused[];
+  /** connectors housed inside this mold — drawn here, not on a lead */
+  housed: MoldHoused[];
 };
 
 const SHIELD_PAINT = '#7a8794';
 const DRAIN_PAINT = '#b08a4a';
 
-/** `bk1:in:w1:core-red.center@b` — the in handle of a mould row. */
-export function mouldHandle(breakout: string, side: 'in' | 'out', key: string): string {
+/** `bk1:in:w1:core-red.center@b` — the in handle of a mold row. */
+export function moldHandle(breakout: string, side: 'in' | 'out', key: string): string {
   return `${breakout}:${side}:${key}`;
 }
 
-/** The terminal ref the canvas view uses for a mould handle. */
-function mouldRef(breakout: string, side: 'in' | 'out', key: string): TerminalRef {
+/** The terminal ref the canvas view uses for a mold handle. */
+function moldRef(breakout: string, side: 'in' | 'out', key: string): TerminalRef {
   return { instance: breakout, terminal: `${side}:${key}` };
 }
 
@@ -120,7 +120,7 @@ function refText(ref: TerminalRef): string {
   return `${ref.instance} ${ref.terminal}`;
 }
 
-/** The trunk end a breakout sits on, and the design's other things about it, for one mould. */
+/** The trunk end a breakout sits on, and the design's other things about it, for one mold. */
 function trunkOf(design: CableDesign, breakout: BreakoutInstance) {
   return design.instances.segments.find((s) => s.id === breakout.trunk.segment);
 }
@@ -128,10 +128,10 @@ function trunkOf(design: CableDesign, breakout: BreakoutInstance) {
 /**
  * The connectors `breakout.housed` names, drawn as themselves (their own
  * body's art — a female jack for a female definition),
- * facing right: out of the mould, the same way the legs run.
+ * facing right: out of the mold, the same way the legs run.
  */
-function housedOf(design: CableDesign, db: Db, breakout: BreakoutInstance): MouldHoused[] {
-  return (breakout.housed ?? []).map((id): MouldHoused => {
+function housedOf(design: CableDesign, db: Db, breakout: BreakoutInstance): MoldHoused[] {
+  return (breakout.housed ?? []).map((id): MoldHoused => {
     const instance = design.instances.connectors.find((c) => c.id === id);
     const def = instance === undefined ? undefined : findConnector(db, instance.def);
     const label = def?.label ?? instance?.def ?? id;
@@ -145,14 +145,14 @@ function housedOf(design: CableDesign, db: Db, breakout: BreakoutInstance): Moul
   });
 }
 
-/** The node data of every mould. */
-export function mouldNodes(design: CableDesign, db: Db): { id: string; data: MouldNodeData }[] {
+/** The node data of every mold. */
+export function moldNodes(design: CableDesign, db: Db): { id: string; data: MoldNodeData }[] {
   const fates = breakoutFates(design, db);
   return breakoutsOf(design).map((breakout) => {
     const trunk = trunkOf(design, breakout);
     const wire = trunk === undefined ? undefined : findWire(db, trunk.def);
     const end = breakout.trunk.end;
-    const rows: MouldRow[] = [];
+    const rows: MoldRow[] = [];
     const landings = (key: string): TerminalRef[] =>
       design.joints.flatMap((j) => (terminalKey(j.a) === key ? [j.b] : terminalKey(j.b) === key ? [j.a] : []));
     if (trunk !== undefined && wire !== undefined) {
@@ -167,7 +167,7 @@ export function mouldNodes(design: CableDesign, db: Db): { id: string; data: Mou
         const key = terminalKey({ instance: trunk.id, terminal: path, end });
         const fate = fates.get(key);
         const element = wire.structure && findElement(wire, path);
-        const role: MouldRow['role'] =
+        const role: MoldRow['role'] =
           element?.kind === 'shield' ? 'shield' : element?.kind === 'conductor' && element.bare === true ? 'drain' : 'conductor';
         // a conductor's theme token when it has one (black reads on the dark theme too)
         const name = (element as ConductorElement | undefined)?.color?.toLowerCase();
@@ -180,17 +180,17 @@ export function mouldNodes(design: CableDesign, db: Db): { id: string; data: Mou
                 ? conductorPaint(undefined)
                 : `var(--cond-${name}, ${conductorPaint(name)})`;
         const kind = fate?.fate ?? 'nc';
-        const row: MouldRow = { key, label: shortName(path), fate: kind, role, color };
+        const row: MoldRow = { key, label: shortName(path), fate: kind, role, color };
         if (kind === 'through') {
-          row.inHandle = mouldHandle(breakout.id, 'in', key);
-          row.outHandle = mouldHandle(breakout.id, 'out', key);
+          row.inHandle = moldHandle(breakout.id, 'in', key);
+          row.outHandle = moldHandle(breakout.id, 'out', key);
           if (fate?.peer !== undefined) row.detail = `→ ${fate.peer.instance}`;
         } else if (kind === 'terminated') {
-          row.inHandle = mouldHandle(breakout.id, 'in', key);
+          row.inHandle = moldHandle(breakout.id, 'in', key);
           const own = landings(key);
           const tail = twisted.get(path);
           if (own.length > 0) {
-            row.outHandle = mouldHandle(breakout.id, 'out', key);
+            row.outHandle = moldHandle(breakout.id, 'out', key);
             row.detail = `→ ${own.map(refText).join(', ')}`;
           } else if (tail !== undefined) row.detail = `twist ${tail}`;
         } else if (fate?.reason !== undefined) row.reason = fate.reason;
@@ -206,7 +206,7 @@ export function mouldNodes(design: CableDesign, db: Db): { id: string; data: Mou
           fate: 'terminated',
           role: 'pigtail',
           color: SHIELD_PAINT,
-          ...(own.length > 0 ? { outHandle: mouldHandle(breakout.id, 'out', key), detail: `→ ${own.map(refText).join(', ')}` } : {}),
+          ...(own.length > 0 ? { outHandle: moldHandle(breakout.id, 'out', key), detail: `→ ${own.map(refText).join(', ')}` } : {}),
         });
       }
     }
@@ -220,20 +220,20 @@ export function mouldNodes(design: CableDesign, db: Db): { id: string; data: Mou
         if (fate?.fate === 'nc') legNotes.push(`${seg.id} ${shortName(path)} NC${fate.reason === undefined ? '' : ` — ${fate.reason}`}`);
       }
     }
-    const mould = breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === breakout.mould);
-    const mouldDef = mould === undefined ? undefined : findMechanical(db, mould.def);
+    const mold = breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === breakout.mould);
+    const moldDef = mold === undefined ? undefined : findMechanical(db, mold.def);
     const count = (fate: BreakoutFate): number => rows.filter((row) => row.fate === fate && row.role !== 'pigtail').length;
     return {
       id: breakout.id,
       data: {
-        kind: MOULD_KIND,
+        kind: MOLD_KIND,
         instanceId: breakout.id,
-        def: mould?.def ?? 'breakout',
-        title: mouldDef?.label ?? breakout.role ?? 'Breakout mould',
+        def: mold?.def ?? 'breakout',
+        title: moldDef?.label ?? breakout.role ?? 'Breakout mold',
         subtitle: `${count('through')} through · ${count('terminated')} terminated · ${count('nc')} NC`,
         rows,
         legNotes,
-        missingDef: mould !== undefined && mouldDef === undefined,
+        missingDef: mold !== undefined && moldDef === undefined,
         housed: housedOf(design, db, breakout),
       },
     };
@@ -251,12 +251,12 @@ function findElement(wire: NonNullable<ReturnType<typeof findWire>>, path: strin
   return found;
 }
 
-/** The canvas view of a design: moulds wired in, real joints at their own indices. */
+/** The canvas view of a design: molds wired in, real joints at their own indices. */
 export interface CanvasView {
   design: CableDesign;
-  /** a canvas terminal key → the design terminal it stands for (a mould handle → its trunk terminal) */
+  /** a canvas terminal key → the design terminal it stands for (a mold handle → its trunk terminal) */
   origin: ReadonlyMap<string, TerminalRef>;
-  /** joints from this index on are the mould's own runs, not solder joints */
+  /** joints from this index on are the mold's own runs, not solder joints */
   virtualFrom: number;
 }
 
@@ -282,8 +282,8 @@ export function canvasView(design: CableDesign, db: Db): CanvasView {
       const key = terminalKey(ref);
       const fate = fates.get(key);
       if (fate === undefined || fate.fate === 'nc' || folded.has(path)) continue;
-      const inRef = mouldRef(breakout.id, 'in', key);
-      const outRef = mouldRef(breakout.id, 'out', key);
+      const inRef = moldRef(breakout.id, 'in', key);
+      const outRef = moldRef(breakout.id, 'out', key);
       origin.set(terminalKey(inRef), ref);
       origin.set(terminalKey(outRef), ref);
       virtual.push({ a: ref, b: inRef });
@@ -293,12 +293,12 @@ export function canvasView(design: CableDesign, db: Db): CanvasView {
     for (const p of trunk.pigtails ?? []) {
       if (p.end !== end) continue;
       const key = pigtailKey(trunk.id, p);
-      const outRef = mouldRef(breakout.id, 'out', key);
+      const outRef = moldRef(breakout.id, 'out', key);
       origin.set(terminalKey(outRef), { instance: trunk.id, terminal: `pigtail:${p.id}`, end });
       outOf.set(key, outRef);
     }
   }
-  // the solder joints of a terminated conductor leave from the mould
+  // the solder joints of a terminated conductor leave from the mold
   const resource = (ref: TerminalRef): TerminalRef => outOf.get(terminalKey(ref)) ?? ref;
   const joints = design.joints.map((j) => {
     const a = resource(j.a);
@@ -313,7 +313,7 @@ export function canvasView(design: CableDesign, db: Db): CanvasView {
 }
 
 /**
- * The same view as the column ranking sees it: each mould a part of its own,
+ * The same view as the column ranking sees it: each mold a part of its own,
  * so it takes a column between its trunk and its legs.
  */
 export function rankView(view: CanvasView): CableDesign {
@@ -323,18 +323,18 @@ export function rankView(view: CanvasView): CableDesign {
     ...view.design,
     instances: {
       ...view.design.instances,
-      components: [...view.design.instances.components, ...breakouts.map((b) => ({ id: b.id, def: MOULD_KIND }))],
+      components: [...view.design.instances.components, ...breakouts.map((b) => ({ id: b.id, def: MOLD_KIND }))],
     },
   };
 }
 
-/** The ids of the design's moulds. */
-export function mouldIds(design: CableDesign): Set<string> {
+/** The ids of the design's molds. */
+export function moldIds(design: CableDesign): Set<string> {
   return new Set(breakoutsOf(design).map((b) => b.id));
 }
 
-/** Is this handle id a mould's? */
-export function isMouldHandle(design: CableDesign, handle: string): boolean {
+/** Is this handle id a mold's? */
+export function isMoldHandle(design: CableDesign, handle: string): boolean {
   const colon = handle.indexOf(':');
   const id = colon < 0 ? handle : handle.slice(0, colon);
   return breakoutsOf(design).some((b) => b.id === id) && pigtailIdOf(handle) === undefined;

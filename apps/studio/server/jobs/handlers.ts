@@ -13,6 +13,7 @@ import { parseWindow, runModelCacheJob, sourcesFromEnv, type ModelCacheJobOption
 import type { Notifier } from '../notify.ts';
 import type { JobHandlers } from './types.ts';
 import { backoffFromEnv, runWebhookJob } from '../webhooks/deliver.ts';
+import { webhookAllowPrivate } from '../webhooks/target-guard.ts';
 
 export interface BaseHandlerOptions {
   deps: WorkbenchDeps;
@@ -56,6 +57,7 @@ export function baseJobHandlers(options: BaseHandlerOptions): JobHandlers {
       jobs: () => options.deps.jobs,
       ...(options.deps.webhookFetch === undefined ? {} : { fetch: options.deps.webhookFetch }),
       backoffSeconds: () => backoffFromEnv(envNow()),
+      allowPrivate: () => webhookAllowPrivate(envNow()),
     });
   if (options.blobs !== undefined && options.orgId !== undefined) {
     const { blobs, orgId } = options;

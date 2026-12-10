@@ -58,9 +58,9 @@ describe('<LibraryTable> over the starter connectors', () => {
     const onPackFilterChange = vi.fn();
     const { rerender } = render(<LibraryTable kind="connectors" rows={rows} columns={libraryColumns('connectors')} query="" packFilter="automotive" onPackFilterChange={onPackFilterChange} onSelect={() => undefined} empty="No parts from this pack." />);
     expect(ids()).toEqual(['de9-male']);
-    expect(screen.getByRole('combobox', { name: 'Catalog pack' }).textContent).toContain('automotive');
+    expect(screen.getByRole('button', { name: /^Source/ }).textContent).toContain('automotive');
     rerender(<LibraryTable kind="components" rows={[]} columns={libraryColumns('components')} query="" packFilter="automotive" onPackFilterChange={onPackFilterChange} onSelect={() => undefined} empty="No parts from this pack." />);
-    expect(screen.getByRole('combobox', { name: 'Catalog pack' }).textContent).toContain('automotive');
+    expect(screen.getByRole('button', { name: /^Source/ }).textContent).toContain('automotive');
     expect(screen.getByText('No parts from this pack.')).not.toBeNull();
     expect(onPackFilterChange).not.toHaveBeenCalled();
   });
@@ -125,10 +125,10 @@ describe('<LibraryTable> over the starter connectors', () => {
     const rows = libraryRows('connectors', db.connectors as ConnectorDefinition[], [], { db, packs: { 'de9-male': { pack: 'sample', version: '1.0.0' } } });
     // beside a record the list keeps one control row: no source filter until one is set …
     const { rerender } = render(<LibraryTable kind="connectors" rows={rows} columns={libraryColumns('connectors')} query="" compact onSelect={() => {}} empty="-" />);
-    expect(screen.queryByRole('combobox', { name: 'Catalog pack' })).toBeNull();
+    expect(screen.queryByTitle('Filter by source')).toBeNull();
     // … and while one is set it stays there, so it can be cleared
     rerender(<LibraryTable kind="connectors" rows={rows} columns={libraryColumns('connectors')} query="" compact onSelect={() => {}} empty="-" packFilter="sample" onPackFilterChange={() => {}} />);
-    expect(screen.getByRole('combobox', { name: 'Catalog pack' })).toBeTruthy();
+    expect(screen.getByTitle('Filter by source')).toBeTruthy();
   });
 
   it('reports shown and total through onCount', () => {

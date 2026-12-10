@@ -50,6 +50,24 @@ export function convertAmount(amount: number, source: string | undefined, target
   return Number.isFinite(converted) ? converted : undefined;
 }
 
+/**
+ * The base's cost conversion (module API 1.8 `costing`): a roll-up's per-currency totals in the
+ * design's saved target currency at its saved snapshot. Nothing without a valid snapshot, or when a
+ * total's currency is unnamed or has no rate. Never fetches.
+ */
+export function convertTotals(totals: Readonly<Record<string, number>>, design: Pick<CableDesign, 'extensions'>): { amount: number; currency: string; date: string; source: string } | undefined {
+  const settings = settingsOf(design);
+  const entries = Object.entries(totals);
+  if (settings === undefined || entries.length === 0) return undefined;
+  let amount = 0;
+  for (const [code, value] of entries) {
+    const converted = convertAmount(value, code, settings.target, settings.snapshot);
+    if (converted === undefined) return undefined;
+    amount += converted;
+  }
+  return { amount: Math.round(amount * 100) / 100, currency: settings.target, date: settings.snapshot.date, source: settings.snapshot.source.slice(0, 200) };
+}
+
 function cell(value: unknown): string {
   let text = value === undefined ? '' : String(value);
   if (/^[\s]*[=+@-]/.test(text) || /^[\t\r\n]/.test(text)) text = `'${text}`;

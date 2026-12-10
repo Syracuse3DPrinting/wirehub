@@ -45,7 +45,7 @@ describe('a configured scheme', () => {
     expect(scheme.parse('j.007')).toBe('J.007');
     expect(scheme.suggest({ kind: 'connector', label: 'x' }, [{ pn: 'J.007', source: 'test' }])?.pn).toBe('J.008');
     expect(scheme.suggest({ kind: 'wire', label: 'x' }, [])).toBeUndefined();
-    expect(() => parsePrefixSchemeConfig({ prefixes: { gizmo: 'G' } })).toThrow(/not a part-number kind/);
+    expect(() => parsePrefixSchemeConfig({ prefixes: { 'Gizmo kind': 'G' } })).toThrow(/not a part-number kind/);
   });
 
   it('the catalog without a part-numbers.json uses the default scheme', () => {

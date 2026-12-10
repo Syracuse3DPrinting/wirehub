@@ -38,7 +38,7 @@ export function commitAuthor(user: StudioUser | undefined): GitIdentity {
 const VERBS: Readonly<Record<string, string>> = { POST: 'create', PUT: 'update', PATCH: 'update', DELETE: 'delete' };
 
 /** A last path segment that names what happened rather than a record. */
-const ACTIONS = new Set(['duplicate', 'rename', 'unlock', 'lock', 'branch', 'restore', 'publish', 'apply', 'reconsider', 'photo', 'anchors', 'entry-guides', 'upload']);
+const ACTIONS = new Set(['duplicate', 'rename', 'unlock', 'lock', 'branch', 'restore', 'publish', 'apply', 'reconsider', 'photo', 'anchors', 'entry-guides', 'upload', 'submit', 'approve', 'reject', 'release', 'target', 'fabricated', 'correction']);
 
 const KINDS: Readonly<Record<string, string>> = {
   designs: 'design',

@@ -79,7 +79,8 @@ describe('products', () => {
     const emptied = await handleWorkbenchRequest({ method: 'PUT', path: '/api/products', body: { products: [] }, headers: { 'if-match': current.headers?.ETag ?? '' } }, deps);
     expect(emptied.status).toBe(200);
     mount('/products');
-    const create = await screen.findByRole('button', { name: 'Create your first product' });
+    // with numbered designs in no product, the action groups them; else it starts an empty family
+    const create = await screen.findByRole('button', { name: /^(Create your first product|Group \d+ numbered designs? into a product…)$/ });
     fireEvent.click(create);
     expect(await screen.findByRole('textbox', { name: 'Product name' })).toBeTruthy();
   });

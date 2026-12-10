@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RecordCompare } from '../src/panels/RecordCompare.tsx';
 import type { RevisionsAdapter } from '../src/revisions.ts';
 import { diffRecords, libraryRecord } from '../src/record-diff.ts';
+import { choose } from './choose.ts';
 import { loadDbFromDisk } from './fixture.ts';
 
 const db = loadDbFromDisk();
@@ -33,7 +34,8 @@ describe('RecordCompare', () => {
     const [first, second] = db.components;
     render(<RecordCompare db={db} a={{ kind: 'components', id: first!.id }} onClose={vi.fn()} />);
     expect(screen.queryByRole('table')).toBeNull();
-    fireEvent.change(screen.getByLabelText('Compare with'), { target: { value: `components/${second!.id}` } });
+    // offered by name and part number, never by id
+    await choose('Compare with', `${second!.label}${second!.partNumber === undefined ? '' : ` · ${second!.partNumber}`}`);
     const table = await screen.findByRole('table', { name: 'Field differences' });
     const paths = within(table).getAllByRole('row').slice(1).map((r) => r.querySelector('code')!.textContent);
     expect(paths).toContain('id');
@@ -56,8 +58,8 @@ describe('RecordCompare', () => {
     const c = db.connectors[0]!;
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4"/></svg>';
     const revisions: RevisionsAdapter = {
-      list: async () => ({ ok: true, value: { kind: 'connectors', id: c.id, label: c.label, current: {}, revisions: [{ rev: 1, note: 'older', savedAt: '2026-10-05T00:00:00.000Z', hasArt: true }], external: [], whereUsed: { byRev: {}, unrecorded: [] }, etag: '' } }),
-      read: async () => ({ ok: true, value: { rev: 1, note: 'older', savedAt: '2026-10-05T00:00:00.000Z', record: { ...c, label: 'the old label' }, art: { view: 'mating-face', svg } } }),
+      list: async () => ({ ok: true, value: { kind: 'connectors', id: c.id, label: c.label, current: {}, revisions: [{ rev: 1, note: 'older', savedAt: '2026-10-05T00:00:00.000Z', savedBy: '', type: 'connector', id: c.id, hasArt: true, label: 'Rev 1-dev.1', labelKind: 'save', released: false, state: 'saved', tag: '' }], external: [], whereUsed: { byRev: {}, unrecorded: [] }, etag: '' } }),
+      read: async () => ({ ok: true, value: { format: 'wirehub/item-revision@1', type: 'connector', id: c.id, rev: 1, note: 'older', savedAt: '2026-10-05T00:00:00.000Z', savedBy: '', history: [], record: { ...c, label: 'the old label' }, art: { view: 'mating-face', svg } } }),
       save: async () => ({ ok: false, message: 'not here' }),
       nextNumber: async () => ({ ok: false, message: 'not here' }),
     };
@@ -66,7 +68,7 @@ describe('RecordCompare', () => {
     await vi.waitFor(() => expect(table.textContent).toContain('the old label'));
     fireEvent.click(screen.getByRole('tab', { name: '2D' }));
     const twoD = screen.getByTestId('compare-2d');
-    expect(within(twoD).getByAltText(`${c.id} rev 1`)).toBeTruthy();
+    expect(within(twoD).getByAltText(`${c.label}${c.partNumber === undefined ? '' : ` · ${c.partNumber}`} Rev 1-dev.1`)).toBeTruthy();
     expect(twoD.textContent).toContain('no drawn art');
   });
 });

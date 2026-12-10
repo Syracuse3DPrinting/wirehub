@@ -20,7 +20,7 @@ import { looksLikeZip, readXlsx } from './xlsx.ts';
 
 export { analyseCsv, importLibraryCsv, importLibraryText, slug } from './import.ts';
 export type { AnalyseOptions, Analysis, RowResult } from './import.ts';
-export { looksLikeZip, readXlsx, unzip, XlsxError } from './xlsx.ts';
+export { looksLikeZip, MAX_XLSX_CELLS, MAX_XLSX_COLUMNS, MAX_XLSX_ENTRIES, MAX_XLSX_ENTRY_BYTES, MAX_XLSX_ROWS, MAX_XLSX_TOTAL_BYTES, readXlsx, unzip, XlsxError } from './xlsx.ts';
 export { analyseConnections, importConnectionList, splitEnd } from './connections.ts';
 export type { ConnectionAnalysis, ConnectionOptions, ConnectionPart, ConnectionRow } from './connections.ts';
 export { parseCsv, toCsv } from './csv.ts';

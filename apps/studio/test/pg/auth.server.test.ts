@@ -131,6 +131,12 @@ describePg('auth on Postgres', () => {
     expect(accepted.status).toBe(200);
     expect((await call('/api/designs/de9-crossover', {}, viv)).status).toBe(200);
     expect((await call('/api/export', {}, viv)).status).toBe(403);
+    // another spelling of the same route is the same route to the gate (A4)
+    for (const path of ['/api/export/', '/api//export', '/api/./export', '/api/%65xport']) expect((await call(path, {}, viv)).status, path).toBe(403);
+    // a viewer takes no edit lock: it would shut an editor out of a record it cannot edit (A3)
+    const holder = { tabId: 'tab-viewer-1', clientId: 'client-viewer-1', name: 'Viv' };
+    expect((await post('/api/locks/acquire', { record: 'design:de9-crossover', holder }, viv)).status).toBe(403);
+    expect((await post('/api/locks/takeover', { record: 'design:de9-crossover', holder, force: true }, viv)).status).toBe(403);
     const write = await call('/api/vocab/families', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: 'Nope', src: 'x' }) }, viv);
     expect(write.status).toBe(403);
     expect((await pgPeople(pgh.db, orgId).personByEmail('viv@example.test'))?.role).toBe('viewer');

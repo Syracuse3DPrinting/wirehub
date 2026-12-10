@@ -109,7 +109,9 @@ export async function startWorker(options: WorkerOptions = {}, stopping: () => b
     if (beatTimer !== undefined) clearInterval(beatTimer);
     unfollow?.();
     await applying;
-    await boss?.stop({ graceful: true, timeout: 30_000 }).catch(() => undefined);
+    // 20 s: inside compose's 30 s stop_grace_period, with room to close the pools; a longer job is
+    // left running in pg-boss's eyes and marked interrupted by the next start's lease check
+    await boss?.stop({ graceful: true, timeout: 20_000 }).catch(() => undefined);
     await cache?.close().catch(() => undefined);
     await handle.close().catch(() => undefined);
   };

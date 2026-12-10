@@ -15,7 +15,8 @@
  * 4. The resulting tree is exploded through the codec and diffed against the
  *    rows the transaction started from; only what changed is written
  *    (entities renamed in place keep their uuid, §4.3; no no-op UPDATEs).
- *    Reference edges are rebuilt for every written record.
+ *    Reference edges are rebuilt for every written record, and the structure
+ *    lines of every parent the change can move (`structure.ts`).
  * 5. One `change_set` (written first, so the audit trigger names it), its
  *    `change` rows, `catalog_head.version + 1`, `NOTIFY studio_catalog`.
  * 6. COMMIT: deferred FKs are checked here — a deleted entity something
@@ -34,8 +35,11 @@ import type { BlobStore } from '../blobs.ts';
 import { CommitRefusedError, type ChangeSet, type CommitResult, type DerivedKind } from '../storage/change-set.ts';
 import { commitChangeSet, currentValue } from '../storage/unit-of-work.ts';
 import { inOrg, type Db, type Tx } from './db.ts';
+import { ensureObjects } from './blob-put.ts';
 import { blobObjectKey } from './keys.ts';
 import { referencesOf } from './refs.ts';
+import { refreshItemAttrs } from './item-attrs.ts';
+import { refreshLines, type CommitTouch } from './structure.ts';
 import { readRows } from './rows.ts';
 import { snapshotOf, type SnapshotCache } from './snapshot.ts';
 import { CatalogTree, treeWorkbenchDeps } from './tree.ts';
@@ -68,13 +72,13 @@ async function actorOf(tx: Tx, orgId: string, set: ChangeSet): Promise<{ id: str
 }
 
 /** Put every byte payload of the set in the blob store, before the transaction (§5.2). */
-export async function uploadChangeBlobs(set: ChangeSet, orgId: string, blobs: BlobStore | undefined, verify: boolean): Promise<void> {
-  const seen = new Set<string>();
+export async function uploadChangeBlobs(set: ChangeSet, orgId: string, blobs: BlobStore | undefined, verify: boolean): Promise<Map<string, Uint8Array>> {
+  const seen = new Map<string, Uint8Array>();
   for (const change of set.changes) {
     if (change.bytes === undefined) continue;
     const sha = sha256Hex(change.bytes);
     if (seen.has(sha)) continue;
-    seen.add(sha);
+    seen.set(sha, change.bytes);
     if (blobs === undefined) throw new CommitRefusedError(503, 'This hub has no blob store for uploaded files.', 'Set WIREHUB_BLOBS (s3 or fs:<dir>) and restart.');
     const key = blobObjectKey(orgId, sha);
     if (await blobs.has(key)) continue;
@@ -87,13 +91,14 @@ export async function uploadChangeBlobs(set: ChangeSet, orgId: string, blobs: Bl
       }
     }
   }
+  return seen;
 }
 
 export function pgCommit(options: PgCommitOptions): (set: ChangeSet, derive: ReadonlySet<DerivedKind>) => Promise<CommitResult> {
   return async (set, derive) => {
     const { db, cache } = options;
     const orgId = cache.orgId;
-    await uploadChangeBlobs(set, orgId, options.blobs, options.verify !== false);
+    const uploaded = await uploadChangeBlobs(set, orgId, options.blobs, options.verify !== false);
     let committed: { version: string; rows: CatalogRows } | undefined;
     let result: CommitResult;
     try {
@@ -127,7 +132,15 @@ export function pgCommit(options: PgCommitOptions): (set: ChangeSet, derive: Rea
           await sql`SELECT set_config('studio.change_set_id', ${changeSet}, true)`.execute(tx);
 
           const renames = designRenames(set);
-          const touched = await writeDiff(tx, orgId, base.rows, rows, renames, actor.id, version);
+          const touched = await writeDiff(tx, orgId, base.rows, rows, renames, actor.id, version, new Set(uploaded.keys()));
+          // the structure lines the change can move (0041; `structure.ts`)
+          await refreshLines(tx, orgId, tree.catalog, touched.touch, head.version, version);
+          // the attribute index of every written record (0042; `item-attrs.ts`)
+          await refreshItemAttrs(tx, orgId, touched.written, head.version, version);
+          // the inventory, unit tests and offers naming a renamed design follow it in this transaction
+          // (`inventory/design-ids.ts`): a crash can never leave them on the old id
+          for (const [from, to] of renames) await sql`SELECT studio.inv_rename_design(${from}, ${to})`.execute(tx);
+          if (renames.size > 0) await sql`SELECT pg_notify('studio_inventory', ${JSON.stringify({ org: orgId })})`.execute(tx);
           // the derived docs are computed over this version's inputs, changed or not (§4.4)
           if (applied.derived.includes('tags')) await sql`UPDATE studio.derived_doc SET inputs_version = ${version}::bigint WHERE derived_kind = 'tags'`.execute(tx);
           if (applied.derived.includes('module')) await sql`UPDATE studio.derived_doc SET inputs_version = ${version}::bigint WHERE derived_kind = 'module'`.execute(tx);
@@ -144,6 +157,11 @@ export function pgCommit(options: PgCommitOptions): (set: ChangeSet, derive: Rea
     }
     // the next request reads the committed version without reloading it
     if (committed !== undefined) cache.prime(snapshotOf(committed.version, committed.rows));
+    // the upload skipped an object that was there (HEAD) — an orphan GC may have deleted since,
+    // holding its row: now that the rows name it, GC leaves it alone, so put back any that went
+    if (options.blobs !== undefined && uploaded.size > 0) {
+      await ensureObjects(db, orgId, options.blobs, [...uploaded].map(([sha256, bytes]) => ({ sha256, bytes, contentType: 'application/octet-stream' })));
+    }
     return result;
   };
 }
@@ -231,7 +249,8 @@ async function writeDiff(
   renames: ReadonlyMap<string, string>,
   actorId: string | null,
   version: string,
-): Promise<{ derivedPaths: string[] }> {
+  uploaded: ReadonlySet<string> = new Set(),
+): Promise<{ derivedPaths: string[]; touch: CommitTouch; written: { id: string; collection: string; body: string }[] }> {
   const org = orgId;
   // renames first: the entity keeps its uuid, so revisions, edges and history follow it (§4.3)
   const afterEntities = new Set(entitiesOf(after).map((e) => key(e.kind, e.slug)));
@@ -282,6 +301,9 @@ async function writeDiff(
   for (const r of working.removed) await sql`DELETE FROM studio.design_working WHERE design_id = ${idOf('design', r.design)}::uuid`.execute(tx);
   const revisions = diffBy(before.revisions, after.revisions, (r) => key(r.design, r.rev), (a, b) => a.body === b.body);
   for (const r of revisions.removed) await sql`DELETE FROM studio.design_revision WHERE design_id = ${idOf('design', r.design)}::uuid AND rev = ${r.rev}`.execute(tx);
+  const itemRevisions = diffBy(before.itemRevisions, after.itemRevisions, (r) => key(r.kind, r.item, r.rev), (a, b) => a.body === b.body);
+  // the guard (0040) refuses this: saved item revisions are never removed (refuseAppendOnlyRewrites says so first)
+  for (const r of itemRevisions.removed) await sql`DELETE FROM studio.item_revision WHERE item_id = ${idOf(r.kind, r.item)}::uuid AND rev = ${r.rev}`.execute(tx);
   const records = diffBy(before.records, after.records, (r) => key(r.kind, r.slug, r.collection), (a, b) => a.body === b.body && a.ord === b.ord);
   for (const r of records.removed) {
     await sql`DELETE FROM studio.record WHERE entity_id = ${idOf(r.kind, r.slug)}::uuid AND collection = ${r.collection}`.execute(tx);
@@ -293,14 +315,25 @@ async function writeDiff(
   const assets = diffBy(before.assets, after.assets, (r) => r.sha256, (a, b) => a.mime === b.mime && a.originalName === b.originalName && a.src === b.src);
   for (const r of assets.removed) await sql`DELETE FROM studio.asset WHERE sha256 = ${r.sha256}`.execute(tx);
 
-  // bytes: every blob the new rows name and the old did not (already uploaded before BEGIN)
+  // bytes: every blob the new rows name and the old did not, and every blob this set uploaded
+  // (before BEGIN). A record reference makes the row a stored *record* blob under the record key:
+  // a derived blob with the same bytes (a render identical to an upload) is promoted, else GC
+  // would expire it as derived and sweep the record-key object as one no row names (B1). The
+  // upsert also takes the row's lock, so it waits for a GC deletion of the row in progress
+  // (gc.ts) and then inserts it again; the object is re-checked after COMMIT (pgCommit).
   const knownBlobs = new Set(before.blobs.map((b) => b.sha256));
   for (const b of after.blobs) {
-    if (knownBlobs.has(b.sha256)) continue;
+    if (knownBlobs.has(b.sha256) && !uploaded.has(b.sha256)) continue;
     await sql`
       INSERT INTO studio.blob (org_id, sha256, size, media_type, class, object_key, state)
       VALUES (${org}::uuid, ${b.sha256}, ${b.size}, ${b.mediaType}, 'record', ${blobObjectKey(org, b.sha256)}, 'stored')
-      ON CONFLICT (org_id, sha256) DO UPDATE SET state = 'stored', orphaned_at = NULL`.execute(tx);
+      ON CONFLICT (org_id, sha256) DO UPDATE SET state = 'stored', orphaned_at = NULL, class = 'record', object_key = EXCLUDED.object_key,
+        media_type = CASE WHEN studio.blob.class = 'record' THEN studio.blob.media_type ELSE EXCLUDED.media_type END,
+        -- bytes new at the record key (a promoted derived blob) are new to the backup: the watch marks
+        -- a record blob by created_at against the mirror runs (gc.ts), and none has copied this key yet
+        created_at = CASE WHEN studio.blob.class = 'record' AND studio.blob.object_key = EXCLUDED.object_key THEN studio.blob.created_at ELSE now() END,
+        backed_up_at = CASE WHEN studio.blob.class = 'record' AND studio.blob.object_key = EXCLUDED.object_key THEN studio.blob.backed_up_at ELSE NULL END
+      WHERE studio.blob.state <> 'stored' OR studio.blob.class <> 'record' OR studio.blob.object_key <> EXCLUDED.object_key`.execute(tx);
   }
 
   // records, and their reference edges
@@ -373,6 +406,14 @@ async function writeDiff(
     await sql`UPDATE studio.design_revision SET body = ${r.body}::json, updated_by = ${actorId}::uuid
                WHERE design_id = ${idOf('design', r.design)}::uuid AND rev = ${r.rev} AND body::text IS DISTINCT FROM ${r.body}`.execute(tx);
   }
+  for (const r of itemRevisions.added) {
+    await sql`INSERT INTO studio.item_revision (org_id, item_id, rev, body, created_by)
+              VALUES (${org}::uuid, ${idOf(r.kind, r.item)}::uuid, ${r.rev}, ${r.body}::json, ${actorId}::uuid)`.execute(tx);
+  }
+  for (const r of itemRevisions.changed) {
+    await sql`UPDATE studio.item_revision SET body = ${r.body}::json
+               WHERE item_id = ${idOf(r.kind, r.item)}::uuid AND rev = ${r.rev} AND body::text IS DISTINCT FROM ${r.body}`.execute(tx);
+  }
   for (const r of [...working.added, ...working.changed]) {
     await sql`INSERT INTO studio.design_working (org_id, design_id, body) VALUES (${org}::uuid, ${idOf('design', r.design)}::uuid, ${r.body}::json)
               ON CONFLICT (design_id) DO UPDATE SET body = EXCLUDED.body WHERE studio.design_working.body::text IS DISTINCT FROM EXCLUDED.body::text`.execute(tx);
@@ -427,7 +468,13 @@ async function writeDiff(
     await sql`UPDATE studio.model_link SET entity_id = NULL WHERE entity_id = ${idOf(e.kind, e.slug)}::uuid`.execute(tx);
     await sql`DELETE FROM studio.entity WHERE id = ${idOf(e.kind, e.slug)}::uuid`.execute(tx);
   }
-  return { derivedPaths };
+  const touch: CommitTouch = {
+    records: [...records.added, ...records.changed, ...records.removed].filter((r) => r.collection === '').map((r) => ({ kind: r.kind, slug: r.slug })),
+    revisionsAdded: revisions.added.map((r) => ({ design: r.design, rev: r.rev })),
+    revisionsRemoved: revisions.removed.map((r) => ({ design: r.design, rev: r.rev })),
+    newEntityIds,
+  };
+  return { derivedPaths, touch, written };
 }
 
 /** Record kinds whose changes carry bytes: their "before" is not kept (the blob store has the bytes). */

@@ -17,6 +17,7 @@ import {
   placedDesignIds,
   subassemblyParents,
   versionSummary,
+  isReleased,
   withAssemblies,
   type AssemblyLibrary,
   type AssemblyVersion,
@@ -41,8 +42,8 @@ export interface AssemblyDeps {
 
 /**
  * The library the designs `roots` reach: each one's working copy and saved
- * versions, then the designs those place, and so on. A version is released
- * when it is approved (approvals on) or saved (approvals off).
+ * versions, then the designs those place, and so on. Released is `isReleased`
+ * (@wirehub/model): a recorded release or an approval (older versions: their old rule).
  */
 export async function assemblyLibrary(deps: AssemblyDeps, roots: readonly string[]): Promise<AssemblyLibrary> {
   const approvals = (await approvalPolicy(deps.docs)).enabled;
@@ -66,7 +67,7 @@ export async function assemblyLibrary(deps: AssemblyDeps, roots: readonly string
       versions.push({
         designId: id,
         rev,
-        released: approvals ? summary.approval?.state === 'approved' : true,
+        released: isReleased(summary, approvals),
         design: { ...file.design, id },
         definitions: file.definitions,
       });

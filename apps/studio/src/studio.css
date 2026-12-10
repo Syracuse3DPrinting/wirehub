@@ -88,7 +88,7 @@ body,
 :is(.cs-module-panel, .cs-module-route) :where(legend) { padding-inline: 4px; font-weight: 600; }
 :is(.cs-module-panel, .cs-module-route) :where(th, td) { padding: 4px 12px 4px 0; text-align: left; border-bottom: 1px solid var(--line); }
 :is(.cs-module-panel, .cs-module-route, [data-testid='settings'], .cs-import-dialog) :is(button, a, input, select, textarea):focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 .cs-import-dialog { overflow-wrap: anywhere; min-width: 0; max-height: calc(100dvh - 5rem); overflow-y: auto; }
@@ -157,7 +157,7 @@ body,
 .cs-navigation-account { flex-shrink: 0; padding: 5px 4px 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .cs-mobile-nav-item { display: flex; align-items: center; gap: 10px; margin: 3px 0; padding: 10px; border-radius: 5px; color: var(--ink); text-decoration: none; }
 .cs-home-mark { width: 30px; }
-:is(.cs-nav-item, .cs-mobile-nav-item, .cs-home-mark, header a):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+:is(.cs-nav-item, .cs-mobile-nav-item, .cs-home-mark, header a):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 @media (max-width:639px) { .cs-navigation-rail { display:none; } }
 
 /* Native route actions should retain button affordances outside the editor. */
@@ -165,4 +165,4 @@ main :where(button.underline) { padding: 5px 9px; min-height: 28px; border: 1px 
 main :where(button.underline):hover:not(:disabled) { background: var(--hover); border-color: var(--accent); }
 main :where(button.underline):disabled { opacity: .55; cursor: default; }
 main :where(a.underline) { color: var(--accent); text-underline-offset: 3px; }
-main :where(button, a, input, select, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main :where(button, a, input, select, textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

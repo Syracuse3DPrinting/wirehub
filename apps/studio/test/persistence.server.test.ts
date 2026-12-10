@@ -12,13 +12,12 @@
 
 import { loadDb, loadDesign } from '@wirehub/catalog';
 import type { CableDesign, Db } from '@wirehub/model';
-import type { PersistenceAdapter } from '@wirehub/editor-react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handleWorkbenchRequest, type WorkbenchDeps } from '../server/api.ts';
 import { formatDesignJson, type DesignStore } from '../server/designs.ts';
 import { cableListEntry } from '../src/cable-list.ts';
-import { workbenchPersistence } from '../src/persistence.browser.ts';
+import { workbenchPersistence, type WorkbenchPersistence } from '../src/persistence.browser.ts';
 
 const db: Db = loadDb();
 const REAL: CableDesign = loadDesign('de9-terminal-board');
@@ -67,7 +66,14 @@ function serve(): void {
   }) as typeof fetch;
 }
 
-let adapter: PersistenceAdapter;
+let adapter: WorkbenchPersistence;
+
+/** what the editor does when it seeds a draft from a read: that read's version becomes the save base */
+async function open(id: string): ReturnType<WorkbenchPersistence['load']> {
+  const loaded = await adapter.load(id);
+  if (loaded.ok && loaded.etag !== undefined) adapter.adopt(id, loaded.etag);
+  return loaded;
+}
 
 beforeEach(async () => {
   files = new Map([[REAL.id, formatDesignJson(REAL)]]);
@@ -96,7 +102,7 @@ describe('the studio adapter over the studio API', () => {
   });
 
   it('saves, and the stored bytes carry the catalog formatting', async () => {
-    await adapter.load(REAL.id);
+    await open(REAL.id);
     const result = await adapter.save({ ...structuredClone(REAL), label: 'edited' });
     expect(result.ok).toBe(true);
     expect(files.get(REAL.id)?.endsWith('}\n')).toBe(true);
@@ -108,7 +114,7 @@ describe('the studio adapter over the studio API', () => {
     // two parts under one id: the kind of problem a save still refuses (an unknown part only is a finding)
     broken.instances.pcbas.push({ id: REAL.instances.connectors[0]!.id, def: 'no-such-board' });
 
-    await adapter.load(REAL.id);
+    await open(REAL.id);
     const result = await adapter.save(broken);
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -160,8 +166,8 @@ describe('the studio adapter over the studio API', () => {
 
 /* ------------------------------------------------------------------ *
  * The stale-write guard:
- * the adapter remembers the version a `load` (or a prior `save`) answered
- * with, and sends it back as `If-Match`. A save that would silently overwrite
+ * the adapter sends back as `If-Match` the version the draft was seeded from
+ * (`adopt`, after a `load`) or a prior `save` answered with. A save that would silently overwrite
  * a change made elsewhere comes back 409, nothing written, and marked with
  * `issues[0].code === 'stale-write'` so `studio-context.tsx` can tell it apart
  * from a validator refusal without parsing English.
@@ -169,7 +175,7 @@ describe('the studio adapter over the studio API', () => {
 
 describe('the stale-write guard', () => {
   it('sends the version it loaded back as If-Match, and a stale save is refused with 409', async () => {
-    const loaded = await adapter.load(REAL.id);
+    const loaded = await open(REAL.id);
     expect(loaded.ok).toBe(true);
 
     // someone else (another tab, the other owner) saves first
@@ -184,7 +190,7 @@ describe('the stale-write guard', () => {
   });
 
   it('succeeds when nothing changed since load, and the id stays writable afterwards', async () => {
-    await adapter.load(REAL.id);
+    await open(REAL.id);
     const result = await adapter.save({ ...structuredClone(REAL), label: 'fresh edit' });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -194,6 +200,20 @@ describe('the stale-write guard', () => {
     // row (no reload in between) is still "the version I have" and succeeds
     const again = await adapter.save({ ...result.value, label: 'fresh edit, again' });
     expect(again.ok).toBe(true);
+  });
+
+  it('a later read (a background refetch) never moves the save base: the old draft is refused, not saved over', async () => {
+    await open(REAL.id);
+    files.set(REAL.id, formatDesignJson({ ...structuredClone(REAL), label: 'saved elsewhere' }));
+    // window focus / a live event refetches; the editor still holds the draft made from the first read
+    const refetched = await adapter.load(REAL.id);
+    expect(refetched.ok && refetched.value.label).toBe('saved elsewhere');
+
+    const result = await adapter.save({ ...structuredClone(REAL), label: 'my edit' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.issues?.some((issue) => issue.code === 'stale-write')).toBe(true);
+    expect((JSON.parse(files.get(REAL.id) as string) as CableDesign).label).toBe('saved elsewhere');
   });
 
   it('refuses a save the adapter never loaded a version for (428) — nothing to overwrite blind', async () => {
