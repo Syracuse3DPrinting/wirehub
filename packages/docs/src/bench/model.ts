@@ -468,11 +468,16 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
  * joints and through non-trunk segments. An instance reached from both sides
  * is left out.
  *
- * A part at the far end of a run of its own (a third housing on a lead out of
- * the first) is placed by its own position, the end of the run it is on
- * (`assemblySides`: `a` the source side, `b` the destination side), not by
- * where that run starts. A part its runs do not place on one side keeps the
- * side its run starts at.
+ * A part at the far end of a run that lands on parts at both ends (a third
+ * housing on a run out of the first housing's own cavities) is placed by its
+ * own position, the end of the run it is on (`assemblySides`: `a` the source
+ * side, `b` the destination side), not by where that run starts. A part its
+ * runs do not place on one side keeps the side its run starts at.
+ *
+ * A part on a lead that is jointed onto the cable itself (a lead spliced onto
+ * another run's conductors, a leg out of a breakout) stays at the end where
+ * that lead meets the cable: the splice is made there and the lead is built
+ * there, whichever of its own ends carries the part.
  */
 export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
   const trunk = trunkSegment(design, db)?.id;
@@ -515,8 +520,9 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
   const b = reach(seeds.b, true);
   const atEnd = new Set([...reach(seeds.a, false), ...reach(seeds.b, false)]);
   const own = assemblySides(design);
+  const onLead = leadParts(design, segments);
   const place = (id: string, side: EndSide): void => {
-    const mine = atEnd.has(id) || segments.has(id) ? undefined : ownSide(id, own, adjacency, segments);
+    const mine = atEnd.has(id) || segments.has(id) ? undefined : ownSide(id, own, adjacency, segments, onLead);
     out.set(id, mine ?? side);
   };
   for (const id of a) if (!b.has(id)) place(id, 'a');
@@ -528,12 +534,20 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
  * The side a part down a lead sits on by its own wire ends, or that of the wired part it hangs off
  * (a shell on a far plug, a connector on a far board); `undefined` when they do not agree on one.
  */
-function ownSide(id: string, own: ReadonlyMap<string, AssemblySide>, adjacency: ReadonlyMap<string, ReadonlySet<string>>, segments: ReadonlySet<string>): EndSide | undefined {
+function ownSide(
+  id: string,
+  own: ReadonlyMap<string, AssemblySide>,
+  adjacency: ReadonlyMap<string, ReadonlySet<string>>,
+  segments: ReadonlySet<string>,
+  onLead: ReadonlySet<string>,
+): EndSide | undefined {
   const seen = new Set<string>([id]);
   const queue = [id];
   while (queue.length > 0) {
     const next = queue.shift() as string;
     const side = own.get(next);
+    // on a lead jointed onto the cable: it stays where that lead meets the cable
+    if (onLead.has(next)) return undefined;
     if (side === 'a' || side === 'b') return side;
     if (side === 'both') return undefined;
     for (const n of adjacency.get(next) ?? []) {
@@ -543,6 +557,34 @@ function ownSide(id: string, own: ReadonlyMap<string, AssemblySide>, adjacency: 
     }
   }
   return undefined;
+}
+
+/**
+ * The parts a lead carries: a run with an end jointed onto other runs' conductors only (a splice,
+ * a breakout's mold) is a lead off the cable, and what its conductors land on is built with it.
+ */
+function leadParts(design: CableDesign, segments: ReadonlySet<string>): Set<string> {
+  // per segment end, whether a joint there lands on another run, and whether one lands on a part
+  const onRun = new Set<string>();
+  const onPart = new Set<string>();
+  const landings: { segment: string; part: string }[] = [];
+  for (const joint of design.joints) {
+    for (const [near, far] of [
+      [joint.a, joint.b],
+      [joint.b, joint.a],
+    ] as const) {
+      if (!segments.has(near.instance) || near.end === undefined || far.instance === near.instance) continue;
+      const key = `${near.instance}@${near.end}`;
+      if (segments.has(far.instance)) onRun.add(key);
+      else {
+        onPart.add(key);
+        landings.push({ segment: near.instance, part: far.instance });
+      }
+    }
+  }
+  const leads = new Set<string>();
+  for (const key of onRun) if (!onPart.has(key)) leads.add(key.slice(0, key.lastIndexOf('@')));
+  return new Set(landings.filter((l) => leads.has(l.segment)).map((l) => l.part));
 }
 
 /** Connectors whose pins are jointed to this board's connector-side terminals. */
