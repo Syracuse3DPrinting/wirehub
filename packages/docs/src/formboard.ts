@@ -6,7 +6,8 @@
  *
  * - **runs**: every wire segment as a straight line of its true `lengthMm`;
  *   the trunk first, then each breakout's legs fanned out from the breakout
- *   point at a fixed branch step;
+ *   point at a fixed branch step; a run spliced onto another run's end starts
+ *   at that end;
  * - **pegs**: a numbered fixture point at every free end and at every breakout;
  * - **connectors**: a glyph at each free end naming what the end lands on;
  * - **molds**: a glyph at each breakout, named after its mechanical part;
@@ -194,6 +195,41 @@ function joinedAt(design: CableDesign, db: Db, segment: string, end: End): Formb
   return out;
 }
 
+/**
+ * The runs spliced onto each run end, by `segment/end` of the end they hang on. A segment end is
+ * spliced onto other runs' ends when every joint made at it lands on the end of another segment
+ * and none on a connector, board or component, and no end involved is in a breakout. Leads are
+ * listed in segment order, end `a` before end `b`.
+ */
+function splicedLeads(design: CableDesign): Map<string, { segment: string; end: End }[]> {
+  const segments = new Set(design.instances.segments.map((s) => s.id));
+  type Party = { instance: string; end?: End };
+  const isRunEnd = (t: Party): t is { instance: string; end: End } => t.end !== undefined && segments.has(t.instance);
+  // what each run end is joined to: the other parties of every joint made at it
+  const parties = new Map<string, Party[]>();
+  for (const joint of design.joints) {
+    const all: Party[] = [joint.a, joint.b, ...(joint.through === undefined ? [] : [joint.through])];
+    all.forEach((near, index) => {
+      if (!isRunEnd(near)) return;
+      const key = `${near.instance}/${near.end}`;
+      const far = all.filter((t, i) => i !== index && !(t.instance === near.instance && t.end === near.end));
+      parties.set(key, [...(parties.get(key) ?? []), ...far]);
+    });
+  }
+  const out = new Map<string, { segment: string; end: End }[]>();
+  for (const segment of design.instances.segments) {
+    for (const end of ['a', 'b'] as const) {
+      const far = parties.get(`${segment.id}/${end}`) ?? [];
+      if (far.length === 0 || breakoutAt(design, segment.id, end) !== undefined) continue;
+      if (!far.every((t) => isRunEnd(t) && t.instance !== segment.id && breakoutAt(design, t.instance, t.end) === undefined)) continue;
+      for (const key of [...new Set(far.map((t) => `${t.instance}/${t.end}`))].sort(compareStrings)) {
+        out.set(key, [...(out.get(key) ?? []), { segment: segment.id, end }]);
+      }
+    }
+  }
+  return out;
+}
+
 /** "Heat-shrink sleeve 6 mm, 40 mm long" is a sleeve of 40 mm; a part that names no length gets the nominal glyph. */
 function wrapKind(label: string): 'sleeve' | 'tape' | undefined {
   if (/\btape\b/i.test(label)) return 'tape';
@@ -226,6 +262,25 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
   const pegSpots: { at: BoardPoint; kind: 'end' | 'breakout'; note: string }[] = [];
   const placed = new Set<string>();
   const covered = new Set(suppliedEnds(design, db).flatMap((s) => [...s.covers]));
+  // runs spliced onto a run's end start there; `hung` holds the lead ends already placed that way
+  const leads = splicedLeads(design);
+  const hung = new Set<string>();
+  /** every lead spliced in at one run end: those on the end itself, then those on a lead's end there */
+  const splicedAt = (key: string): { segment: string; end: End }[] => {
+    const seen = new Set([key]);
+    const found: { segment: string; end: End }[] = [];
+    const queue = [key];
+    for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+      for (const lead of leads.get(at) ?? []) {
+        const own = `${lead.segment}/${lead.end}`;
+        if (seen.has(own)) continue;
+        seen.add(own);
+        found.push(lead);
+        queue.push(own);
+      }
+    }
+    return found;
+  };
 
   const point = (from: BoardPoint, angleDeg: number, length: number): BoardPoint => ({
     x: from.x + length * Math.cos(rad(angleDeg)),
@@ -266,14 +321,27 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
       ...(parent === undefined ? {} : { parent }),
       scoped: segment.scope !== undefined,
     });
+    const splices: (() => void)[] = [];
     for (const [end, at, outward] of [
       [fromEnd, from, angleDeg + 180],
       [other(fromEnd), to, angleDeg],
     ] as const) {
       const here = breakoutAt(design, id, end);
       if (here === undefined) {
-        termini.push({ segment: id, end, at: { ...at }, angleDeg: outward, joined: joinedAt(design, db, id, end) });
+        // the end this run hangs from is the other run's end: that run's peg and connector stand there
+        if (hung.has(`${id}/${end}`)) continue;
+        const waiting = splicedAt(`${id}/${end}`).filter((lead) => !placed.has(lead.segment));
+        const terminus: FormboardTerminus = { segment: id, end, at: { ...at }, angleDeg: outward, joined: joinedAt(design, db, id, end) };
+        // an end that carries only a splice is not open: it gets no connector glyph, unless no lead ends up here
+        const bare = terminus.joined.length === 0 && waiting.length > 0;
+        if (!bare) termini.push(terminus);
         pegSpots.push({ at: { ...at }, kind: 'end', note: `${id} ${endName(end)}` });
+        if (waiting.length > 0) {
+          splices.push(() => {
+            const count = hang(waiting, at, outward, end === fromEnd ? -1 : 1, terminus.joined.length === 0 ? 0 : 1, id);
+            if (bare && count === 0) termini.push(terminus);
+          });
+        }
       } else if (end === other(fromEnd)) {
         const moldInstance = here.breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === here.breakout.mould);
         const moldLabel = moldInstance === undefined ? undefined : findMechanical(db, moldInstance.def)?.label;
@@ -288,10 +356,31 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
         fan(here.breakout.id, { segment: id, end }, at, angleDeg, id);
       }
     }
+    for (const splice of splices) splice();
   };
 
-  // the components of the design, trunk's first, each laid out below the one before
-  const order = [...segments.filter((s) => s.id === trunk?.id), ...segments.filter((s) => s.id !== trunk?.id)];
+  /**
+   * Start the runs spliced onto a run's end at that end, and say how many were. A connector there
+   * keeps the axis, so the leads leave one branch step apart to one side of the run (the same
+   * side at either end); an end that carries nothing else sends its first lead straight on, as a
+   * breakout's only leg goes.
+   */
+  const hang = (waiting: readonly { segment: string; end: End }[], at: BoardPoint, outward: number, side: 1 | -1, firstSlot: number, parent: string): number => {
+    let count = 0;
+    for (const lead of waiting) {
+      if (placed.has(lead.segment)) continue;
+      hung.add(`${lead.segment}/${lead.end}`);
+      const branch = side * BRANCH_STEP_DEG * (firstSlot + count);
+      place(lead.segment, lead.end, at, outward + branch, parent, branch);
+      count += 1;
+    }
+    return count;
+  };
+
+  // a run spliced onto another run's end is left to that run, and only heads a tree when none placed it
+  const spliced = new Set([...leads.values()].flatMap((list) => list.map((lead) => lead.segment)));
+  const rest = segments.filter((s) => s.id !== trunk?.id);
+  const order = [...segments.filter((s) => s.id === trunk?.id), ...rest.filter((s) => !spliced.has(s.id)), ...rest.filter((s) => spliced.has(s.id))];
   let nextY = 0;
   let first = true;
   const extent = (): number => runs.reduce((m, r) => Math.max(m, r.from.y, r.to.y), 0);

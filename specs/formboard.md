@@ -34,8 +34,19 @@ everything drawn.
   dashed, its dimension marked `~`, and a note says so. It is never silently exact.
 - **Variations.** With a length family, `variation` cuts the trunk to that variation's length
   (the drawing sidecar's `lengths`); legs keep their own.
-- **Separate runs.** A segment not reachable from the trunk is drawn as its own tree below the
-  main board, with a note.
+- **Spliced leads.** A segment end is spliced onto another run's end when every joint made at
+  it lands on the end of another segment and none on a connector, board or component, and no
+  end involved is in a breakout. That run starts at the end it is spliced onto, like a leg, and
+  its length is measured from there. Where the end also lands on a connector the connector
+  keeps the axis and the leads leave `BRANCH_STEP_DEG` apart to one side of the run, the same
+  side at either end (30 degrees for the first, 60 for the second). A lead spliced onto another
+  lead at that point takes the next step. An end that carries only the splice sends its first
+  lead straight on, as a breakout's only leg goes. The spliced end has no peg or connector
+  glyph of its own: the peg at that point is the other run's. The model does not say how far
+  from the end a splice sits, so it is drawn at the end.
+- **Separate runs.** A segment that no breakout and no end splice ties to a run already on the
+  board is drawn as its own tree below the main board, with a note. A run whose end lands on a
+  part as well as on another run's conductors is separate too.
 - **Supplied runs.** A run the contract manufacturer delivers terminated is drawn (the board
   shows where it sits) with a note that it arrives made.
 
@@ -44,8 +55,8 @@ everything drawn.
 | Mark | Source | Where |
 | --- | --- | --- |
 | Run, with its dimension line and `Wn · stock` | segments, `deriveLabels` designations | the line; the dimension line sits 7 mm of paper to its left |
-| **Peg** `P1`, `P2` ... | one per free end and one per breakout, numbered in drawing order | at the end point or breakout point; coordinates are listed on the overview, in mm from the board corner |
-| **Connector** glyph and name | the instances joined to a free end by a joint (connectors, boards, components) | beyond the end, outward along the run; label is the connector's `label` or its id in capitals, and the definition's name |
+| **Peg** `P1`, `P2` ... | one per free end and one per breakout, numbered in drawing order; a lead's spliced end shares the peg of the end it hangs on | at the end point or breakout point; coordinates are listed on the overview, in mm from the board corner |
+| **Connector** glyph and name | the instances joined to a free end by a joint (connectors, boards, components); an end joined to nothing is drawn dashed as an open end, an end that only carries a splice has no glyph | beyond the end, outward along the run; label is the connector's `label` or its id in capitals, and the definition's name |
 | **Mold** glyph | a breakout's mechanical part | at the breakout point, named after the part (or the breakout's role) and any housed connectors |
 | **Label marker** `W1-A` | `deriveLabels`: one per end of every run | a tick across the run at the label's `offsetMm` from that end |
 | **Sleeve** or **tape** | a mechanical instance with `attachedTo` a connector whose definition names heat-shrink, a sleeve or tape | a band along the run from that connector's end, the length the part's name gives ("40 mm long") else 25 mm and a note |
@@ -112,7 +123,8 @@ The functions are pure and exported from `@wirehub/docs`: `deriveFormboard`, `fo
 ## 5. Tests
 
 `packages/docs/test/formboard.test.ts`: true lengths, symmetric fans for two and three legs,
-nested breakouts, missing lengths, sleeves, peg numbering, variation, the tiling cover rule,
+nested breakouts, leads spliced onto a run's end (one, two, one on another, at either end, a butt splice, and a
+run that stays separate), missing lengths, sleeves, peg numbering, variation, the tiling cover rule,
 registration-mark agreement between neighbours, paper sizes, determinism and a smoke test over
 every starter design; `formboard-labels.test.ts`: the collision geometry and, on every tile of the Y
 splitter at 1:1 and 1:2, that no caption sits on a glyph, peg, tick or another caption; goldens under `packages/docs/test/__golden__/` for the Y splitter
