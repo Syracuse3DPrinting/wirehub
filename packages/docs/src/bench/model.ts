@@ -34,6 +34,7 @@ import {
   resolveElementPath,
   stockScreens,
   terminalKey,
+  type AssemblySide,
   type CableDesign,
   type Db,
   type Element,
@@ -451,8 +452,14 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
 /**
  * Which end of the **trunk** each instance belongs to: whatever is jointed to
  * the trunk's end a (or b), and everything reached from there through other
- * joints and through non-trunk segments (a whip's far plugs belong to the end
- * its near end lands at). An instance reached from both sides is left out.
+ * joints and through non-trunk segments. An instance reached from both sides
+ * is left out.
+ *
+ * A part at the far end of a run of its own (a third housing on a lead out of
+ * the first) is placed by its own position, the end of the run it is on
+ * (`assemblySides`: `a` the source side, `b` the destination side), not by
+ * where that run starts. A part its runs do not place on one side keeps the
+ * side its run starts at.
  */
 export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
   const trunk = trunkSegment(design, db)?.id;
@@ -461,6 +468,7 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
     for (const [id, side] of assemblySides(design)) if (side === 'a' || side === 'b') out.set(id, side);
     return out;
   }
+  const segments = new Set(design.instances.segments.map((s) => s.id));
   const adjacency = new Map<string, Set<string>>();
   const link = (x: string, y: string): void => {
     adjacency.set(x, (adjacency.get(x) ?? new Set()).add(y));
@@ -475,11 +483,13 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
     else link(x.instance, y.instance);
   }
   for (const m of design.instances.mechanical ?? []) if (m.attachedTo !== undefined) link(m.id, m.attachedTo);
-  const reach = (from: readonly string[]): Set<string> => {
+  // `alongRuns` false stops at a non-trunk segment: what is at the trunk's own end, not down a lead
+  const reach = (from: readonly string[], alongRuns: boolean): Set<string> => {
     const seen = new Set<string>(from);
     const queue = [...from];
     while (queue.length > 0) {
       const next = queue.shift() as string;
+      if (!alongRuns && segments.has(next)) continue;
       for (const n of adjacency.get(next) ?? []) {
         if (n === trunk || seen.has(n)) continue;
         seen.add(n);
@@ -488,11 +498,38 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
     }
     return seen;
   };
-  const a = reach(seeds.a);
-  const b = reach(seeds.b);
-  for (const id of a) if (!b.has(id)) out.set(id, 'a');
-  for (const id of b) if (!a.has(id)) out.set(id, 'b');
+  const a = reach(seeds.a, true);
+  const b = reach(seeds.b, true);
+  const atEnd = new Set([...reach(seeds.a, false), ...reach(seeds.b, false)]);
+  const own = assemblySides(design);
+  const place = (id: string, side: EndSide): void => {
+    const mine = atEnd.has(id) || segments.has(id) ? undefined : ownSide(id, own, adjacency, segments);
+    out.set(id, mine ?? side);
+  };
+  for (const id of a) if (!b.has(id)) place(id, 'a');
+  for (const id of b) if (!a.has(id)) place(id, 'b');
   return out;
+}
+
+/**
+ * The side a part down a lead sits on by its own wire ends, or that of the wired part it hangs off
+ * (a shell on a far plug, a connector on a far board); `undefined` when they do not agree on one.
+ */
+function ownSide(id: string, own: ReadonlyMap<string, AssemblySide>, adjacency: ReadonlyMap<string, ReadonlySet<string>>, segments: ReadonlySet<string>): EndSide | undefined {
+  const seen = new Set<string>([id]);
+  const queue = [id];
+  while (queue.length > 0) {
+    const next = queue.shift() as string;
+    const side = own.get(next);
+    if (side === 'a' || side === 'b') return side;
+    if (side === 'both') return undefined;
+    for (const n of adjacency.get(next) ?? []) {
+      if (segments.has(n) || seen.has(n)) continue;
+      seen.add(n);
+      queue.push(n);
+    }
+  }
+  return undefined;
 }
 
 /** Connectors whose pins are jointed to this board's connector-side terminals. */
