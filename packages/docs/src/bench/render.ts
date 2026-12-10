@@ -203,7 +203,7 @@ function faceFor(drawing: ReturnType<typeof deriveDrawing>, instance: string, cr
   const face = faces.find((f) => f.port.instance === instance && f.port.prefix === undefined);
   if (face !== undefined) {
     const caption = face.face.subtitle ?? (crimp ? 'Wire side' : 'Solder side');
-    return { art: face.face, pins: face.pins, traced: face.traced, bridges: face.bridges, caption };
+    return { art: face.face, pins: face.pins, traced: face.traced, bridges: face.bridges, caption, ...(crimp ? { rows: true } : {}) };
   }
   // a side-view plug (an RCA on a whip) has no face to land on: its landings are listed
   return undefined;
