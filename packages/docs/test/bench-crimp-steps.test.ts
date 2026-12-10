@@ -84,7 +84,7 @@ describe('an all-crimp build', () => {
 describe('the ends of a run', () => {
   it('names each end by what it lands on', () => {
     const captions = stripCaptions(sheet);
-    expect(captions).toEqual(['trunk', 'sensor pair, j1 end', 'fan lead, splice onto w1', 'trunk', 'sensor pair, j3 end', 'fan lead, plug end']);
+    expect(captions).toEqual(['trunk', 'sensor pair, j1 end', 'fan lead, splice onto w1', 'fan lead, plug end', 'trunk', 'sensor pair, j3 end']);
     // no lead has two ends of the same name
     expect(new Set(captions.filter((c) => c !== 'trunk')).size).toBe(4);
   });
@@ -106,25 +106,22 @@ describe('a housing at the far end of its own run', () => {
   it('is grouped at the end it sits at, not where its run starts', () => {
     const bench = deriveBench(design, db);
     const at = (side: 'a' | 'b'): string[] => bench.ends.find((e) => e.side === side)!.terminations.map((t) => t.instance);
-    expect(at('a')).toEqual(['j1']);
-    expect(at('b')).toEqual(['j2', 'j3', 'j4']);
-    const sides = trunkSides(design, db);
-    expect(sides.get('j3')).toBe('b');
-    expect(sides.get('j4')).toBe('b');
+    // the pair runs from the first housing's own cavities to the third housing: that one is at the far end
+    expect(at('b')).toEqual(['j2', 'j3']);
+    expect(trunkSides(design, db).get('j3')).toBe('b');
   });
 
   it('prepares each run end on the page of the end it is at', () => {
     const bench = deriveBench(design, db);
     const ends = (side: 'a' | 'b'): string[] => bench.ends.find((e) => e.side === side)!.segmentEnds.map((s) => `${s.segment}@${s.end}`);
-    // the lead's splice is made at the source end, where the bundle it joins is
-    expect(ends('a')).toEqual(['w1@a', 'w2@a', 'w3@a']);
-    expect(ends('b')).toEqual(['w1@b', 'w2@b', 'w3@b']);
+    expect(ends('a')).toEqual(['w1@a', 'w2@a', 'w3@a', 'w3@b']);
+    expect(ends('b')).toEqual(['w1@b', 'w2@b']);
     expect(page(sheet, 'Source end')).not.toContain('j3');
     expect(page(sheet, 'Destination end')).toContain('j3 pin 1');
   });
 
-  it('agrees with the parts list and the test page', () => {
-    const where = deriveBomSheet(design, db).lines.find((l) => l.label.includes('1 x 2'))?.location;
+  it('agrees with the parts list', () => {
+    const where = deriveBomSheet(design, db).lines.find((l) => l.label.includes('2 x 2'))?.location;
     expect(where).toContain('Destination end');
   });
 
@@ -138,6 +135,45 @@ describe('a housing at the far end of its own run', () => {
     const joints = [...design.joints, { a: { instance: 'w3', terminal: 'red', end: 'a' }, b: { instance: 'j3', terminal: '1' } }];
     const both = { ...design, joints } as CableDesign;
     expect(trunkSides(both, db).get('j3')).toBe('a');
+  });
+});
+
+describe('a housing on a lead spliced onto the cable', () => {
+  it('is grouped at the end where the lead meets the cable', () => {
+    const bench = deriveBench(design, db);
+    const at = (side: 'a' | 'b'): string[] => bench.ends.find((e) => e.side === side)!.terminations.map((t) => t.instance);
+    // the fan lead is spliced onto the bundle at the first housing: its plug is built there
+    expect(at('a')).toEqual(['j1', 'j4']);
+    expect(trunkSides(design, db).get('j4')).toBe('a');
+  });
+
+  it('lists its pins and strips both ends of the lead on that page', () => {
+    expect(page(sheet, 'Source end')).toContain('j4 pin 1');
+    expect(page(sheet, 'Source end')).toContain('fan lead, plug end');
+    expect(page(sheet, 'Destination end')).not.toContain('j4');
+  });
+
+  it('is pulled for that end on the parts list', () => {
+    // one housing of the kind at each end: the sensor's at the destination, the fan's at the source
+    const where = deriveBomSheet(design, db).lines.find((l) => l.label.includes('1 x 2'))?.location;
+    expect(where).toBe('Both ends');
+  });
+
+  it('follows a part hung off it', () => {
+    const shelled = { ...design, instances: { ...design.instances, mechanical: [{ id: 'm1', def: 'de9-backshell', qty: 1, attachedTo: 'j4' }] } } as CableDesign;
+    expect(trunkSides(shelled, db).get('m1')).toBe('a');
+  });
+
+  it('stays at the far end when the lead is spliced there instead', () => {
+    const joints = design.joints.map((j) => (j.a.instance === 'w3' && j.b.instance === 'w1' ? { ...j, b: { ...j.b, end: 'b' } } : j));
+    expect(trunkSides({ ...design, joints } as CableDesign, db).get('j4')).toBe('b');
+  });
+
+  it('holds for a plug on a breakout leg, which stays at the end its mold is at', () => {
+    const y = loadDesign('dc-y-splitter');
+    const sides = trunkSides(y, loadDb());
+    expect(sides.get('j2')).toBe('b');
+    expect(sides.get('j3')).toBe('b');
   });
 });
 

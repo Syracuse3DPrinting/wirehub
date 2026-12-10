@@ -365,12 +365,15 @@ The generic steps are chosen by facts of the design, so a sheet says only what t
 - **The shell step** asks for the jacket to be clamped in the strain relief only where a stock at
   that end has a jacket.
 
-The end pages group each part at the end of the assembly it sits at (`trunkSides`). A part on the
-trunk's end belongs to that end. A part at the far end of a run of its own (a third housing on a
-lead out of the first) belongs to the end of the run it is on, `a` the source and `b` the
-destination, as the test page and the parts list place it; one its runs do not place on a single
-side stays where its run starts. Each run end's strip figure is named by what it lands on:
-`board end`, `plug end` (or the part itself, `j3 end`, when both ends of the run are on parts), or
+The end pages group each part at the end of the assembly where it is built (`trunkSides`). A part
+on the trunk's end belongs to that end. A part at the far end of a run that lands on parts at both
+ends (a third housing on a run out of the first housing's own cavities) belongs to the end of the
+run it is on, `a` the source and `b` the destination, as the parts list places it; one its runs do
+not place on a single side stays where its run starts. A part on a lead jointed onto the cable
+itself (a lead spliced onto another run's conductors, a leg out of a breakout) belongs to the end
+where that lead meets the cable, with both of the lead's strip figures: the splice is made there
+and the lead is built there. Each run end's strip figure is named by what it lands on: `board
+end`, `plug end` (or the part itself, `j3 end`, when both ends of the run are on parts), or
 `splice onto w1` for an end jointed onto another run.
 
 A module reaches the hook through its `bench` contribution (`docs/modules.md`): either a
