@@ -240,9 +240,15 @@ describe('the build sheet', () => {
     expect(kit).not.toContain('Prep — main run, on from the breakout');
   });
 
-  it('the assembly page has the branch between the two ends', () => {
-    const titles = [...page(sheet, 'Assembly').matchAll(/<h3[^>]*>([^<]+)<\/h3>/g)].map((m) => m[1]);
-    expect(titles.slice(0, 3)).toEqual(['Source end', 'Branch', 'Destination end']);
+  it('the assembly page gives the branch a column of its own, before the destination end', () => {
+    // a shell on each plug, so each column has its hardware to list whatever the generic steps say
+    const shelled = mainLineDesign();
+    shelled.instances.mechanical!.push({ id: 'm8', def: 'de9-backshell', qty: 1, attachedTo: 'j3' }, { id: 'm9', def: 'de9-backshell', qty: 1, attachedTo: 'j2' });
+    const assembly = page(renderBuildSheet(shelled, db, { depictions: false }), 'Assembly');
+    const columns = assembly.split('<div class="cs-block">').map((block) => ({ title: /<h3[^>]*>([^<]+)<\/h3>/.exec(block)?.[1], block }));
+    expect(columns.map((column) => column.title).filter((title) => title === 'Branch' || title === 'Destination end')).toEqual(['Branch', 'Destination end']);
+    expect(columns.find((column) => column.title === 'Branch')?.block).toContain('>j3<');
+    expect(columns.find((column) => column.title === 'Destination end')?.block).toContain('>j2<');
   });
 
   it('the labels read the line as one run, and name a run as its own labels do', () => {
