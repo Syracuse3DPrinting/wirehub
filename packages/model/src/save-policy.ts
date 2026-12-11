@@ -28,6 +28,9 @@ export const INTEGRITY_CODES: ReadonlySet<string> = new Set([
   'invalid-labour',
   'invalid-wire-labels',
   'invalid-processes',
+  // harness labels: a list of the documented shape, each addressed by its id
+  'invalid-labels',
+  'label-duplicate-id',
   'invalid-extensions',
   'invalid-electrical',
   'invalid-status',

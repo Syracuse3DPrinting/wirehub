@@ -18,6 +18,9 @@ order, then add a tag to see one phase.
   refused (`invalid-tags`). Write a namespaced tag with a slash or a dot (`platform/x`, not
   `platform:x`).
 - At most 50 tags on one design. A tag is kept as written: `Phase 1` and `phase 1` are two tags.
+- A slash makes a namespace by convention: `platform/utp` is the value `utp` in `platform`. A label
+  template's `{platform}` prints that value in capitals ([exports](exports.md)); nothing else
+  reads a namespace.
 - Set one design's tags in the editor (the Notes panel, **Design tags**, comma-separated), or many
   designs' at once from the Designs list (below).
 
