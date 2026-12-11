@@ -356,6 +356,14 @@ The generic steps are chosen by facts of the design, so a sheet says only what t
 - **A stock with no jacket** (loose wires in a bundle, a bare twisted pair: no insulation over the
   whole structure) is cut and each conductor stripped. Nothing is said of an outer jacket, and
   its strip figures are labelled `wires`.
+- **A loose bundle** (a stock with `build: 'loose'`, SPEC "Wire structure") is no piece of cable.
+  The kit pulls each wire it is built from and its covering by total length. The Cut table cuts
+  the covering to each run, and a **Cut wires** table cuts each conductor once, from end to end
+  through every breakout it passes uncut: the wire's colour and gauge, the stock, the length, and
+  what each end lands on (a pin, or a splice to another run's wire). The bundle has one Prep
+  block, not one a run, and nothing is said of a jacket: the covering is pulled on, not stripped.
+  The drawing's BOM lists `WIRE` and `LOOM` rows with their totals in place of `CABLE`, and the
+  cable's balloon points at the loom.
 - **Solder steps** (pre-tinning, the Solder block on the kit page, sleeving each landing) print
   where something is soldered: a board pad, a part's leg, a bridge, or a connector pin whose
   `construction` is not `crimp`, `idc` or `screw-terminal`. A connector with no construction on
