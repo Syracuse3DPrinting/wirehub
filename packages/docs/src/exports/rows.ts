@@ -162,6 +162,12 @@ export function wireListTable(design: CableDesign, db: Db): Table {
  * ------------------------------------------------------------------ */
 
 export const CUT_LIST_HEADERS = ['stock_part_number', 'stock', 'piece', 'length_mm', 'length_in', 'quantity', 'variation_pn', 'segments'] as const;
+/**
+ * A last column the cut list gains when the design has a pair twisted by hand in a loose bundle:
+ * the element path of the pair's group on its two wires, empty on every other row. A design
+ * without one keeps the columns above, so its file is the bytes it always was.
+ */
+export const CUT_LIST_PAIR_HEADER = 'pair';
 
 const MM_PER_INCH = 25.4;
 
@@ -182,7 +188,7 @@ export function cutListTable(design: CableDesign, db: Db, options: ExportOptions
   });
   const trunk = trunkSegment(design, db);
   const covered = new Set(suppliedEnds(design, db).flatMap((s) => [...s.covers]));
-  interface Fold { key: string; cells: (string | number)[]; quantity: number; segments: string[] }
+  interface Fold { key: string; cells: (string | number)[]; quantity: number; segments: string[]; pair?: string }
   const folds = new Map<string, Fold>();
   const runIds = runSegmentIds(design, db);
   // a loose bundle: a row for each wire, cut from end to end, and for each run's covering; equal pieces fold
@@ -212,6 +218,7 @@ export function cutListTable(design: CableDesign, db: Db, options: ExportOptions
       folds.set(key, {
         key,
         quantity: 1,
+        ...(row.cut.pair === undefined ? {} : { pair: row.cut.pair }),
         segments: [...row.cut.segments],
         cells: [row.stockPartNumber ?? '', row.stock, row.piece, mm === undefined ? '' : Math.round(mm * 10) / 10, mm === undefined ? '' : Number(num(mm / MM_PER_INCH, 1))],
       });
@@ -254,10 +261,11 @@ export function cutListTable(design: CableDesign, db: Db, options: ExportOptions
     }
   }
   const sorted = [...folds.values()].sort((a, b) => compareStrings(a.key, b.key));
+  const paired = sorted.some((f) => f.pair !== undefined);
   return {
     name: 'Cut list',
-    headers: CUT_LIST_HEADERS,
-    rows: sorted.map((f) => [...f.cells, f.quantity, f.key.split('|')[3] as string, f.segments.join(' ')]),
+    headers: paired ? [...CUT_LIST_HEADERS, CUT_LIST_PAIR_HEADER] : CUT_LIST_HEADERS,
+    rows: sorted.map((f) => [...f.cells, f.quantity, f.key.split('|')[3] as string, f.segments.join(' '), ...(paired ? [f.pair ?? ''] : [])]),
   };
 }
 

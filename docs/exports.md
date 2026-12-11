@@ -63,7 +63,10 @@ column order.
   variation_pn, segments`. Equal pieces fold into a quantity; a segment the contract
   manufacturer supplies terminated is not cut here.
   A loose bundle (below) has a row for each wire, cut from end to end, and for each run's
-  covering; `piece` names the wire and what its two ends land on.
+  covering; `piece` names the wire and what its two ends land on. A design with a pair twisted
+  by hand in a loose bundle has one more column at the end, `pair`: the element path of the
+  pair's `twisted-pair` group on its two wires, empty on every other row. A design with no such
+  pair has no `pair` column.
 - **Crimp list:** `connector, connector_part_number, cavity, wires, wire_mm2,
   contact_part_number, contact, seal_part_number, seal, plug_part_number, plug, strip_mm,
   crimp_height_mm, tool_part_number, tool, notes`. One row per cavity of every connector
@@ -106,6 +109,12 @@ for the covering (the insulation over everything). The bundle needs no part numb
   `through`) is a single piece of the summed length; one that ends in a breakout is cut to its
   own run. The loom is cut to each run.
 - The build sheet has no jacket to strip, and prepares the bundle once.
+- Two wires that are twisted together by hand go in a group with `"role": "twisted-pair"` in the
+  bundle's structure, as the pairs of a made cable do. The build sheet lists the two next to
+  each other in its Cut wires table, each marked with the wire it is twisted with, and adds a
+  prep step to twist the pair before it goes into the loom. The cut list names the group in a
+  `pair` column. The pair is marked when both wires run the same way from end to end; the cut
+  length is not increased for the twist, so add what your twist rate takes up to the run's length.
 
 ## Wire labels
 

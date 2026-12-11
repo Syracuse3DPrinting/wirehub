@@ -154,3 +154,110 @@ export function looseHarnessWithLead(): CableDesign {
   );
   return design;
 }
+
+export const LOOSE_PAIR = { bundle: 'loose-power-and-pair', group: 'data', trunk: 'w1', power: 'w2', data: 'w3' } as const;
+
+/**
+ * A second bundle with a pair twisted by hand: a supply wire and its return, and a `twisted-pair`
+ * group `data` of a white and a green wire, in the same loom. Green has stock of its own here.
+ */
+export const LOOSE_PAIR_WIRES: WireDefinition[] = [
+  hookup('green', 'WIR-00904'),
+  {
+    id: LOOSE_PAIR.bundle,
+    label: 'Supply wires and a twisted data pair in braided loom',
+    build: 'loose',
+    cutFrom: { red: 'hookup-24awg-red', black: 'hookup-24awg-black', 'data.a': 'hookup-24awg-white', 'data.b': 'hookup-24awg-green', loom: LOOSE.sleeve },
+    odMm: 6,
+    structure: {
+      kind: 'group',
+      id: LOOSE_PAIR.bundle,
+      role: 'cable',
+      children: [
+        { kind: 'conductor', id: 'red', color: 'red', material: 'tinned-copper', areaMm2: 0.205, insulatedOdMm: 1.4, label: '+V' },
+        { kind: 'conductor', id: 'black', color: 'black', material: 'tinned-copper', areaMm2: 0.205, insulatedOdMm: 1.4, label: '0 V' },
+        {
+          kind: 'group',
+          id: 'data',
+          label: 'Data pair',
+          role: 'twisted-pair',
+          children: [
+            { kind: 'conductor', id: 'a', color: 'white', material: 'tinned-copper', areaMm2: 0.205, insulatedOdMm: 1.4 },
+            { kind: 'conductor', id: 'b', color: 'green', material: 'tinned-copper', areaMm2: 0.205, insulatedOdMm: 1.4 },
+          ],
+        },
+        { kind: 'insulation', id: 'loom', label: 'Loom', material: 'pet-braid', odMm: 6, color: 'black' },
+      ],
+    },
+    src: 'synthetic example: separate hook-up wires, two of them twisted together by hand, pulled into braided loom at assembly',
+  },
+];
+
+/** The library with both loose bundles and the stock they are cut from. */
+export function withLoosePair(db: Db): Db {
+  return { ...db, wires: [...db.wires, ...[...LOOSE_WIRES, ...LOOSE_PAIR_WIRES].map((wire) => structuredClone(wire))] };
+}
+
+/**
+ * The pair harness: 400 mm of the bundle `w1` from the terminal block `j1` into a breakout, where
+ * the supply wires run on 250 mm along `w2` to the plug `j2` and the data pair 120 mm along `w3`
+ * to a second terminal block `j3`. Every wire passes the breakout uncut: the supply wires are 650 mm, and the
+ * pair's two wires 520 mm each, twisted together from end to end.
+ */
+export function loosePairHarness(): CableDesign {
+  const plug = (id: string, role: string): CableDesign['instances']['connectors'][number] => ({
+    id,
+    def: 'jst-xh-2-dc',
+    role,
+    cavities: [
+      { pin: '1', contact: 'xh-contact-socket' },
+      { pin: '2', contact: 'xh-contact-socket' },
+    ],
+  });
+  return {
+    schemaVersion: 4,
+    id: 'loose-pair-harness',
+    label: 'Terminal block to a supply plug and a data terminal block, hand-built with one twisted pair',
+    instances: {
+      connectors: [{ id: 'j1', def: 'terminal-block-4', role: 'terminal block' }, plug('j2', 'supply plug'), { id: 'j3', def: 'terminal-block-4', role: 'data terminal block' }],
+      segments: [
+        { id: 'w1', def: LOOSE_PAIR.bundle, lengthMm: 400, role: 'trunk' },
+        { id: 'w2', def: LOOSE_PAIR.bundle, lengthMm: 250, role: 'supply run', scope: ['red', 'black'] },
+        { id: 'w3', def: LOOSE_PAIR.bundle, lengthMm: 120, role: 'data run', scope: ['data'] },
+      ],
+      components: [],
+      pcbas: [],
+      mechanical: [{ id: 'm1', def: 'heatshrink-6mm', qty: 1, note: 'over the breakout' }],
+      breakouts: [
+        {
+          id: 'bk1',
+          mould: 'm1',
+          role: 'branch point',
+          trunk: { segment: 'w1', end: 'b' },
+          legs: [
+            { segment: 'w2', end: 'a' },
+            { segment: 'w3', end: 'a' },
+          ],
+          conductors: [
+            { segment: 'w1', path: 'red', fate: 'through', leg: 'w2' },
+            { segment: 'w1', path: 'black', fate: 'through', leg: 'w2' },
+            { segment: 'w1', path: 'data.a', fate: 'through', leg: 'w3' },
+            { segment: 'w1', path: 'data.b', fate: 'through', leg: 'w3' },
+          ],
+        },
+      ],
+    },
+    joints: [
+      { a: { instance: 'j1', terminal: '1' }, b: { instance: 'w1', terminal: 'red', end: 'a' } },
+      { a: { instance: 'j1', terminal: '2' }, b: { instance: 'w1', terminal: 'black', end: 'a' } },
+      { a: { instance: 'j1', terminal: '3' }, b: { instance: 'w1', terminal: 'data.a', end: 'a' } },
+      { a: { instance: 'j1', terminal: '4' }, b: { instance: 'w1', terminal: 'data.b', end: 'a' } },
+      { a: { instance: 'w2', terminal: 'red', end: 'b' }, b: { instance: 'j2', terminal: '1' } },
+      { a: { instance: 'w2', terminal: 'black', end: 'b' }, b: { instance: 'j2', terminal: '2' } },
+      { a: { instance: 'w3', terminal: 'data.a', end: 'b' }, b: { instance: 'j3', terminal: '1' } },
+      { a: { instance: 'w3', terminal: 'data.b', end: 'b' }, b: { instance: 'j3', terminal: '2' } },
+    ],
+    notes: [],
+    src: 'synthetic example: a hand-built harness of loose hook-up wires with one hand-twisted pair, on starter-catalog connectors',
+  };
+}

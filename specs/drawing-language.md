@@ -362,6 +362,15 @@ The generic steps are chosen by facts of the design, so a sheet says only what t
   through every breakout it passes uncut: the wire's colour and gauge, the stock, the length, and
   what each end lands on (a pin, or a splice to another run's wire). The bundle has one Prep
   block, not one a run, and nothing is said of a jacket: the covering is pulled on, not stripped.
+  A **pair twisted by hand** (two conductors of a `twisted-pair` group of the bundle that run
+  together, `LooseCut.pair`) is always shown, with no option: its two wires are next to each
+  other in the Cut wires table, which gains a **Twisted pair** column where each says which wire
+  it is twisted with ("Twist with Green (Data pair)"), and the Prep block gains a step after the
+  cut, "Twist the pair together along its whole length before it goes into the loom: White with
+  Green (Data pair)." A bundle with no pair has neither. The cut list export of a design with
+  such a pair has a last column `pair` (the group's element path on the pair's two rows); a
+  design without one keeps its columns. The cut length is the run's: no
+  allowance is added for the length a twist takes up.
   The drawing's BOM lists `WIRE` and `LOOM` rows with their totals in place of `CABLE`, and the
   cable's balloon points at the loom.
 - **Solder steps** (pre-tinning, the Solder block on the kit page, sleeving each landing) print

@@ -38,6 +38,20 @@ export interface LooseCutRow {
   /** what each end lands on: `J1 pin 2 · RXD`, `splice to W3 red (source end)`, `not connected` */
   from: string;
   to: string;
+  /** the wire is twisted with another before it goes into the covering (`LooseCut.pair`) */
+  pair?: LoosePair;
+}
+
+/** One wire's part in a twisted pair. */
+export interface LoosePair {
+  /** the element path of the bundle's `twisted-pair` group */
+  group: string;
+  /** the group's own name, when the record gives one: `Data pair` */
+  label?: string;
+  /** the other wire's name, as the cut table names it: `Green` */
+  partner: string;
+  /** `Twist with Green (Data pair)` */
+  text: string;
 }
 
 /** One piece of covering: the run it is cut for. */
@@ -104,6 +118,34 @@ export function looseCutRows(design: CableDesign, db: Db, skip: ReadonlySet<stri
       from: looseEndText(design, db, cut.from),
       to: looseEndText(design, db, cut.to),
     });
+  }
+  // the two wires of a pair name each other
+  for (const row of out) {
+    const group = row.cut.pair;
+    if (group === undefined) continue;
+    const partner = out.find((peer) => peer !== row && peer.cut.bundle === row.cut.bundle && peer.cut.pair === group && peer.cut.segments.join('\u0000') === row.cut.segments.join('\u0000'));
+    if (partner === undefined) continue;
+    const bundle = findWire(db, row.cut.bundle);
+    const label = bundle === undefined ? undefined : resolveElementPath(bundle.structure, group)?.label;
+    row.pair = { group, ...(label === undefined ? {} : { label }), partner: partner.name, text: `Twist with ${partner.name}${label === undefined ? '' : ` (${label})`}` };
+  }
+  return out;
+}
+
+/**
+ * The pairs twisted by hand among a design's loose wires, each once, in cut order: `White with
+ * Green (Data pair)`. `bundle` keeps to the wires of one bundle record.
+ */
+export function looseTwistNames(rows: readonly LooseCutRow[], bundle?: string): string[] {
+  const out: string[] = [];
+  const told = new Set<LooseCutRow>();
+  for (const row of rows) {
+    if (row.pair === undefined || told.has(row) || (bundle !== undefined && row.cut.bundle !== bundle)) continue;
+    const partner = rows.find((peer) => peer !== row && !told.has(peer) && peer.cut.bundle === row.cut.bundle && peer.cut.pair === row.cut.pair && peer.cut.segments.join('\u0000') === row.cut.segments.join('\u0000'));
+    told.add(row);
+    if (partner !== undefined) told.add(partner);
+    const name = `${row.name} with ${row.pair.partner}${row.pair.label === undefined ? '' : ` (${row.pair.label})`}`;
+    if (!out.includes(name)) out.push(name);
   }
   return out;
 }
