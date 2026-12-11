@@ -145,6 +145,9 @@ type Element =
   total length in place of a cable line, so the BOM, the structure, the mass and the cost follow;
   an element with no entry is listed by its own description, with no part number, and reported as
   a gap. A design that uses no such record is unchanged.
+  The order the build sheet gives this work in (its **process profile**, `specs/drawing-language.md`
+  section 8) is a document option kept with the drawing details, never part of the design: the
+  parts, cuts, joints and checks are the same under every profile.
 - A wire **segment instance** in a design has two ends, `a` and `b`. A wire terminal is
   `(segment, elementPath, end)`. Convention throughout: **end `a` = source side, end `b` =
   destination side**.

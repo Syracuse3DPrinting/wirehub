@@ -85,6 +85,12 @@ export interface LengthVariant {
 
 import type { TestParameters } from '../exports/test-params.ts';
 
+/** The process a bench build sheet is ordered for: a page per bench stage, or a harness built by hand in small numbers. */
+export type ProcessProfile = 'standard' | 'hand-built';
+
+/** The process profiles, in the order a list offers them. */
+export const PROCESS_PROFILES: readonly ProcessProfile[] = ['standard', 'hand-built'];
+
 /**
  * The drawing sidecar: what goes on the sheet that the electrical model does
  * not (and should not) carry. Stored beside the design as
@@ -152,6 +158,14 @@ export interface DrawingMeta {
    * off unless set (`twistedPairsShown`).
    */
   twistedPairs?: 'on' | 'off';
+  /**
+   * The process profile the bench build sheet is laid out for (`bench/hand-built.ts`): `standard`
+   * is the sheet a page per bench stage, `hand-built` the low-volume sheet in the order a harness
+   * is built by hand (kit, cut, slide on, crimp and insert, splices, finish, test). Absent takes
+   * the hub's setting (`TitleBlockText.processProfile`), which is `standard` unless set
+   * (`processProfileOf`). It only orders and words the sheet: the design decides what exists.
+   */
+  processProfile?: ProcessProfile;
   /**
    * How the build sheet, BOM and continuity spec print for this design
    * — kept here because this sidecar is already the

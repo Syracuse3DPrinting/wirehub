@@ -117,6 +117,58 @@ for the covering (the insulation over everything). The bundle needs no part numb
   `pair` column. The pair is marked when both wires run the same way from end to end; the cut
   length is not increased for the twist, so add what your twist rate takes up to the run's length.
 
+## Process profile
+
+The build sheet comes in two orders. **Standard** is a page for each bench stage: kit and prep,
+one page an end, splices, assembly, test. **Hand-built** is one running sheet for a harness built
+by hand in small numbers, in the order the work is done, and short enough that a four-connector
+harness is a page or two:
+
+| Stage | What it lists |
+| --- | --- |
+| Kit | every connector, contact, wire by colour and gauge, loom, heat-shrink piece, label and clear cover, for one unit and for the build quantity, with the tools and the layout figure |
+| Cut | every wire and each piece of loom in one table: colour, twisted pair, gauge, stock, length, where each end goes. A made cable keeps its own cut rows and strip figures |
+| Slide on | what has to go over the wires from each end before that end is terminated, in order: breakout sleeve, loom, label, clear cover, boot |
+| Crimp and insert | each connector once, under its own name: its figure, then its pins with the wire on each, the contact, and the strip length, crimp height and tool where the catalog has them |
+| Splices | the wire-to-wire joints: what joins what, where, and the solder and sleeve steps. Left out when the design has none |
+| Finish | the loom dressed over the runs, the sleeve shrunk over each breakout, each label set and covered, the shells closed |
+| Test | continuity end to end and isolation, from the test spec |
+
+The design decides what is on the sheet; the profile only orders and words it. A stage with
+nothing in it is left out, and no step names a part the design does not have.
+
+- **Names.** Parts and runs are named as their labels name them: a part by its reference (`J1`),
+  a run by its designation (`W1`), never by an id. The layout figure letters its parts in its own
+  order, so each connector's heading also says which letter it is ("P1 on the layout").
+- **Build quantity.** The kit shows each line for one unit and for the build ("840 mm", "4200 mm
+  (4.2 m)"), and the header prints the quantity. It is the quantity the BOM already takes: the
+  **Build quantity** box in the Documents tab, or `?quantity=N` on the API. The sheet takes 1 to 999.
+- **Slide-on order.** The design does not record an order, so the sheet works it out from where
+  each thing comes to rest: what sits farthest from the connector goes on first. From a run's
+  free end that is the sleeve over the breakout the run reaches, the run's loom, each heat-shrink
+  label (the farthest first) followed by its clear cover, and last a boot or sleeve at the
+  connector. A tape label is wrapped on afterwards and is not listed. Something on a run with no
+  free end is listed apart, to be fitted before that run is closed at both ends.
+- **Functional check.** "Picture and sound" is printed only when the design carries a signal
+  whose kind in the vocabulary is `video` or `audio`. A module's own final checks print under
+  "Functional check". A harness with neither ends at the meter checks.
+- **A module's bench steps** (`docs/modules.md`) print in this profile too: prep steps under Cut,
+  an end's steps before its connectors, the solder step with the splices, assembly steps under
+  Finish.
+
+| Where | Setting |
+| --- | --- |
+| Every design | Settings > Documents, **Process profile**: Standard or Hand-built |
+| One design | its Drawing details, **Process profile**: Hub setting, Standard or Hand-built |
+
+Through the API the design's choice is `processProfile` (`"standard"` or `"hand-built"`) in its
+drawing details, and the hub's is `processProfile: "hand-built"` in the branding settings. With
+neither set the sheet is the standard one, unchanged.
+
+The profile orders the sheet as it is shown and printed: the HTML, and the PDF made from it by the
+browser engine. The build sheet's SVG, and the PDF a hub with no browser engine lays out from
+text, keep the standard order.
+
 ## Twisted pairs
 
 A cable stock records which of its cores are twisted together. The documents can mark them:
@@ -426,7 +478,7 @@ revision saved before drawing details were frozen prints today's and answers
 `X-WireHub-Drawing-Details: live` (`docs/document-manifest.md`).
 
 ```
-GET /api/designs/:id/documents/:kind?format=…&rev=…&paper=<paper>&titleBlock=<layout>&variation=…&page=…&copies=…&preset=…&qr=1
+GET /api/designs/:id/documents/:kind?format=…&rev=…&paper=<paper>&titleBlock=<layout>&variation=…&quantity=…&page=…&copies=…&preset=…&qr=1
 GET /api/designs/:id/exports/:format?rev=…
 GET /api/exports                       the lists below
 ```

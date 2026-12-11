@@ -165,6 +165,8 @@ export interface BrandingRecord {
   wireLabels?: 'off';
   /** mark twisted pairs (a twist mark in the wire table and on the schematic, a note in the build sheet's prep) on every design that does not set its own; unset = not marked */
   twistedPairs?: boolean;
+  /** the process profile of the bench build sheet for every design that does not set its own: `hand-built` orders it as a harness is built by hand in small numbers; unset = the sheet a page per bench stage */
+  processProfile?: 'hand-built';
   /** the title block's three-line general note */
   notes?: [string, string, string];
   /** the title block's tolerance table: up to five label/value rows */
@@ -679,6 +681,10 @@ export async function handleSettingsRequest(method: string, parts: string[], bod
   if (input['studioBlock'] === true) next.studioBlock = true;
   if (input['twistedPairs'] !== undefined && input['twistedPairs'] !== null && typeof input['twistedPairs'] !== 'boolean') return fail(400, 'twistedPairs is true or false.');
   if (input['twistedPairs'] === true) next.twistedPairs = true;
+  if (input['processProfile'] !== undefined && input['processProfile'] !== null && input['processProfile'] !== '' && input['processProfile'] !== 'standard' && input['processProfile'] !== 'hand-built') {
+    return fail(400, "processProfile must be 'standard' or 'hand-built'.");
+  }
+  if (input['processProfile'] === 'hand-built') next.processProfile = 'hand-built';
   if (next.labelQrUrl !== undefined && !/^https?:\/\/\S+$/.test(next.labelQrUrl)) return fail(400, 'labelQrUrl must be an http or https address, with no spaces.', 'For example https://hub.example/parts/{pn}?rev={rev}.');
   if (next.filePrefix !== undefined && !FILE_PREFIX_PATTERN.test(next.filePrefix)) {
     return fail(400, 'filePrefix may use letters, digits, dot, dash and underscore, up to 16 characters.', 'For example WSS_ or ACME-WS-.');

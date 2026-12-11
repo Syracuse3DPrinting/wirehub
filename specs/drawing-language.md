@@ -465,3 +465,59 @@ cut and prepared with the trunk, and the wire labels read the whole line as one 
 designation, `-A` at its first free end and `-B` at its last, none where it passes through, and a
 run named on a label by its designation. `branches` is absent, and every page is as it was, when no
 leg is marked. A provider's `end` and `assembly` hooks are called for a branch as for an end.
+
+**Process profile.** The sheet above is the `standard` profile. `hand-built` (`bench/hand-built.ts`)
+orders the same derivations (`deriveBench`, its branches, `looseCuts`, the crimp table, the test
+spec) and the same figure and table renderers as a harness is built by hand in small numbers. The
+choice is the design's (`DrawingMeta.processProfile`, `standard` or `hand-built`, "Process
+profile" in the drawing form), else the hub's default (`processProfile: 'hand-built'` in the
+branding record, Settings > Documents), else `standard` (`processProfileOf`). With the profile
+off the sheet is byte for byte what it was. With it on, the root carries
+`data-profile="hand-built"`, the stages follow on without a page break, and they are, numbered as
+they come and left out when empty:
+
+1. **Kit**: one row a part (`kitList`), its quantity for one unit and for the build quantity
+   (`buildQuantity`: the sheet's existing `buildQty` option, 1 to 999, printed in the header as
+   "Build quantity"), then the harness labels and their clear covers with the same two columns,
+   the tools, and the layout figure.
+2. **Cut**: `wireCutList` with the covering's pieces as rows of the same table ("Loom", "over W1
+   trunk"); a made cable's rows (`cutList`) follow in a table of their own. The prep blocks close
+   the stage.
+3. **Slide on** (`deriveSlideOn`): for each free run end (one that lands on a part), what goes
+   over the wires before it is terminated. The model records no order, so it is derived from
+   where each item comes to rest, the farthest first: the sleeve over a breakout the run reaches
+   (a breakout's `mould` that is a boot or a sleeve; from the trunk side, else the first leg with
+   a free end), the run's covering, the harness labels on tube stock by resting distance from
+   that end, each followed by its clear cover, then a boot or sleeve attached to the part at that
+   end. A label measured from an end that is not free goes on from the run's other end. A tape
+   label is not listed. An item on a run with no free end is `unplaced` and printed apart.
+4. **Crimp and insert**: one block a termination (`data-instance`), each part once: its name,
+   its part number, its designator on the layout where that differs, its landing figure, then
+   the crimp table in its compact form (`crimpTableHtml` with `compact`: cavity, signal, wire,
+   contact, and seal, strip and crimp height where a row has one; one tool line under the table
+   when every cavity uses the same) or, for a part that is not a crimp housing, its pins in pin
+   order with the wire on each. A made cable's end keeps its strip figure; loose wires are
+   stripped to the table's lengths. Bridges and hand-fitted components follow their end.
+5. **Splices** (`deriveSplices`): the joints whose two sides are both conductor ends, merged
+   where they share one (a tap is one splice), each with its wires by run and colour, where it is
+   made and the joint's note; then the slide, solder and shrink steps. A breakout prints its
+   conductor list here only when it does more than pass every wire of a loose bundle through.
+6. **Finish**: steps written from what was slid on (dress the covering, centre and shrink each
+   breakout sleeve, seat each boot, set and cover each harness label), then the assembly blocks
+   of each end that has any, then the generated wire labels when they are on.
+7. **Test**: the continuity table, the isolation matrix and the deliberately open pins, in two
+   columns. A functional block is printed only when there is one to make: "Picture and sound"
+   when a port of the test spec is classed by the vocabulary as kind `video` or `audio`
+   (`carriesPictureOrSound`; no signal is named in the base), "Functional check" when a provider
+   supplies `qa` steps, and nothing otherwise.
+
+Parts and runs are named through one place (`bench/names.ts`): a part by `instanceName`, a run
+by its label designation (`runDesignations`), so a run of the main line reads `W1` on both sides
+of a breakout and no raw segment id is printed. The layout figure's legend reads `P1 = J1`.
+
+A provider's hooks keep working: `prep` under Cut, `end` before the connectors of that end or
+branch, `solder` with the splices and in the Solder block, `assembly` under Finish, `qa` in the
+functional block. The profile adds no hook of its own.
+
+The profile is the HTML sheet's (and so the browser-printed PDF's). The text rendering of the
+build sheet (`buildSheetMarkdown`, behind the SVG and the text-layout PDF) is not reordered.

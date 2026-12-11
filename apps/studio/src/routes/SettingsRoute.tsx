@@ -58,6 +58,7 @@ type Draft = Record<(typeof FIELDS)[number]['key'], string> & {
   labelQr: boolean;
   wireLabels: 'on' | 'off';
   twistedPairs: boolean;
+  processProfile: 'standard' | 'hand-built';
   notes: [string, string, string];
   tolerances: [string, string][];
   /** the default drawing remarks as the field holds them: one per line */
@@ -84,6 +85,7 @@ const draftOf = (view: BrandingView | undefined): Draft => ({
   labelQr: view?.labelQr === true,
   wireLabels: view?.wireLabels === 'off' ? 'off' : 'on',
   twistedPairs: view?.twistedPairs === true,
+  processProfile: view?.processProfile === 'hand-built' ? 'hand-built' : 'standard',
   labelQrUrl: view?.labelQrUrl ?? '',
   notes: [view?.notes?.[0] ?? '', view?.notes?.[1] ?? '', view?.notes?.[2] ?? ''],
   tolerances: DEFAULT_TOLERANCES.map((_, i) => [view?.tolerances?.[i]?.[0] ?? '', view?.tolerances?.[i]?.[1] ?? ''] as [string, string]),
@@ -344,6 +346,17 @@ export function SettingsRoute(): JSX.Element {
             <div className="settings-row">
               <span className="settings-row-label"><span>Twisted pairs</span><HelpTip label="About Twisted pairs">On: the two conductors of a twisted pair are joined by a twist mark in the drawing's wire table and on the schematic, and the build sheet names each pair. A design can set its own under Drawing. Off: pairs are not marked.</HelpTip></span>
               <Switch className="justify-self-start" aria-label="Twisted pairs" checked={draft.twistedPairs} disabled={readOnly} onCheckedChange={(on) => setDraft({ ...draft, twistedPairs: on })} label={draft.twistedPairs ? 'Marked' : 'Not marked'} />
+            </div>
+            <div className="settings-row">
+              <span className="settings-row-label"><span>Process profile</span><HelpTip label="About Process profile">How the bench build sheet is ordered. Standard: a page for each bench stage. Hand-built: one running sheet for a harness built by hand in small numbers (kit for the build quantity, cut, slide on, crimp and insert, splices, finish, test). A design can set its own under Drawing.</HelpTip></span>
+              <Select
+                className="justify-self-start"
+                aria-label="Process profile"
+                value={draft.processProfile}
+                disabled={readOnly}
+                onValueChange={(value) => setDraft({ ...draft, processProfile: value === 'hand-built' ? 'hand-built' : 'standard' })}
+                options={[{ value: 'standard', label: 'Standard' }, { value: 'hand-built', label: 'Hand-built' }]}
+              />
             </div>
           <div className="settings-row is-top" role="group" aria-label="Drawing general note">
             <span className="settings-row-label pt-1"><span>Drawing general note</span><HelpTip label="About the general note">The three lines beside the tolerances in the title block; up to 24 characters each. Empty keeps the generic note.</HelpTip></span>

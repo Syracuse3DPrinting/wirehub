@@ -157,6 +157,28 @@ describe('Hub settings', () => {
     expect(renderDrawingSheet(design, catalog.loadDb(), { meta: { twistedPairs: 'off' } })).not.toContain('class="ra-pair"');
   });
 
+  it('sets the process profile of every design\'s build sheet, from Settings › Documents', async () => {
+    // the pieces of the platform Radix pokes that jsdom lacks
+    vi.stubGlobal('ResizeObserver', class { observe(): void {} unobserve(): void {} disconnect(): void {} });
+    Object.assign(Element.prototype, { hasPointerCapture: () => false, setPointerCapture: () => undefined, releasePointerCapture: () => undefined, scrollIntoView: () => undefined });
+    mount();
+    const trigger = await screen.findByRole('combobox', { name: 'Process profile' });
+    expect(trigger.textContent).toContain('Standard');
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: 'Hand-built' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(registeredTitleBlock().processProfile).toBe('hand-built'));
+    const { renderBuildSheet } = await import('@wirehub/docs');
+    const { createCatalog, fsCatalogSource } = await import('@wirehub/catalog');
+    const catalog = createCatalog(fsCatalogSource(DATA, 'the catalog'));
+    const design = catalog.loadDesign('dc-y-splitter');
+    expect(renderBuildSheet(design, catalog.loadDb())).toContain('data-profile="hand-built"');
+    // a design that keeps the standard sheet says so
+    expect(renderBuildSheet(design, catalog.loadDb(), { drawing: { processProfile: 'standard' } })).not.toContain('data-profile="hand-built"');
+    vi.unstubAllGlobals();
+  });
+
   it('a module\'s title-block art still wins over the setting', async () => {
     const off = registerDrawingArt({ titleBlock: { organisation: 'Module Org' } });
     try {

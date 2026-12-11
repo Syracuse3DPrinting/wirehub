@@ -68,7 +68,7 @@ export interface LooseCoveringRow {
 const titleCase = (value: string): string => (value.length === 0 ? value : `${value[0]?.toUpperCase()}${value.slice(1)}`);
 
 /** What a wire end lands on, from the design's joints. */
-export function looseEndText(design: CableDesign, db: Db, ref: TerminalRef): string {
+export function looseEndText(design: CableDesign, db: Db, ref: TerminalRef, runName?: (segment: string) => string): string {
   const own = terminalKey(ref);
   const peers: TerminalRef[] = [];
   for (const joint of design.joints) {
@@ -84,7 +84,8 @@ export function looseEndText(design: CableDesign, db: Db, ref: TerminalRef): str
       const wire = findWire(db, segment.def);
       const element = wire === undefined ? undefined : resolveElementPath(wire.structure, peer.terminal);
       const name = element?.kind === 'conductor' ? (element.color ?? element.label ?? peer.terminal) : peer.terminal;
-      return `splice to ${peer.instance.toUpperCase()} ${name}${peer.end === undefined ? '' : ` (${endName(peer.end)})`}`;
+      // the run by its id in capitals, or as the sheet names its runs (`runName`: the labels' designations)
+      return `splice to ${runName?.(peer.instance) ?? peer.instance.toUpperCase()} ${name}${peer.end === undefined ? '' : ` (${endName(peer.end)})`}`;
     })
     .join('; ');
 }
@@ -97,8 +98,12 @@ function stockOf(db: Db, cut: LooseCut): { stockPartNumber?: string; stock: stri
   return { ...(record?.partNumber === undefined ? {} : { stockPartNumber: record.partNumber }), stock: record === undefined ? cut.stock : wireDisplayName(db, cut.stock) };
 }
 
-/** The wires a design cuts for its loose bundles, in `looseCuts` order. */
-export function looseCutRows(design: CableDesign, db: Db, skip: ReadonlySet<string> = new Set()): LooseCutRow[] {
+/**
+ * The wires a design cuts for its loose bundles, in `looseCuts` order. `runName` names the run a
+ * spliced end is jointed onto (the hand-built sheet passes the labels' designations); absent, the
+ * run's id in capitals.
+ */
+export function looseCutRows(design: CableDesign, db: Db, skip: ReadonlySet<string> = new Set(), runName?: (segment: string) => string): LooseCutRow[] {
   const out: LooseCutRow[] = [];
   for (const cut of looseCuts(design, db, skip)) {
     if (cut.kind !== 'wire' || cut.from === undefined || cut.to === undefined) continue;
@@ -115,8 +120,8 @@ export function looseCutRows(design: CableDesign, db: Db, skip: ReadonlySet<stri
       ...(area === undefined ? {} : { gauge: `${awgOfMm2(area)} AWG` }),
       ...stockOf(db, cut),
       ...(cut.lengthMm === undefined ? {} : { length: lengthFromMm(cut.lengthMm) }),
-      from: looseEndText(design, db, cut.from),
-      to: looseEndText(design, db, cut.to),
+      from: looseEndText(design, db, cut.from, runName),
+      to: looseEndText(design, db, cut.to, runName),
     });
   }
   // the two wires of a pair name each other

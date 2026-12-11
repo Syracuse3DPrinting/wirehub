@@ -191,6 +191,20 @@ describe('branding settings', () => {
     expect(cleared.body).not.toHaveProperty('twistedPairs');
   });
 
+  it('keeps the process profile, stores only hand-built, and refuses what is neither', async () => {
+    const { deps: d } = deps();
+    const tag = (await get(d)).headers!.ETag!;
+    const saved = await put(d, { processProfile: 'hand-built' }, tag);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(saved.body).toMatchObject({ processProfile: 'hand-built' });
+    const next = (await get(d)).headers!.ETag!;
+    expect((await put(d, { processProfile: 'production' }, next)).status).toBe(400);
+    expect((await put(d, { processProfile: true }, next)).status).toBe(400);
+    const cleared = await put(d, { processProfile: 'standard' }, next);
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).not.toHaveProperty('processProfile');
+  });
+
   it('keeps the tape label layout and printer, and the hub\'s own label templates in its art (cs-gqbj)', async () => {
     const { deps: d } = deps();
     const tag = (await get(d)).headers!.ETag!;

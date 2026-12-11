@@ -122,6 +122,13 @@ describe('readDrawingMeta / readPhoto', () => {
     expect(readDrawingMeta({ twistedPairs: true }).ok).toBe(false);
   });
 
+  it('keeps the process profile, standard or hand-built, and refuses anything else', async () => {
+    expect(readDrawingMeta({ processProfile: 'hand-built' })).toEqual({ ok: true, meta: { processProfile: 'hand-built' } });
+    expect(readDrawingMeta({ processProfile: 'standard' })).toEqual({ ok: true, meta: { processProfile: 'standard' } });
+    expect(readDrawingMeta({ processProfile: 'production' }).ok).toBe(false);
+    expect(readDrawingMeta({ processProfile: true }).ok).toBe(false);
+  });
+
   it('keeps sheet options, dropping empty ones, refusing unknown ones', async () => {
     expect(readDrawingMeta({ sheet: { paper: 'letter', number: ' CBL-00101-3X ', revision: '', status: 'DRAFT', stampDate: true } })).toEqual({
       ok: true,
