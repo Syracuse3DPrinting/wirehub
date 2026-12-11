@@ -11,7 +11,8 @@
  * to nothing has no place: its label is still listed and printed, and no sheet draws it.
  */
 
-import type { CableDesign, HarnessLabel, Issue } from './model.ts';
+import { findWire, type CableDesign, type Db, type Element, type HarnessLabel, type Issue } from './model.ts';
+import { resolveElementPath } from './paths.ts';
 
 /** At most this many harness labels on one design. */
 export const MAX_HARNESS_LABELS = 8;
@@ -23,6 +24,8 @@ export const HARNESS_LABEL_LINE_LENGTH = 40;
 export const HARNESS_LABEL_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The id of a template a label may name (the same shape `@wirehub/docs` gives its template ids). */
 const TEMPLATE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/** The id of a label stock a label may name (the shape of a `@wirehub/docs` label preset id; the id itself is checked where the presets are known). */
+const STOCK_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -70,6 +73,36 @@ export function harnessLabelPlace(design: CableDesign, label: HarnessLabel): Har
     }
   }
   return undefined;
+}
+
+/**
+ * The outside diameter of what a harness label sits on, which is what its heat-shrink tube has to
+ * fit: `odMm` when the design gives one, else `why` it does not.
+ *
+ * It is the diameter of the stock of the run the label is placed on (a label on a part is on the
+ * run that part sits at): the record's `odMm`, which is over everything the stock has, a loom
+ * included, else the largest diameter of its outer layers. A run that carries only part of its
+ * stock (`scope`) is as thick as that part: one group's own outer layer, or one conductor's
+ * insulation. Several scoped parts together have no diameter the record states.
+ */
+export function harnessLabelOd(design: CableDesign, db: Db, label: HarnessLabel): { odMm: number; segment: string } | { why: string } {
+  const place = harnessLabelPlace(design, label);
+  if (place === undefined) return { why: 'it has no place on the cable' };
+  const segment = (design.instances?.segments ?? []).find((s) => s.id === place.segment);
+  const wire = segment === undefined ? undefined : findWire(db, segment.def);
+  if (segment === undefined || wire === undefined) return { why: `the stock of ${place.segment} is not in the library` };
+  const over = (elements: readonly Element[]): number | undefined => {
+    const all = elements.flatMap((e) => ((e.kind === 'insulation' || e.kind === 'shield') && e.odMm !== undefined ? [e.odMm] : []));
+    return all.length === 0 ? undefined : Math.max(...all);
+  };
+  let odMm: number | undefined;
+  if (segment.scope === undefined) odMm = wire.odMm ?? over(wire.structure.children);
+  else if (segment.scope.length === 1) {
+    const element = resolveElementPath(wire.structure, segment.scope[0] as string);
+    odMm = element === undefined ? undefined : element.kind === 'group' ? over(element.children) : element.kind === 'conductor' ? element.insulatedOdMm : element.odMm;
+  } else return { why: `${segment.id} carries ${segment.scope.length} parts of its stock, which have no outside diameter together` };
+  if (odMm === undefined || !Number.isFinite(odMm) || odMm <= 0) return { why: `the stock of ${segment.id} has no outside diameter` };
+  return { odMm, segment: segment.id };
 }
 
 /** A label's own lines as they print: trimmed, blank ones dropped, cut to the limits. */
@@ -122,6 +155,9 @@ export function harnessLabelIssues(design: CableDesign): Issue[] {
     if (friendly !== undefined && (typeof friendly !== 'string' || friendly.length > HARNESS_LABEL_LINE_LENGTH)) issues.push(bad(`${name}: friendly must be text of at most ${HARNESS_LABEL_LINE_LENGTH} characters`, where));
     const template = entry['template'];
     if (template !== undefined && (typeof template !== 'string' || !TEMPLATE_ID.test(template))) issues.push(bad(`${name}: template must be a label template id (lowercase letters, digits, dot, dash)`, where));
+    const stock = entry['stock'];
+    if (stock !== undefined && (typeof stock !== 'string' || !STOCK_ID.test(stock))) issues.push(bad(`${name}: stock must be a label stock id (lowercase letters, digits, dot, dash)`, where));
+    if (entry['cover'] !== undefined && entry['cover'] !== true) issues.push(bad(`${name}: cover is true, or left out`, where));
     const lines = entry['lines'];
     if (lines !== undefined && !(Array.isArray(lines) && lines.every((line) => typeof line === 'string'))) issues.push(bad(`${name}: lines must be a list of text lines`, where));
     else if (Array.isArray(lines) && (lines.length > HARNESS_LABEL_LINES || lines.some((line: string) => line.length > HARNESS_LABEL_LINE_LENGTH))) {

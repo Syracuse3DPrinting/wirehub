@@ -157,7 +157,7 @@ export function tapeLabelSvg(label: WireLabel, preset: LabelPreset, content: Tap
   const layout = tapeLayout(label, preset, content);
   const { tape } = layout;
   const out: string[] = [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n3(layout.lengthMm)} ${n3(tape.width.mm)}" width="${n3(layout.lengthMm)}mm" height="${n3(tape.width.mm)}mm" data-tape="${escapeHtml(preset.id)}" data-tape-colors="${escapeHtml(tape.colors)}" data-length-mm="${n3(layout.lengthMm)}" data-auto-length="${layout.autoLength}" data-page="${page?.page ?? 1}" data-pages="${page?.pages ?? 1}" font-family="${q(undefined)}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n3(layout.lengthMm)} ${n3(tape.width.mm)}" width="${n3(layout.lengthMm)}mm" height="${n3(tape.width.mm)}mm" data-tape="${escapeHtml(preset.id)}"${tape.tube === undefined ? '' : ` data-tube-mm="${tape.tube.widthMm}"`} data-tape-colors="${escapeHtml(tape.colors)}" data-length-mm="${n3(layout.lengthMm)}" data-auto-length="${layout.autoLength}" data-page="${page?.page ?? 1}" data-pages="${page?.pages ?? 1}" font-family="${q(undefined)}">`,
     frameFontStyle(),
     `<rect width="${n3(layout.lengthMm)}" height="${n3(tape.width.mm)}" fill="${tape.tapeColor}"${tape.clear ? ' stroke="#9aa7b0" stroke-width="0.15"' : ''}/>`,
     `<g data-label="${escapeHtml(label.id)}">`,

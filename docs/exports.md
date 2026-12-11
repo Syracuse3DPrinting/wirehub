@@ -70,7 +70,8 @@ column order.
   crimp housing on record has the header row only. Contacts, seals and plugs are also BOM
   lines (section "Contacts, seals & plugs", counted per cavity); tools are not.
 - **Labels:** `label_id, segment, end, designation, line_1, line_2, line_3, offset_mm,
-  position, stock_part_number, length_mm`.
+  position, stock_part_number, length_mm`. When a label has a label stock of its own or a clear
+  cover (below), three more: `label_stock, tube_mm, cover`.
 - **Continuity:** below.
 
 ## Wire labels
@@ -108,6 +109,8 @@ harness, as against a label per run end. They are the design's `labels`, a list 
 | `friendly` | optional short name, at most 40 characters: usually the end it sits at |
 | `lines` | optional text of its own, at most 3 lines of 40 characters, in place of the generated lines |
 | `template` | optional label template id for this label on tape |
+| `stock` | optional label stock for this label, a tape or tube preset id (`hse-17.7`, `tze-12-231`), in place of the tube sized from the cable |
+| `cover` | optional, `true`: a clear heat-shrink cover goes over the label |
 
 With no `lines`, a harness label reads its `friendly` over the design's name, or the design's name
 alone. A label on a part sits where the part does: at the breakout for a breakout's mold, at the
@@ -127,6 +130,50 @@ refuse a save. `label-unknown-segment` and `label-unknown-mechanical` are errors
 saves with the finding and cannot be released until it is cleared. `label-off-run` (a distance
 beyond the run's length), `label-too-long` and `label-no-place` are warnings. Removing a run or
 a part in the editor removes the labels placed on it.
+
+### Heat-shrink tube, sized from the cable
+
+A harness label is usually printed on heat-shrink tube and shrunk onto the harness, so its stock
+follows the cable, not the print. The tube presets are printed 2:1 heat-shrink tube:
+
+| Preset | Tube | Fits a cable of | Printer set to |
+| --- | --- | --- | --- |
+| `hse-5.8` | 5.8 mm (0.23 in) | 1.7 to 3.2 mm | 6 mm tape |
+| `hse-8.8` | 8.8 mm (0.35 in) | 2.6 to 5.1 mm | 9 mm tape |
+| `hse-11.7` | 11.7 mm (0.46 in) | 3.6 to 7.0 mm | 12 mm tape |
+| `hse-17.7` | 17.7 mm (0.70 in) | 5.4 to 10.6 mm | 18 mm tape |
+| `hse-23.6` | 23.6 mm (0.93 in) | 7.3 to 14.3 mm | 24 mm tape |
+
+The widths and ranges are from Brother's HSe heat shrink tube data sheet. A tube is printed with
+the printer set to the TZe tape of the nearest width, so its preview, its printable band and the
+paper written into its `.lbx` are that tape's; that pairing is inferred, and the preset's `src`
+says so. A tube is black on white. `preset=hse-17.7` prints any label on one.
+
+Each harness label gets the smallest tube whose range holds the outside diameter of what it sits
+on: the `odMm` of the stock of its run (over everything the stock has, a loom included), or, for a
+run that carries one part of its stock, that part's own outer diameter. An 8 mm run takes
+`hse-17.7`. A label's own `stock` wins over the pick, and may be a tape. Where the stock has no
+outside diameter, the run carries several parts of its stock, or no tube fits, the label has no
+stock of its own and prints on the print's stock as before.
+
+A label with a stock of its own is drawn and written on it wherever labels are printed one to a
+page: the tape preview and its PNG and PDF (any `tze-…` or `hse-…` preset) and every `.lbx`,
+whatever stock the download asks for. A sheet of die-cut labels still lays every label out on its
+grid. Labels of one stock are listed together, the stocks in the order the design first uses them,
+so one cassette is printed at a time. The build sheet's kit and Assembly pages gain a Stock column
+(`Heat-shrink tube 17.7 mm (0.70 in), for 8 mm`), and say `the print's stock` with the reason where
+none was picked; the labels CSV gains `label_stock`, `tube_mm` and `cover`.
+
+`"cover": true` adds a clear heat-shrink cover: tube of the label's size, cut 5 mm longer than the
+printed label at each end. It is kit material, not a part of the library: the kit lists it under
+its label with its cut length, and the Assembly page lists it straight after the label it goes
+over. The cut length is worked out from the label as it prints (its template, the part number and
+revision); a label on no tape or tube is given the margin in words. In the editor the run's
+**harness labels** fields have **label stock** (Sized from the cable, or a tape or tube), a line
+saying what the label prints on, and **clear cover**.
+
+A `stock` that is not the id of a tape or tube is ignored (the sheet says so beside the label);
+one that is not an id at all, or a `cover` that is not `true`, is `invalid-labels`.
 
 ### Brother P-touch tape (TZe)
 

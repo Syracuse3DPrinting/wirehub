@@ -17,6 +17,7 @@ export {
   MAX_HARNESS_LABELS,
   harnessLabelIssues,
   harnessLabelLines,
+  harnessLabelOd,
   harnessLabelPlace,
   harnessLabelsOf,
   nextHarnessLabelId,
