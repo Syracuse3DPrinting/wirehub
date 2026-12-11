@@ -228,7 +228,9 @@ says so. A tube is black on white. `preset=hse-17.7` prints any label on one.
 Each harness label gets the smallest tube whose range holds the outside diameter of what it sits
 on: the `odMm` of the stock of its run (over everything the stock has, a loom included), or, for a
 run that carries one part of its stock, that part's own outer diameter. An 8 mm run takes
-`hse-17.7`. A label's own `stock` wins over the pick, and may be a tape. Where the stock has no
+`hse-17.7`. On a loose bundle it is the loom's diameter on every run, a leg past a breakout
+included: the covering's own `odMm`, else that of the sleeving the bundle names for it in
+`cutFrom`. A label's own `stock` wins over the pick, and may be a tape. Where the stock has no
 outside diameter, the run carries several parts of its stock, or no tube fits, the label has no
 stock of its own and prints on the print's stock as before.
 

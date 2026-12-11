@@ -303,7 +303,7 @@ on the harness, each `{ id, at, friendly?, lines?, template?, stock?, cover?, qr
 them after the wire labels, and the drawing, formboard and build sheet show where each goes.
 A harness label's stock is derived, not stored: the smallest heat-shrink tube preset whose range
 holds the outside diameter of what the label sits on (`harnessLabelOd`: the run's stock `odMm`,
-or the one scoped part's own), unless `stock` names a tape or tube; `cover: true` adds a clear
+or the one scoped part's own; on a loose bundle the loom's, on every run), unless `stock` names a tape or tube; `cover: true` adds a clear
 heat-shrink cover of the same size to the kit, cut a little longer than the printed label.
 `qr` is the label's own choice of a QR code, over the print's and the hub's. What a tape label looks
 like is a label template (`@wirehub/docs` `label-templates.ts`): stacked lines, each with a share
