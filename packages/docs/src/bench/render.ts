@@ -11,7 +11,7 @@
 import { spell } from '@wirehub/model';
 import { deriveLabels, labelsHtml } from '../exports/labels.ts';
 import { resolveTestParameters, type TestParameters } from '../exports/test-params.ts';
-import { findWire, placedDesign, stockScreens, resolveTerminal, terminalKey, validateDesign, type CableDesign, type Db, endName } from '@wirehub/model';
+import { findConnector, findWire, placedDesign, stockScreens, resolveTerminal, terminalKey, validateDesign, type CableDesign, type Db, endName } from '@wirehub/model';
 import { catalogDepictions, type DepictionSource } from '@wirehub/layout';
 
 import { deriveDrawing, type DrawingFace } from '../drawing/model.ts';
@@ -23,7 +23,8 @@ import { SHEET_STYLESHEET } from '../styles.ts';
 import { compareStrings, escapeHtml } from '../text.ts';
 import { lengthFromMm } from '../units.ts';
 import { conductorPaint } from '@wirehub/render-svg';
-import { boardFigure, breakoutFigure, faceFigure, landingWords, layoutFigure, stripFigure, type FaceSource } from './figures.ts';
+import { boardFigure, breakoutFigure, faceFigure, landingWords, layoutFigure, pictureFace, stripFigure, type FaceSource } from './figures.ts';
+import { depictedRender } from '../drawing/depiction-art.ts';
 import { footHtml, headerFrameCss, headerHtml, type SheetHeader } from './header.ts';
 import { deriveBench, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
 import { breakoutSection } from './breakouts.ts';
@@ -194,6 +195,17 @@ function landingList(landings: readonly Landing[], narrow = false): string {
 }
 
 /**
+ * A connector's supplied wire-side picture (a depiction's `render-wire-side`, `specs/depictions.md`
+ * section 10) as the face its landings are drawn on, when the art in force has one anchored for
+ * every pin this termination lands on. A crimp housing keeps its row-wise leaders over it.
+ */
+function pictureFor(source: DepictionSource | undefined, db: Db, term: Termination, cableSide: 'left' | 'right'): FaceSource | undefined {
+  const def = term.kind === 'connector' ? findConnector(db, term.def) : undefined;
+  const render = def === undefined ? undefined : depictedRender(source, def);
+  return render === undefined ? undefined : pictureFace(term, render, 'Wire side', isCrimpHousing(db, term.def), cableSide);
+}
+
+/**
  * The drawing-sheet face (or side-view plug) for a connector instance, when there is one. The
  * caption is the face's own `subtitle` when its art sets one; else a crimp housing (`crimp`) is
  * seen from its wire side and anything else from its solder side.
@@ -285,7 +297,7 @@ function endPage(
         ? boardFigure(term, source, cableSide)
         : (() => {
             // a pin or two straight onto a connector another part carries is listed, not drawn
-            const face = index > 0 && term.landings.length < 3 ? undefined : faceFor(drawing, term.instance, isCrimpHousing(db, term.def));
+            const face = index > 0 && term.landings.length < 3 ? undefined : (pictureFor(source, db, term, cableSide) ?? faceFor(drawing, term.instance, isCrimpHousing(db, term.def)));
             return face === undefined ? undefined : faceFigure(term, face, cableSide, index === 0 ? 70 : end.terminations.some((t) => t.mounted.some((m) => m.instance === term.instance)) ? 24 : 38);
           })();
     if (figure === undefined && term.kind !== 'pcba' && index > 0) {
