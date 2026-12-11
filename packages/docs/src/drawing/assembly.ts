@@ -842,9 +842,10 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
      * The harness labels on a segment (`Drawing.labels`): each a flag across the lead from
      * (x1, y1) to (x2, y2) where it sits, captioned with its name over it. `across`: the lead's
      * width, pt. A flag is never drawn on the very end of the lead (under the part there) nor on
-     * the cable's break mark at its middle.
+     * the cable's break mark at its middle. `under`: the caption goes under the flag, for a lead
+     * that hangs below the cable, where a caption over it would lie on the cable.
      */
-    const flagsOn = (segment: string | undefined, x1: number, y1: number, x2: number, y2: number, across: number): void => {
+    const flagsOn = (segment: string | undefined, x1: number, y1: number, x2: number, y2: number, across: number, under = false): void => {
       for (const label of (drawing.labels ?? []).filter((l) => l.segment === segment)) {
         const inside = Math.min(0.9, Math.max(0.1, label.at));
         const t = Math.abs(inside - 0.5) < 0.07 ? 0.4 : inside;
@@ -858,8 +859,9 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
             `<line x1="${R(-w / 2)}" y1="${R(h / 2)}" x2="${R(w / 2)}" y2="${R(-h / 2)}" stroke="${INK}" stroke-width="0.35"/></g>`,
         );
         const reach = Math.hypot(w, h) / 2;
-        s.labels.push(text(at.x, at.y - reach - 3, label.name, 7.5, { anchor: 'middle' }));
-        s.seen(at.y - reach - 11, at.y + reach);
+        s.labels.push(text(at.x, under ? at.y + reach + 9 : at.y - reach - 3, label.name, 7.5, { anchor: 'middle' }));
+        if (under) s.seen(at.y - reach, at.y + reach + 11);
+        else s.seen(at.y - reach - 11, at.y + reach);
       }
     };
 
@@ -1153,7 +1155,8 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
         // bands 7: a mold placed along the lead, on it, its balloon on the lead's far side from the cable
         const onLead: InlineDrawn[] = [];
         inlineOn(whip.segment, start, from, partAt, y, half * 2, onLead);
-        flagsOn(whip.segment, start, from, partAt, y, half * 2);
+        // a branch off the main line leaves right under the cable: its caption goes under its flag
+        flagsOn(whip.segment, start, from, partAt, y, half * 2, side === undefined && vs === 1);
         if (onLead.length > 0) inlineBalloons(onLead, vs as 1 | -1, vs === 1 ? Math.max(...onLead.map((d) => d.y)) : Math.min(...onLead.map((d) => d.y)));
         // the lead's balloon, its leader to the middle of the run (bands 7: short of the first mold on it)
         if (whip.balloon !== undefined) {
