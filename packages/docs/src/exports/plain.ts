@@ -12,7 +12,9 @@ import { deriveBomSheet } from '../bom-sheet.ts';
 import { benchOptions } from '../build-sheet.ts';
 import { deriveTestSpec } from '../test-spec.ts';
 import { facts, markdownTable } from '../text.ts';
-import { deriveHarnessLabels, deriveRunLabels } from './labels.ts';
+import { registeredTitleBlock } from '../drawing/assets.ts';
+import { labelPresetOf } from './label-presets.ts';
+import { deriveHarnessLabels, deriveRunLabels, harnessStockCell, harnessStocked, labelCover, tapeContent } from './labels.ts';
 import { bomTable, cutListTable, type ExportOptions } from './rows.ts';
 import { resolveTestParameters, testParameterLines } from './test-params.ts';
 
@@ -90,7 +92,15 @@ export function buildSheetMarkdown(design: CableDesign, db: Db, options: ExportO
   const harness = deriveHarnessLabels(design, db);
   if (harness.length > 0) {
     out.push('', '## Harness labels', '');
-    out.push(markdownTable(['Label', 'Reads', 'Position'], harness.map((l) => [l.harness?.friendly ?? l.designation, l.lines.join(' · '), l.position])));
+    // a label with a stock of its own (a heat-shrink tube sized from the cable) or a clear cover says so; else the table it had
+    if (harnessStocked(harness)) {
+      const fallback = labelPresetOf(registeredTitleBlock().labelPreset);
+      out.push(markdownTable(['Label', 'Reads', 'Stock', 'Position'], harness.flatMap((l) => {
+        const name = l.harness?.friendly ?? l.designation;
+        const cover = labelCover(l, tapeContent({ ...(header.productPn === undefined ? {} : { pn: header.productPn }), ...(header.revision === undefined ? {} : { rev: header.revision }), design: design.id }), fallback);
+        return [[name, l.lines.join(' · '), harnessStockCell(l), l.position], ...(cover === undefined ? [] : [[`${name} cover`, '', cover.text, 'over the label, shrunk after it']])];
+      })));
+    } else out.push(markdownTable(['Label', 'Reads', 'Position'], harness.map((l) => [l.harness?.friendly ?? l.designation, l.lines.join(' · '), l.position])));
   }
 
   const spec = deriveTestSpec(design, db, { continuityOhmsMax: parameters.continuityOhmsMax });

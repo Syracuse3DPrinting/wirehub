@@ -1322,6 +1322,14 @@ export interface HarnessLabel {
   lines?: string[];
   /** the tape label template this label prints with (`@wirehub/docs` label templates); absent: the print's, else the hub's, else the built-in harness layout */
   template?: string;
+  /**
+   * The label stock this label is printed on, a `@wirehub/docs` label preset id (`hse-17.7`,
+   * `tze-12-231`), for the odd case. Absent: the heat-shrink tube that fits what the label sits
+   * on, picked from its outside diameter (`harnessLabelOd`), else the print's own stock.
+   */
+  stock?: string;
+  /** a clear heat-shrink cover over the label, a little longer than it, of the same tube size: kit material the build sheet lists and fits after the label */
+  cover?: true;
 }
 
 /**

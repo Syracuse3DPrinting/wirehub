@@ -25,16 +25,16 @@
  * says where it sits (`WireLabel.harness`).
  */
 
-import { breakoutAt, findMechanical, findWire, harnessLabelLines, harnessLabelPlace, harnessLabelsOf, mainLineOf, resolveElementPath, tagValue, type CableDesign, type Db, type WireLabelsMode } from '@wirehub/model';
+import { breakoutAt, findMechanical, findWire, harnessLabelLines, harnessLabelOd, harnessLabelPlace, harnessLabelsOf, mainLineOf, resolveElementPath, tagValue, type CableDesign, type Db, type HarnessLabel, type WireLabelsMode } from '@wirehub/model';
 
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds } from '../supplied.ts';
 import { compareStrings, escapeHtml, htmlTable } from '../text.ts';
 import { PLEX_MONO_STACK, PLEX_SANS_STACK, fitText, frameFontStyle, frameGeometry, frameSvgGroup, type PaperId, type SheetFrameSpec } from '../frame/index.ts';
 import { registeredTitleBlock } from '../drawing/assets.ts';
-import { LABEL_PRESETS, defaultLabelPreset, labelPresetOf, type LabelPreset } from './label-presets.ts';
+import { LABEL_PRESETS, defaultLabelPreset, labelPresetOf, mmAndInches, tubePresetForOd, type LabelPreset } from './label-presets.ts';
 import { qrPayload, qrSvg } from './qr.ts';
-import { labelOwnFacts, tapeLabelSvg, type TapeContent } from './tape-label.ts';
+import { labelOwnFacts, tapeLabelSvg, tapeLayout, type TapeContent } from './tape-label.ts';
 import { PAPERS } from '../frame/paper.ts';
 import type { Table } from './table.ts';
 
@@ -63,7 +63,23 @@ export interface WireLabel {
    * (a template's `{friendly}`), the template it asks for and the part it sits on. `placed` is
    * false when its part has no place on the cable; `segment`, `end` and `offsetMm` then say nothing.
    */
-  harness?: { id: string; friendly?: string; template?: string; mechanical?: string; placed: boolean };
+  harness?: {
+    id: string;
+    friendly?: string;
+    template?: string;
+    mechanical?: string;
+    placed: boolean;
+    /**
+     * The label stock this label is printed on (a tape or tube preset id), when it has one of its
+     * own: the stock the design names for it (`own`), else the heat-shrink tube that fits the
+     * outside diameter `odMm` of what it sits on (`od`). Absent: the print's stock.
+     */
+    stock?: { preset: string; picked: 'od' | 'own'; odMm?: number };
+    /** why the label has no stock of its own, in words */
+    stockNote?: string;
+    /** a clear heat-shrink cover goes over the label */
+    cover?: true;
+  };
   /** the design's platform: the value of its `platform/…` tag in capitals (a template's `{platform}`); absent when it has none */
   platform?: string;
 }
@@ -158,7 +174,7 @@ export function deriveHarnessLabels(design: CableDesign, db: Db): WireLabel[] {
   // a run keeps its designation with the generated labels off
   const designations = runDesignations(design, db);
   const cut = (text: string): string => text.trim().slice(0, 40);
-  return authored.map((label) => {
+  const derived = authored.map((label): WireLabel => {
     const place = harnessLabelPlace(design, label);
     const own = harnessLabelLines(label);
     const friendly = typeof label.friendly !== 'string' || label.friendly.trim() === '' ? undefined : cut(label.friendly);
@@ -187,9 +203,71 @@ export function deriveHarnessLabels(design: CableDesign, db: Db): WireLabel[] {
         ...(typeof label.template !== 'string' ? {} : { template: label.template }),
         ...(part === undefined ? {} : { mechanical: part }),
         placed: place !== undefined,
+        ...harnessLabelStock(design, db, label),
+        ...(label.cover === true ? { cover: true as const } : {}),
       },
     };
   });
+  // one cassette at a time: the labels of one stock together, the stocks in the order the design first uses them, the design's order within a stock
+  const stocks: string[] = [];
+  for (const label of derived) {
+    const stock = label.harness?.stock?.preset ?? '';
+    if (!stocks.includes(stock)) stocks.push(stock);
+  }
+  return stocks.flatMap((stock) => derived.filter((label) => (label.harness?.stock?.preset ?? '') === stock));
+}
+
+/**
+ * The label stock a harness label is printed on: the tape or tube the design names for it, else
+ * the smallest heat-shrink tube whose range holds the outside diameter of what it sits on
+ * (`@wirehub/model` `harnessLabelOd`). Neither: no stock of its own, and why.
+ */
+function harnessLabelStock(design: CableDesign, db: Db, label: HarnessLabel): { stock?: { preset: string; picked: 'od' | 'own'; odMm?: number }; stockNote?: string } {
+  let note: string | undefined;
+  if (typeof label.stock === 'string') {
+    const own = labelPresetOf(label.stock);
+    if (own?.kind === 'tape') return { stock: { preset: own.id, picked: 'own' } };
+    note = own === undefined ? `'${label.stock}' is not a label stock` : `'${label.stock}' is not a tape or a tube`;
+  }
+  const od = harnessLabelOd(design, db, label);
+  if ('why' in od) return { stockNote: note === undefined ? od.why : `${note}; ${od.why}` };
+  const tube = tubePresetForOd(od.odMm);
+  if (tube === undefined) return { stockNote: `${note === undefined ? '' : `${note}; `}no heat-shrink tube fits ${od.odMm} mm` };
+  return { stock: { preset: tube.id, picked: 'od', odMm: od.odMm }, ...(note === undefined ? {} : { stockNote: note }) };
+}
+
+/** The tape or tube a label is printed on in place of the print's stock: a harness label's own, when it has one. */
+export function labelOwnPreset(label: Pick<WireLabel, 'harness'>): LabelPreset | undefined {
+  const own = labelPresetOf(label.harness?.stock?.preset);
+  return own?.kind === 'tape' ? own : undefined;
+}
+
+/** A label's stock in words for a bench: `Heat-shrink tube 17.7 mm (0.70 in)`, or a tape by its name; empty when it has none of its own. */
+export function labelStockText(label: Pick<WireLabel, 'harness'>): string {
+  const own = labelOwnPreset(label);
+  if (own === undefined) return '';
+  const tube = own.tape?.tube;
+  return tube === undefined ? own.label : `Heat-shrink tube ${mmAndInches(tube.widthMm)}`;
+}
+
+/** A clear cover is this much longer than its label at each end (mm). */
+export const COVER_MARGIN_MM = 5;
+
+/**
+ * The clear heat-shrink cover over a harness label that asks for one: the label's tube size, cut
+ * `COVER_MARGIN_MM` longer than the printed label at each end. The length is known once the label
+ * is laid out on a tape or tube (its own, else `fallback` when that is one); the size, when the
+ * label is on a tube.
+ */
+export function labelCover(label: WireLabel, content: TapeContent = {}, fallback?: LabelPreset): { tubeMm?: number; lengthMm?: number; text: string } | undefined {
+  if (label.harness?.cover !== true) return undefined;
+  const own = labelOwnPreset(label);
+  const preset = own ?? (fallback?.kind === 'tape' ? fallback : undefined);
+  const tubeMm = own?.tape?.tube?.widthMm;
+  const lengthMm = preset === undefined ? undefined : Math.ceil(tapeLayout(label, preset, content).lengthMm + 2 * COVER_MARGIN_MM);
+  const size = tubeMm === undefined ? 'Clear heat-shrink tube, sized to the cable' : `Clear heat-shrink tube ${mmAndInches(tubeMm)}`;
+  const length = lengthMm === undefined ? `cut ${COVER_MARGIN_MM} mm longer than the label at each end` : `cut ${lengthMm} mm`;
+  return { ...(tubeMm === undefined ? {} : { tubeMm }), ...(lengthMm === undefined ? {} : { lengthMm }), text: `${size}, ${length}` };
 }
 
 /**
@@ -307,26 +385,57 @@ function labelsOf(design: CableDesign, db: Db, generated: boolean): WireLabel[] 
 
 export const LABEL_HEADERS = ['label_id', 'segment', 'end', 'designation', 'line_1', 'line_2', 'line_3', 'offset_mm', 'position', 'stock_part_number', 'length_mm', 'core'] as const;
 
+/** The columns a table gains when a label has a stock of its own or a clear cover: the stock's preset id, the tube's width (mm), and `yes` for a cover. */
+export const LABEL_STOCK_HEADERS = ['label_stock', 'tube_mm', 'cover'] as const;
+
 export function labelsTable(labels: readonly WireLabel[]): Table {
+  // a design none of whose labels has a stock of its own keeps the table it had
+  const stocked = labels.some((l) => l.harness?.stock !== undefined || l.harness?.cover === true);
   return {
     name: 'Labels',
-    headers: LABEL_HEADERS,
+    headers: stocked ? [...LABEL_HEADERS, ...LABEL_STOCK_HEADERS] : LABEL_HEADERS,
     rows: labels.map((l) => [
       // a harness label whose part has no place on the cable names no run end
       l.id, l.segment, l.harness?.placed === false ? '' : l.end, l.designation, l.lines[0] ?? '', l.lines[1] ?? '', l.lines[2] ?? '', l.harness?.placed === false ? '' : l.offsetMm, l.position, l.stock ?? '', l.lengthMm ?? '', l.core ?? '',
+      ...(stocked ? [l.harness?.stock?.preset ?? '', labelOwnPreset(l)?.tape?.tube?.widthMm ?? '', l.harness?.cover === true ? 'yes' : ''] : []),
     ]),
   };
 }
 
 /** The build sheet's block for the harness labels: what each reads and where it goes. */
-export function harnessLabelsHtml(labels: readonly WireLabel[]): string {
+export function harnessLabelsHtml(labels: readonly WireLabel[], content: TapeContent = {}): string {
   const harness = labels.filter((l) => l.harness !== undefined);
   if (harness.length === 0) return '';
-  return htmlTable(
-    'cs-cut cs-labels',
-    ['Label', 'Reads', 'Position'],
-    harness.map((l) => [l.harness?.friendly ?? l.designation, l.lines.join(' · '), l.position]),
-  ).replace('<table', '<table data-labels="harness"');
+  const name = (l: WireLabel): string => l.harness?.friendly ?? l.designation;
+  // a design none of whose labels has a stock of its own or a cover keeps the table it had
+  if (!harnessStocked(harness)) {
+    return htmlTable(
+      'cs-cut cs-labels',
+      ['Label', 'Reads', 'Position'],
+      harness.map((l) => [name(l), l.lines.join(' · '), l.position]),
+    ).replace('<table', '<table data-labels="harness"');
+  }
+  // each label, then its clear cover: the cover goes on over the label it belongs to
+  const rows = harness.flatMap((l) => {
+    const cover = labelCover(l, content, labelPresetOf(registeredTitleBlock().labelPreset));
+    return [
+      [name(l), l.lines.join(' · '), harnessStockCell(l), l.position],
+      ...(cover === undefined ? [] : [[`${name(l)} cover`, '', cover.text, `over the label, shrunk after it`]]),
+    ];
+  });
+  return htmlTable('cs-cut cs-labels', ['Label', 'Reads', 'Stock', 'Position'], rows).replace('<table', '<table data-labels="harness"');
+}
+
+/** Whether any of a design's harness labels has a stock of its own or a clear cover (the sheets then say so). */
+export function harnessStocked(labels: readonly WireLabel[]): boolean {
+  return labels.some((l) => l.harness?.stock !== undefined || l.harness?.cover === true);
+}
+
+/** A harness label's stock for a sheet: its own in words, else that it is on the print's stock and why. */
+export function harnessStockCell(label: WireLabel): string {
+  const own = labelStockText(label);
+  if (own !== '') return label.harness?.stock?.picked === 'od' && label.harness.stock.odMm !== undefined ? `${own}, for ${label.harness.stock.odMm} mm` : own;
+  return label.harness?.stockNote === undefined ? `the print's stock` : `the print's stock (${label.harness.stockNote})`;
 }
 
 /** The build sheet's block: the same labels, in words a bench can apply. */
@@ -492,7 +601,8 @@ function tapeSheetSvg(labels: readonly WireLabel[], preset: LabelPreset, options
   const page = Math.min(Math.max(1, Math.floor(options.page ?? 1)), pages);
   const label = all[page - 1];
   if (label === undefined) return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n3(preset.layout.pageWidth)} ${n3(preset.layout.pageHeight)}" width="${n3(preset.layout.pageWidth)}mm" height="${n3(preset.layout.pageHeight)}mm" data-page="1" data-pages="1"/>`;
-  return tapeLabelSvg(label, preset, tapeContent(options), { page, pages });
+  // a harness label with a stock of its own is drawn on that, not on the print's tape
+  return tapeLabelSvg(label, labelOwnPreset(label) ?? preset, tapeContent(options), { page, pages });
 }
 
 /** What a tape label carries besides its own lines: the part number and revision, the QR and the template. */

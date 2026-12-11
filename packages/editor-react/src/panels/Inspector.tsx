@@ -49,7 +49,7 @@ import {
   type InstanceKind,
   type ResolvedTerminal,
   type TerminalRef, endName } from '@wirehub/model';
-import { wireDisplayName } from '@wirehub/docs';
+import { deriveHarnessLabels, harnessStockCell, labelPresetOptions, wireDisplayName } from '@wirehub/docs';
 import {
   IconCheck,
   IconChevronDown,
@@ -1268,9 +1268,13 @@ function SegmentLabels({ state, id }: { state: EditorState; id: string }): JSX.E
  */
 function HarnessLabels({ state, id }: { state: EditorState; id: string }): JSX.Element {
   const { dispatch } = useEditorApi();
-  const { design } = state;
+  const { design, db } = state;
   const all = harnessLabelsOf(design);
   const here = all.filter((label) => 'segment' in label.at && label.at.segment === id);
+  // what each label prints on: the tube sized from this run, or the stock the label names
+  const derived = here.length === 0 ? [] : deriveHarnessLabels(design, db);
+  // a label is printed on a tape or a tube: the sheet and roll stocks are the whole print's choice
+  const stocks = labelPresetOptions().filter((option) => option.group === 'Heat-shrink tube' || option.group.startsWith('Brother TZe'));
   const write = (labels: HarnessLabel[], description: string): void =>
     dispatch({ type: 'apply-design', design: withHarnessLabels(design, labels), description, record: true });
   const change = (labelId: string, next: (label: HarnessLabel) => HarnessLabel, description: string): void =>
@@ -1327,6 +1331,39 @@ function HarnessLabels({ state, id }: { state: EditorState; id: string }): JSX.E
                 change(label.id, () => (lines.length === 0 ? rest : { ...rest, lines }), `wrote the text of harness label ${name}`);
               }}
             />
+            <label className="cs-field">
+              <span>{`${label.id} label stock`}</span>
+              <Select
+                className="cs-input"
+                aria-label={`${label.id} label stock`}
+                value={label.stock ?? 'auto'}
+                onValueChange={(stock) => {
+                  const { stock: _old, ...rest } = label;
+                  change(label.id, () => (stock === 'auto' ? rest : { ...rest, stock }), `chose the label stock of harness label ${name}`);
+                }}
+                options={[{ value: 'auto', label: 'Sized from the cable' }, ...stocks]}
+              />
+            </label>
+            {(() => {
+              const printed = derived.find((l) => l.harness?.id === label.id);
+              return printed === undefined ? null : (
+                <p className="cs-meta" data-label-stock={label.id}>
+                  Prints on {harnessStockCell(printed)}
+                </p>
+              );
+            })()}
+            <label className="cs-field">
+              <span>{`${label.id} clear cover`}</span>
+              <input
+                type="checkbox"
+                aria-label={`${label.id} clear cover`}
+                checked={label.cover === true}
+                onChange={(event) => {
+                  const { cover: _old, ...rest } = label;
+                  change(label.id, () => (event.target.checked ? { ...rest, cover: true } : rest), `${event.target.checked ? 'added' : 'removed'} the clear cover of harness label ${name}`);
+                }}
+              />
+            </label>
             <button type="button" className="cs-link" onClick={() => write(all.filter((l) => l.id !== label.id), `removed harness label ${name}`)}>
               remove {label.id}
             </button>
