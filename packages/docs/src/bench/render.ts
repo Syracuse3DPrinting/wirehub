@@ -20,6 +20,8 @@ import { deriveBomSheet, designAtTrunkLength, type BomSheet, type BomSheetOption
 import { looseCoveringRows, looseCutRows } from '../loose.ts';
 import { deriveTestSpec, type Port, type TestSpec } from '../test-spec.ts';
 import { brandSheetCss } from '../drawing/brand-font.ts';
+import { twistedPairsShown } from '../drawing/assets.ts';
+import { pairsNote, stockPairs } from '../twisted-pairs.ts';
 import { SHEET_STYLESHEET } from '../styles.ts';
 import { compareStrings, escapeHtml } from '../text.ts';
 import { lengthFromMm } from '../units.ts';
@@ -669,6 +671,7 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
 
   const pages: { title: string; html: string }[] = [];
   const preppedBundles = new Set<string>();
+  const pairsShown = twistedPairsShown(options.drawing);
   const prep = design.instances.segments
     .filter((segment) => (segment.id === trunkId || !covered.has(segment.id)) && !withTrunk.has(segment.id))
     .map((segment) => {
@@ -682,7 +685,9 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
         return block(`Prep — wires (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`, stepsHtml(prepSteps(wire, false, db, { soldered })));
       }
       const title = `Prep — ${segment.id === trunkId ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '')} (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`;
-      return block(title, stepsHtml(prepSteps(wire, stockScreens(wire).mass, db, { soldered: segmentSoldered(bench, design, db, segment.id) })));
+      // the stock's twisted pairs, named for the builder when the design or the hub asks for them
+      const pairs = pairsShown ? pairsNote(stockPairs(wire, segment)) : '';
+      return block(title, `${stepsHtml(prepSteps(wire, stockScreens(wire).mass, db, { soldered: segmentSoldered(bench, design, db, segment.id) }))}${pairs === '' ? '' : `<p class="cs-legend" data-pairs>${escapeHtml(pairs)}</p>`}`);
     })
     .join('');
   // the soldering step belongs on a sheet that solders something: an all-crimp build has none

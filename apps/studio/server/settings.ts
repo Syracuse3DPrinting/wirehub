@@ -163,6 +163,8 @@ export interface BrandingRecord {
   labelPrinter?: string;
   /** the generated wire labels (`W1-A`, `W1-B`) off for every design that does not set its own `wireLabels`; unset = on */
   wireLabels?: 'off';
+  /** mark twisted pairs (a twist mark in the wire table and on the schematic, a note in the build sheet's prep) on every design that does not set its own; unset = not marked */
+  twistedPairs?: boolean;
   /** the title block's three-line general note */
   notes?: [string, string, string];
   /** the title block's tolerance table: up to five label/value rows */
@@ -675,6 +677,8 @@ export async function handleSettingsRequest(method: string, parts: string[], bod
   if (input['labelQr'] === true) next.labelQr = true;
   if (input['studioBlock'] !== undefined && input['studioBlock'] !== null && typeof input['studioBlock'] !== 'boolean') return fail(400, 'studioBlock is true or false.');
   if (input['studioBlock'] === true) next.studioBlock = true;
+  if (input['twistedPairs'] !== undefined && input['twistedPairs'] !== null && typeof input['twistedPairs'] !== 'boolean') return fail(400, 'twistedPairs is true or false.');
+  if (input['twistedPairs'] === true) next.twistedPairs = true;
   if (next.labelQrUrl !== undefined && !/^https?:\/\/\S+$/.test(next.labelQrUrl)) return fail(400, 'labelQrUrl must be an http or https address, with no spaces.', 'For example https://hub.example/parts/{pn}?rev={rev}.');
   if (next.filePrefix !== undefined && !FILE_PREFIX_PATTERN.test(next.filePrefix)) {
     return fail(400, 'filePrefix may use letters, digits, dot, dash and underscore, up to 16 characters.', 'For example WSS_ or ACME-WS-.');

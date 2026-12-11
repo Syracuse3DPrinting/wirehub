@@ -104,6 +104,9 @@ export type { Length } from './units.ts';
 
 export * from './drawing/index.ts';
 
+export { pairsNote, stockPairs } from './twisted-pairs.ts';
+export type { StockPair } from './twisted-pairs.ts';
+
 export {
   BRANCH_STEP_DEG,
   FORMBOARD_PAPER,
