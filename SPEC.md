@@ -138,7 +138,10 @@ type Element =
   everything, the layer a made cable calls its jacket). `looseCuts(design, db)` gives every piece:
   a conductor from one end to the other, as one piece through every breakout it passes uncut
   (`throughPairs`), cut to its own run where it ends in one; and the covering, one piece a run.
-  `looseTotals` sums them per stock. The part fold (`foldParts`) lists each stock as a line of the
+  `looseTotals` sums them per stock. Two conductors in a `twisted-pair` group of the bundle are a
+  pair twisted by hand before it goes into the covering: both cuts name the group (`LooseCut.pair`,
+  `loosePairGroups`) when both are cut and run along the same segments, and the two are next to
+  each other in the list. Nothing is added to a cut for the length the twist takes up. The part fold (`foldParts`) lists each stock as a line of the
   total length in place of a cable line, so the BOM, the structure, the mass and the cost follow;
   an element with no entry is listed by its own description, with no part number, and reported as
   a gap. A design that uses no such record is unchanged.

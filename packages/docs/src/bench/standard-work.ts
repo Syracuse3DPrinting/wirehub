@@ -97,6 +97,11 @@ export interface PrepFacts {
    * landing is a crimp, IDC or screw contact: nothing is tinned. Absent = soldered.
    */
   soldered?: boolean;
+  /**
+   * A loose bundle's wires that are twisted together by hand, each pair once: `White with Green
+   * (Data pair)`. Absent or empty: no twisting step.
+   */
+  twisted?: readonly string[];
 }
 
 /** Preparing one piece of stock at both ends, before anything is terminated. */
@@ -110,6 +115,13 @@ export function prepSteps(wire: WireDefinition, bonded: boolean, db?: Db, facts:
     // a loose bundle: every wire is cut whole from the cut table, and the covering goes on at assembly
     const covering = looseCoveringPaths(wire).map((path) => resolveElementPath(wire.structure, path)?.label ?? 'covering')[0];
     const steps: Step[] = [{ text: `Cut each wire to its length in the cut table; strip both ends to the strip lengths shown${soldered ? '' : '; do not nick strands'}.`, src: GENERIC }];
+    const twisted = facts.twisted ?? [];
+    if (twisted.length > 0) {
+      steps.push({
+        text: `Twist ${twisted.length === 1 ? 'the pair' : 'each pair'} together along its whole length before ${covering === undefined ? 'the wires are bundled' : `it goes into the ${covering.toLowerCase()}`}: ${twisted.join('; ')}.`,
+        src: GENERIC,
+      });
+    }
     if (covering !== undefined) steps.push({ text: `Cut the ${covering.toLowerCase()} to each run and pull it over the wires before the far end is terminated.`, src: GENERIC });
     if (soldered) steps.push({ text: 'Pre-tin every conductor that is soldered; do not nick strands.', src: GENERIC });
     return steps;

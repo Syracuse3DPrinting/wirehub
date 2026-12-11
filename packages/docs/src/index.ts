@@ -23,8 +23,8 @@
  */
 
 export { deriveBom, bomCategoryLabel, looseElementText, wireConsumption, unaccountedInstances, BOM_CATEGORY_ORDER } from './bom.ts';
-export { looseCoveringRows, looseCutRows, looseEndText } from './loose.ts';
-export type { LooseCoveringRow, LooseCutRow } from './loose.ts';
+export { looseCoveringRows, looseCutRows, looseEndText, looseTwistNames } from './loose.ts';
+export type { LooseCoveringRow, LooseCutRow, LoosePair } from './loose.ts';
 export type {
   Bom,
   BomAssembly,

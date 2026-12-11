@@ -10,12 +10,15 @@
  * - A conductor that passes through a breakout uncut (`throughPairs`) is one piece of wire, cut to
  *   the sum of the runs it follows. One that ends in a breakout is cut to its own run.
  * - The covering is cut per segment: a branch leaves the loom at a breakout.
+ * - Two conductors in a `twisted-pair` group of the bundle are twisted together by hand before
+ *   they go into the covering. Each of their cuts names the group (`pair`), when both are cut and
+ *   run along the same segments from end to end.
  *
  * Pure: no IO.
  */
 
 import { inScope, throughPairs } from './breakouts.ts';
-import { findWire, type CableDesign, type Db, type Issue, type TerminalRef, type WireDefinition } from './model.ts';
+import { findWire, type CableDesign, type Db, type GroupElement, type Issue, type TerminalRef, type WireDefinition } from './model.ts';
 import { elementPaths, resolveElementPath } from './paths.ts';
 
 /** The values `WireDefinition.build` takes. Absent: a made cable, bought or made as one part. */
@@ -32,6 +35,21 @@ export function looseWirePaths(wire: WireDefinition): string[] {
   return elementPaths(wire.structure)
     .filter((entry) => entry.element.kind === 'conductor')
     .map((entry) => entry.path);
+}
+
+/**
+ * The twisted pairs of a loose bundle: for each conductor of a `twisted-pair` group that holds
+ * exactly two insulated conductors, the group's element path. The same rule as `stockShape`.
+ */
+export function loosePairGroups(wire: WireDefinition): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const entry of elementPaths(wire.structure)) {
+    if (entry.element.kind !== 'group' || (entry.element as GroupElement).role !== 'twisted-pair') continue;
+    const inner = elementPaths(entry.element as GroupElement).filter((e) => e.element.kind === 'conductor' && e.element.bare !== true);
+    if (inner.length !== 2) continue;
+    for (const member of inner) out.set(`${entry.path}.${member.path}`, entry.path);
+  }
+  return out;
 }
 
 /** The covering of a loose bundle: the layers over everything (not a filler, binder or tape), in tree order. */
@@ -54,6 +72,12 @@ export interface LooseCut {
   /** a wire's two ends, as terminals of the first and the last segment */
   from?: TerminalRef;
   to?: TerminalRef;
+  /**
+   * A wire twisted with another before it goes into the covering: the element path of the
+   * bundle's `twisted-pair` group both belong to. Set on both wires of a pair, and only when both
+   * are cut and run along the same segments; the two are next to each other in `looseCuts`.
+   */
+  pair?: string;
 }
 
 type End = 'a' | 'b';
@@ -107,10 +131,12 @@ export function looseCuts(design: Pick<CableDesign, 'instances'>, db: Db, skip: 
       if (skip.has(first)) continue;
       const lengths = along.map((id) => byId.get(id)?.lengthMm);
       const stock = wire.cutFrom?.[path];
+      const pair = loosePairGroups(wire).get(path);
       out.push({
         kind: 'wire',
         bundle: wire.id,
         element: path,
+        ...(pair === undefined ? {} : { pair }),
         ...(stock === undefined ? {} : { stock }),
         segments: along,
         ...(lengths.every((l): l is number => l !== undefined) ? { lengthMm: lengths.reduce((sum, l) => sum + l, 0) } : {}),
@@ -119,6 +145,13 @@ export function looseCuts(design: Pick<CableDesign, 'instances'>, db: Db, skip: 
       });
     }
   }
+  // a pair is two wires that run together: a wire whose partner is not cut, or takes another way, is a wire of its own
+  const together = (a: LooseCut, b: LooseCut): boolean => a.bundle === b.bundle && a.pair === b.pair && a.segments.join('\u0000') === b.segments.join('\u0000');
+  out.forEach((cut, i) => {
+    if (cut.pair === undefined) return;
+    const partners = out.filter((peer, j) => j !== i && peer.pair !== undefined && together(cut, peer));
+    if (partners.length !== 1) delete cut.pair;
+  });
   for (const segment of loose) {
     if (skip.has(segment.id)) continue;
     const wire = findWire(db, segment.def) as WireDefinition;

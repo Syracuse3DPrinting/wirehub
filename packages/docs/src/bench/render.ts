@@ -17,7 +17,7 @@ import { catalogDepictions, type DepictionSource } from '@wirehub/layout';
 import { deriveDrawing, type DrawingFace } from '../drawing/model.ts';
 import { bondLine, removedPinsLine, type Bridge } from './model.ts';
 import { deriveBomSheet, designAtTrunkLength, type BomSheet, type BomSheetOptions } from '../bom-sheet.ts';
-import { looseCoveringRows, looseCutRows } from '../loose.ts';
+import { looseCoveringRows, looseCutRows, looseTwistNames } from '../loose.ts';
 import { deriveTestSpec, type Port, type TestSpec } from '../test-spec.ts';
 import { brandSheetCss } from '../drawing/brand-font.ts';
 import { twistedPairsShown } from '../drawing/assets.ts';
@@ -211,15 +211,17 @@ function wireCutList(design: CableDesign, db: Db, header: SheetHeader, supplied:
   const covered = new Set(supplied.flatMap((s) => [...s.covers]));
   const cuts = looseCutRows(atVariation(design, db, header), db, covered);
   if (cuts.length === 0) return '';
+  // a pair twisted by hand: its two wires are next to each other, and each says which it is twisted with
+  const paired = cuts.some((row) => row.pair !== undefined);
   const body = cuts
     .map(
       (row) =>
-        `<tr><td><span class="cs-check"></span></td><td>${swatch(row.colour)}${escapeHtml(row.name)}</td><td>${escapeHtml(row.gauge ?? '')}</td><td class="cs-sku">${escapeHtml(row.stockPartNumber ?? '—')}</td><td class="cs-num">${escapeHtml(
+        `<tr${row.pair === undefined ? '' : ` data-pair="${escapeHtml(row.pair.group)}"`}><td><span class="cs-check"></span></td><td>${swatch(row.colour)}${escapeHtml(row.name)}</td>${paired ? `<td>${escapeHtml(row.pair?.text ?? '')}</td>` : ''}<td>${escapeHtml(row.gauge ?? '')}</td><td class="cs-sku">${escapeHtml(row.stockPartNumber ?? '—')}</td><td class="cs-num">${escapeHtml(
           row.length === undefined ? '—' : `${row.length.mm} mm`,
         )}</td><td class="cs-num">${escapeHtml(row.length === undefined ? '' : row.length.text.replace(/^[\d.]+ mm \(|\)$/g, ''))}</td><td>${escapeHtml(row.from)}</td><td>${escapeHtml(row.to)}</td></tr>`,
     )
     .join('');
-  return `<table class="cs-cut" data-wire-cuts=""><thead><tr><th></th><th>Wire</th><th>Gauge</th><th>Stock</th><th class="cs-num">Cut</th><th class="cs-num">ft · in</th><th>From</th><th>To</th></tr></thead><tbody>${body}</tbody></table>`;
+  return `<table class="cs-cut" data-wire-cuts=""><thead><tr><th></th><th>Wire</th>${paired ? '<th>Twisted pair</th>' : ''}<th>Gauge</th><th>Stock</th><th class="cs-num">Cut</th><th class="cs-num">ft · in</th><th>From</th><th>To</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -682,7 +684,8 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
         if (preppedBundles.has(wire.id)) return '';
         preppedBundles.add(wire.id);
         const soldered = design.instances.segments.some((s) => s.def === wire.id && segmentSoldered(bench, design, db, s.id));
-        return block(`Prep — wires (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`, stepsHtml(prepSteps(wire, false, db, { soldered })));
+        const twisted = looseTwistNames(looseCutRows(atVariation(design, db, header), db, covered), wire.id);
+        return block(`Prep — wires (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`, stepsHtml(prepSteps(wire, false, db, { soldered, ...(twisted.length === 0 ? {} : { twisted }) })));
       }
       const title = `Prep — ${segment.id === trunkId ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '')} (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`;
       // the stock's twisted pairs, named for the builder when the design or the hub asks for them
