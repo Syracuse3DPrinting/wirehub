@@ -300,7 +300,7 @@ export function SettingsRoute(): JSX.Element {
               />
             </div>
             <div className="settings-row">
-              <span className="settings-row-label"><span>QR code on labels</span><HelpTip label="About the QR code">Print a QR code on each wire label: the part number and revision, or the Label QR address.</HelpTip></span>
+              <span className="settings-row-label"><span>QR code on labels</span><HelpTip label="About the QR code">Print a QR code on each label: the part number and revision (or the text its label template sets), or the Label QR address. A harness label can turn its own on or off.</HelpTip></span>
               <input type="checkbox" className="justify-self-start" aria-label="QR code on labels" checked={draft.labelQr} disabled={readOnly} onChange={(e) => setDraft({ ...draft, labelQr: e.target.checked })} />
             </div>
             <div className="settings-row">

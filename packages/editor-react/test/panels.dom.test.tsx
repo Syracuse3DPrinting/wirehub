@@ -202,6 +202,22 @@ describe('harness labels in the inspector', () => {
     expect(written()).toEqual(others.slice(1));
   });
 
+  it("sets a harness label's own QR code on, off, or back to the default", async () => {
+    const design = loadDesignFromDisk('dc-y-splitter');
+    const label = { id: 'label-1', at: { segment: 'w1', end: 'a' as const, offsetMm: 50 } };
+    const open = async (labels: Parameters<typeof withHarnessLabels>[1], pick: string): Promise<unknown> => {
+      const state: EditorState = { ...initialEditorState(withHarnessLabels(design, labels), db), selection: { kind: 'instance', id: 'w1' } };
+      const made = harness(state, <PartPanel state={state} />);
+      const view = render(made.ui);
+      await choose('label-1 QR code', pick);
+      view.unmount();
+      return (made.dispatch.mock.calls.at(-1)![0] as { design: { labels: unknown } }).design.labels;
+    };
+    expect(await open([label], 'Off')).toEqual([{ ...label, qr: false }]);
+    expect(await open([label], 'On')).toEqual([{ ...label, qr: true }]);
+    expect(await open([{ ...label, qr: false }], 'Default')).toEqual([label]);
+  });
+
   it('offers no more once the design carries the most it may', () => {
     const design = loadDesignFromDisk('dc-y-splitter');
     const full = withHarnessLabels(design, Array.from({ length: MAX_HARNESS_LABELS }, (_, i) => ({ id: `label-${i + 1}`, at: { mechanical: 'm1' } })));

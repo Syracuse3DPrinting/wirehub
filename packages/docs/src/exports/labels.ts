@@ -22,8 +22,8 @@ import { compareStrings, escapeHtml, htmlTable } from '../text.ts';
 import { PLEX_MONO_STACK, PLEX_SANS_STACK, fitText, frameFontStyle, frameGeometry, frameSvgGroup, type PaperId, type SheetFrameSpec } from '../frame/index.ts';
 import { registeredTitleBlock } from '../drawing/assets.ts';
 import { LABEL_PRESETS, defaultLabelPreset, labelPresetOf, type LabelPreset } from './label-presets.ts';
-import { qrPayload, qrSvg } from './qr.ts';
-import { labelOwnFacts, tapeLabelSvg, type TapeContent } from './tape-label.ts';
+import { qrSvg } from './qr.ts';
+import { labelQrPayload, labelWantsQr, tapeLabelSvg, type TapeContent } from './tape-label.ts';
 import { PAPERS } from '../frame/paper.ts';
 import type { Table } from './table.ts';
 
@@ -48,8 +48,9 @@ export interface WireLabel {
    * A harness label (`CableDesign.labels`), not a generated wire label: its own id, its short name
    * (a template's `{friendly}`), the template it asks for and the part it sits on. `placed` is
    * false when its part has no place on the cable; `segment`, `end` and `offsetMm` then say nothing.
+   * `qr` is its own choice of a QR code (`HarnessLabel.qr`); absent, the print's or the hub's holds.
    */
-  harness?: { id: string; friendly?: string; template?: string; mechanical?: string; placed: boolean };
+  harness?: { id: string; friendly?: string; template?: string; mechanical?: string; placed: boolean; qr?: boolean };
   /** the design's platform: the value of its `platform/…` tag in capitals (a template's `{platform}`); absent when it has none */
   platform?: string;
 }
@@ -132,6 +133,7 @@ export function deriveHarnessLabels(design: CableDesign, db: Db): WireLabel[] {
         ...(typeof label.template !== 'string' ? {} : { template: label.template }),
         ...(part === undefined ? {} : { mechanical: part }),
         placed: place !== undefined,
+        ...(typeof label.qr !== 'boolean' ? {} : { qr: label.qr }),
       },
     };
   });
@@ -334,10 +336,12 @@ export function labelSheetSvg(labels: readonly WireLabel[], options: LabelSheetO
   ];
   const pn = options.pn ?? options.frame?.pn;
   const rev = options.rev ?? options.frame?.rev;
-  const withQr = options.qr ?? registeredTitleBlock().labelQr === true;
+  const askedQr = options.qr ?? registeredTitleBlock().labelQr === true;
   const pattern = options.qrUrl ?? registeredTitleBlock().labelQrUrl;
   const pad = Math.min(2.5, layout.labelHeight * 0.1);
   slice.forEach((label, index) => {
+    // a harness label's own choice of a QR code holds over the print's and the hub's
+    const withQr = labelWantsQr(label, askedQr);
     const col = index % layout.columns;
     const row = Math.floor(index / layout.columns);
     const x = layout.marginLeft + col * (layout.labelWidth + layout.gapX);
@@ -369,7 +373,10 @@ export function labelSheetSvg(labels: readonly WireLabel[], options: LabelSheetO
       const fit = fitText(pnText, room, detail * 0.9, 'mono', 1);
       out.push(`<text x="${n3(x + pad)}" y="${n3(y + layout.labelHeight - pad)}" font-size="${n3(fit.size)}" font-family="${PLEX_MONO_STACK}" fill="#000000" data-label-pn="${escapeHtml(pnText)}">${escapeHtml(fit.lines[0] ?? '')}</text>`);
     }
-    if (withQr) out.push(qrSvg(qrPayload({ ...(pn === undefined ? {} : { pn }), ...(rev === undefined ? {} : { rev }), ...(options.design === undefined ? {} : { design: options.design }), label: label.id, ...labelOwnFacts(label) }, pattern), x + layout.labelWidth - pad - qrSize, y + (layout.labelHeight - qrSize) / 2, qrSize));
+    if (withQr) {
+      const payload = labelQrPayload(label, { ...(pn === undefined ? {} : { pn }), ...(rev === undefined ? {} : { rev }), ...(options.design === undefined ? {} : { design: options.design }), ...(pattern === undefined ? {} : { qrUrl: pattern }), ...(options.template === undefined ? {} : { template: options.template }) });
+      out.push(qrSvg(payload, x + layout.labelWidth - pad - qrSize, y + (layout.labelHeight - qrSize) / 2, qrSize));
+    }
     out.push('</g>');
   });
   if (options.frame !== undefined && layout.columns * layout.rows > 1) {

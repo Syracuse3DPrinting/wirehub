@@ -1269,6 +1269,8 @@ export interface HarnessLabel {
   lines?: string[];
   /** the tape label template this label prints with (`@wirehub/docs` label templates); absent: the print's, else the hub's, else the built-in harness layout */
   template?: string;
+  /** a QR code on this label: `true` prints one, `false` leaves it out, whatever the print or the hub says; absent: theirs holds */
+  qr?: boolean;
 }
 
 /**

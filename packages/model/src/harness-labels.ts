@@ -122,6 +122,7 @@ export function harnessLabelIssues(design: CableDesign): Issue[] {
     if (friendly !== undefined && (typeof friendly !== 'string' || friendly.length > HARNESS_LABEL_LINE_LENGTH)) issues.push(bad(`${name}: friendly must be text of at most ${HARNESS_LABEL_LINE_LENGTH} characters`, where));
     const template = entry['template'];
     if (template !== undefined && (typeof template !== 'string' || !TEMPLATE_ID.test(template))) issues.push(bad(`${name}: template must be a label template id (lowercase letters, digits, dot, dash)`, where));
+    if (entry['qr'] !== undefined && typeof entry['qr'] !== 'boolean') issues.push(bad(`${name}: qr must be true or false`, where));
     const lines = entry['lines'];
     if (lines !== undefined && !(Array.isArray(lines) && lines.every((line) => typeof line === 'string'))) issues.push(bad(`${name}: lines must be a list of text lines`, where));
     else if (Array.isArray(lines) && (lines.length > HARNESS_LABEL_LINES || lines.some((line: string) => line.length > HARNESS_LABEL_LINE_LENGTH))) {
