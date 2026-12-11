@@ -33,6 +33,7 @@ import type { BoardPart } from '@wirehub/catalog';
 import { assemblyFigure } from '../drawing/assembly.ts';
 import { brandStack } from '../drawing/brand-font.ts';
 import { faceArtMarkup, faceLabelsMarkup } from '../drawing/render.ts';
+import type { RenderArt } from '../drawing/depiction-art.ts';
 import type { Drawing, FaceArt, FaceBridge, FacePin, PinState } from '../drawing/index.ts';
 import { PLEX_SANS_STACK } from '../frame/measure.ts';
 import { compareStrings, escapeHtml } from '../text.ts';
@@ -386,6 +387,56 @@ export interface FaceSource {
    * two rows of contacts keeps the direct leaders.
    */
   rows?: boolean;
+  /**
+   * A supplied picture of the part (a render) the face is drawn over, in the art's own units. The
+   * art then has no lines of its own: its contacts are dots at the picture's pin anchors.
+   */
+  picture?: { href: string; width: number; height: number };
+}
+
+/** A face's picture, when it has one, under its contacts. */
+function pictureMarkup(face: FaceSource): string {
+  const picture = face.picture;
+  if (picture === undefined) return '';
+  return `<image class="bf-picture" href="${escapeHtml(picture.href)}" x="0" y="0" width="${r2(picture.width)}" height="${r2(picture.height)}" preserveAspectRatio="none"/>`;
+}
+
+/** The most a contact's dot measures over a picture, in the face's units: wide enough to ring the landing marker in the wire's colour. */
+const PICTURE_DOT = 10.5;
+
+/**
+ * A face made of a supplied picture (`depictedRender`): the picture fitted to the figure, a dot at
+ * each anchored pin filled by what lands on it (the wire's colour, grey for a screen, white for an
+ * empty cavity) and the pin's number beside the dot, on the side away from the labels, where no
+ * leader runs. `undefined` when a landing of the termination is on a pin the picture has no anchor
+ * for: the caller draws the face it drew before.
+ */
+export function pictureFace(term: Termination, render: RenderArt, caption: string, rows: boolean, cableSide: 'left' | 'right'): FaceSource | undefined {
+  const ids = Object.keys(render.anchors).sort(compareStrings);
+  if (ids.length === 0 || term.landings.some((landing) => render.anchors[landing.target.terminal] === undefined)) return undefined;
+  // sized so the figure's own fit (`faceFigure`) draws it as large as its column allows
+  const s = Math.min((FIG_W - LABEL_W - 24) / render.width, 70 / render.height) / (1.9 * PT);
+  const at = ids.map((id) => ({ id, x: (render.anchors[id] as { x: number }).x * s, y: (render.anchors[id] as { y: number }).y * s }));
+  let nearest = Infinity;
+  at.forEach((p, i) => at.slice(i + 1).forEach((q) => (nearest = Math.min(nearest, Math.hypot(p.x - q.x, p.y - q.y)))));
+  const dot = Math.max(2, Math.min(PICTURE_DOT, Number.isFinite(nearest) ? nearest * 0.9 : PICTURE_DOT));
+  const round = (v: number): number => Math.round(v * 100) / 100;
+  const pins: Record<string, PinState> = {};
+  for (const landing of term.landings) {
+    const el = landing.element;
+    pins[landing.target.terminal] = el.kind === 'core' ? { kind: 'signal', color: conductorPaint(el.colour), row: -1 } : { kind: 'ground' };
+  }
+  const art: FaceArt = {
+    material: term.label,
+    width: round(render.width * s),
+    height: round(render.height * s),
+    art: [],
+    pins: at.map((p) => ({ id: p.id, x: round(p.x), y: round(p.y), w: round(dot), h: round(dot), shape: 'circle' as const })),
+    // the number's centre sits clear of the dot by its own half width (about 0.3 em a character at the face's 6.5 unit type)
+    labels: at.map((p) => ({ text: p.id, x: round(p.x + (cableSide === 'right' ? -1 : 1) * (dot / 2 + 1.5 + 1.95 * p.id.length)), y: round(p.y + 2.3) })),
+    src: render.src,
+  };
+  return { art, pins, traced: false, caption, picture: { href: render.href, width: art.width, height: art.height }, ...(rows ? { rows: true } : {}) };
 }
 
 /**
@@ -403,9 +454,11 @@ export function faceFigure(term: Termination, face: FaceSource, cableSide: 'left
   const ox = cableSide === 'right' ? 6 + (artW - w) / 2 : LABEL_W + 18 + (artW - w) / 2;
   const oy = 8;
   const body: string[] = [
-    `<g class="bf-face" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${faceArtMarkup(art, face.pins, face.traced, face.bridges ?? [])}</g>`,
+    `<g class="bf-face" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${pictureMarkup(face)}${faceArtMarkup(art, face.pins, face.traced, face.bridges ?? [])}</g>`,
     txt(ox + w / 2, oy + h + 5, face.caption, 2.6, { anchor: 'middle', fill: MUTED, bold: true }),
   ];
+  // over a picture the pin numbers get a white ground, or they are lost in it
+  if (face.picture !== undefined) body.push(`<g class="bf-face-labels" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${faceLabelsMarkup(art, face.traced)}</g>`);
   const labelX = cableSide === 'right' ? FIG_W - LABEL_W : 0;
   const placed = term.landings
     .map((landing) => ({ landing, pin: art.pins.find((p) => p.id === landing.target.terminal) }))
@@ -477,7 +530,7 @@ function rowFaceFigure(term: Termination, face: FaceSource, cableSide: 'left' | 
   const base = oy + h + 3.5;
   const captionY = under.length === 0 ? oy + h + 5 : base + under.length * LANE + 1.5;
   const body: string[] = [
-    `<g class="bf-face" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${faceArtMarkup(art, face.pins, face.traced, face.bridges ?? [])}</g>`,
+    `<g class="bf-face" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${pictureMarkup(face)}${faceArtMarkup(art, face.pins, face.traced, face.bridges ?? [])}</g>`,
     txt(ox + w / 2, captionY, face.caption, 2.6, { anchor: 'middle', fill: MUTED, bold: true }),
   ];
   const drawn = new Set<number>();
@@ -492,7 +545,7 @@ function rowFaceFigure(term: Termination, face: FaceSource, cableSide: 'left' | 
   over.forEach((p, i) => lead(p, top + i * LANE));
   under.forEach((p, i) => lead(p, base + i * LANE));
   // a plain grid prints each number over its contact, where the upper row's leaders run
-  if (over.length > 0) body.push(`<g class="bf-face-labels" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${faceLabelsMarkup(art, face.traced)}</g>`);
+  if (over.length > 0 || face.picture !== undefined) body.push(`<g class="bf-face-labels" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${faceLabelsMarkup(art, face.traced)}</g>`);
   const height = captionY + 3;
   return { svg: svgDoc(FIG_W, height, body.join(''), 'cs-bench-fig', `${term.label}: landings`), drawn, jumpers: [], fitted: [] };
 }

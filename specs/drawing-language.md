@@ -414,6 +414,16 @@ the lower row (or an only row) under it, the cavity farthest from the labels on 
 lane, so no leader crosses another or runs over another cavity. A soldered connector keeps the
 soldering order and the direct leaders, and so does a face with more than two rows.
 
+A connector with a supplied picture of its wire side (a depiction's `render-wire-side` view,
+`specs/depictions.md` section 10) has its landing figure drawn over the picture instead of the
+face: the picture fitted to the figure without stretching, a dot at each anchored pin filled
+with the colour of the wire that lands there (grey for a screen, white for an empty cavity),
+the pin's number beside the dot on the side away from the labels, and the same numbered
+markers, leaders and label column as over a face, a crimp housing keeping its row-wise leaders.
+The caption is `Wire side`. The picture is used only when every pin the connector lands a wire
+on has an anchor in it; otherwise the figure is the face it was. A sheet whose connectors have
+no such picture is unchanged.
+
 The sheet's pages follow the cable (`deriveBench`, `trunkSides`): a source end, a destination end,
 and each part filed at the end it is reached from. Where a breakout continues the trunk
 (`continues`, SPEC "Breakouts"), the two ends are the main line's: its first free end is the
