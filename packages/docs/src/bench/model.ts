@@ -42,7 +42,7 @@ import {
   type Element,
   type GroupElement,
   type TerminalRef,
-  type WireDefinition, pinBondsOf, removedPinsOf, removedPinsText, sortPins, stripMakerSuffix } from '@wirehub/model';
+  type WireDefinition, isLooseStock, pinBondsOf, removedPinsOf, removedPinsText, sortPins, stripMakerSuffix } from '@wirehub/model';
 
 import type {
   Bench,
@@ -125,9 +125,10 @@ export function stockElements(wire: WireDefinition): StockElement[] {
   return out;
 }
 
-/** The stock has a jacket to strip: an insulation over everything (not a filler, binder or tape). Loose wires and a bare pair have none. */
+/** The stock has a jacket to strip: an insulation over everything (not a filler, binder or tape). Loose wires, a bare pair and a loose bundle in its loom have none. */
 export function stockJacketed(wire: WireDefinition): boolean {
-  return wire.structure.children.some((c) => c.kind === 'insulation' && c.role === undefined);
+  // a loose bundle's covering is pulled on at assembly: there is nothing to strip back
+  return !isLooseStock(wire) && wire.structure.children.some((c) => c.kind === 'insulation' && c.role === undefined);
 }
 
 function colourRank(colour: string | undefined): number {

@@ -16,6 +16,9 @@ import {
   benchRulesProvider,
   findMechanical,
   findWire,
+  isLooseStock,
+  looseCoveringPaths,
+  resolveElementPath,
   type BenchEnd,
   type BenchStepsProvider,
   type CableDesign,
@@ -103,6 +106,14 @@ export function prepSteps(wire: WireDefinition, bonded: boolean, db?: Db, facts:
   const soldered = facts.soldered !== false;
   // loose wires and a bare pair have no jacket: the first cut is each conductor's own strip
   const jacketed = stockJacketed(wire);
+  if (isLooseStock(wire)) {
+    // a loose bundle: every wire is cut whole from the cut table, and the covering goes on at assembly
+    const covering = looseCoveringPaths(wire).map((path) => resolveElementPath(wire.structure, path)?.label ?? 'covering')[0];
+    const steps: Step[] = [{ text: `Cut each wire to its length in the cut table; strip both ends to the strip lengths shown${soldered ? '' : '; do not nick strands'}.`, src: GENERIC }];
+    if (covering !== undefined) steps.push({ text: `Cut the ${covering.toLowerCase()} to each run and pull it over the wires before the far end is terminated.`, src: GENERIC });
+    if (soldered) steps.push({ text: 'Pre-tin every conductor that is soldered; do not nick strands.', src: GENERIC });
+    return steps;
+  }
   const steps: Step[] = [
     {
       text: jacketed
