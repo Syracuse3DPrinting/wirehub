@@ -52,6 +52,17 @@ describe('renderDocument', () => {
     }
   });
 
+  it('orders the build sheet as built under the hand-built process profile, for the build quantity', () => {
+    const plain = html(renderDocument('build-sheet', design, db));
+    expect(plain).not.toContain('data-profile="hand-built"');
+    expect(html(renderDocument('build-sheet', design, db, { drawing: { meta: { processProfile: 'standard' } }, buildQty: 5 }))).toBe(plain);
+    const sheet = html(renderDocument('build-sheet', design, db, { drawing: { meta: { processProfile: 'hand-built' } }, buildQty: 5 }));
+    expect(sheet).toContain('data-profile="hand-built"');
+    expect(sheet).toContain('for 5 units');
+    // one page of rules, self-contained like every other sheet
+    expect(sheet.replace(/xmlns(:\w+)?="[^"]*"/g, '')).not.toMatch(/<script|<link\b|https?:\/\//i);
+  });
+
   it('gives the BOM and the continuity spec their own sheets', () => {
     const bom = html(renderDocument('bom', design, db));
     expect(bom).toContain('BILL OF MATERIALS');

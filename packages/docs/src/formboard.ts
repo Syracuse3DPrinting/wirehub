@@ -247,7 +247,7 @@ function splicedLeads(design: CableDesign): Map<string, { segment: string; end: 
 }
 
 /** "Heat-shrink sleeve 6 mm, 40 mm long" is a sleeve of 40 mm; a part that names no length gets the nominal glyph. */
-function wrapKind(label: string): 'sleeve' | 'tape' | undefined {
+export function wrapKind(label: string): 'sleeve' | 'tape' | undefined {
   if (/\btape\b/i.test(label)) return 'tape';
   if (/heat[- ]?shrink|\bsleeve\b/i.test(label)) return 'sleeve';
   return undefined;

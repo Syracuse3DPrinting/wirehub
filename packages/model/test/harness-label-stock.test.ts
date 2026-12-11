@@ -7,6 +7,7 @@ import { loadDb, loadDesign } from '@wirehub/catalog';
 import { describe, expect, it } from 'vitest';
 
 import { harnessLabelOd, validateDesign, type CableDesign, type Db, type HarnessLabel } from '../src/index.ts';
+import { LOOSE, looseHarness, withLooseWires } from './fixtures/loose-bundle.ts';
 
 const db = loadDb();
 const base = (): CableDesign => loadDesign('dc-y-splitter');
@@ -52,5 +53,36 @@ describe('the stock and the cover of a harness label', () => {
     expect(codes(withLabels([{ ...on('w1'), stock: 17.7 }]))).toEqual(['error:invalid-labels']);
     expect(codes(withLabels([{ ...on('w1'), cover: false }]))).toEqual(['error:invalid-labels']);
     expect(codes(withLabels([{ ...on('w1'), cover: 'yes' }]))).toEqual(['error:invalid-labels']);
+  });
+});
+
+describe('the outside diameter under a harness label on a loose bundle', () => {
+  const loose = withLooseWires(db);
+  const sleeve = (od: number | undefined, own: number | undefined): Db => ({
+    ...loose,
+    wires: loose.wires.map((wire) => {
+      if (wire.id === LOOSE.sleeve) return od === undefined ? (({ odMm: _od, ...rest }) => rest)(wire) : { ...wire, odMm: od };
+      if (wire.id !== LOOSE.bundle) return wire;
+      const { odMm: _od, ...rest } = wire;
+      return { ...rest, structure: { ...wire.structure, children: wire.structure.children.map((child) => (child.kind === 'insulation' ? (own === undefined ? (({ odMm: _o, ...c }) => c)(child) : { ...child, odMm: own }) : child)) } } as typeof wire;
+    }),
+  });
+
+  it("is the loom's own, whatever the bundle's record says", () => {
+    expect(harnessLabelOd(looseHarness(), sleeve(6, 8), on(LOOSE.trunk))).toEqual({ odMm: 8, segment: LOOSE.trunk });
+  });
+
+  it('is that of the sleeving the bundle names for the loom when the loom states none', () => {
+    expect(harnessLabelOd(looseHarness(), sleeve(8, undefined), on(LOOSE.trunk))).toEqual({ odMm: 8, segment: LOOSE.trunk });
+  });
+
+  it('is the same on a leg that carries only some of the wires', () => {
+    // the main run carries two parts of the bundle and the branch two others: both are still in the loom
+    expect(harnessLabelOd(looseHarness(), sleeve(8, undefined), on(LOOSE.main))).toEqual({ odMm: 8, segment: LOOSE.main });
+    expect(harnessLabelOd(looseHarness(), loose, on(LOOSE.branch))).toEqual({ odMm: 6, segment: LOOSE.branch });
+  });
+
+  it('is not known when neither the loom nor its sleeving states one', () => {
+    expect(harnessLabelOd(looseHarness(), sleeve(undefined, undefined), on(LOOSE.main))).toEqual({ why: `${LOOSE.main} carries 2 parts of its stock, which have no outside diameter together` });
   });
 });

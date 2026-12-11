@@ -77,6 +77,8 @@ export interface SheetHeader {
   generatedAt?: string;
   /** what the shared frame is drawn with: the paper, the layout, the checker */
   frame: { paper?: PaperId; titleBlock?: TitleBlockLayoutId; checked?: string };
+  /** how many units the sheet's kit is for (the hand-built build sheet); absent on every other sheet */
+  buildQty?: number;
 }
 
 export interface HeaderInput {
@@ -208,6 +210,7 @@ export function headerHtml(header: SheetHeader): string {
   const status = header.status === 'active' ? undefined : header.status.toUpperCase();
   const line = [
     ...(header.version === undefined ? [] : [fact('Version', header.version, true)]),
+    ...(header.buildQty === undefined ? [] : [fact('Build quantity', String(header.buildQty), true)]),
     fact('Stock', header.stock),
     ...(header.sync === undefined ? [] : [fact('Sync', header.sync)]),
     ...(header.destination === undefined ? [] : [fact('Destination', header.destination)]),

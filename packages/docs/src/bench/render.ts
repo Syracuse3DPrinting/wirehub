@@ -23,13 +23,13 @@ import { deriveBomSheet, designAtTrunkLength, type BomSheet, type BomSheetOption
 import { looseCoveringRows, looseCutRows, looseTwistNames } from '../loose.ts';
 import { deriveTestSpec, type Port, type TestSpec } from '../test-spec.ts';
 import { brandSheetCss } from '../drawing/brand-font.ts';
-import { twistedPairsShown } from '../drawing/assets.ts';
+import { processProfileOf, twistedPairsShown } from '../drawing/assets.ts';
 import { pairsNote, stockPairs } from '../twisted-pairs.ts';
 import { SHEET_STYLESHEET } from '../styles.ts';
 import { compareStrings, escapeHtml } from '../text.ts';
 import { lengthFromMm } from '../units.ts';
 import { conductorPaint } from '@wirehub/render-svg';
-import { boardFigure, breakoutFigure, faceFigure, landingWords, layoutFigure, pictureFace, stripFigure, type FaceSource } from './figures.ts';
+import { boardFigure, breakoutFigure, faceFigure, landingWords, layoutFigure, pictureFace, stripFigure, type BoardFigure, type FaceSource } from './figures.ts';
 import { depictedRender } from '../drawing/depiction-art.ts';
 import { footHtml, headerFrameCss, headerHtml, type SheetHeader } from './header.ts';
 import { branchName, buildSoldered, deriveBench, endSolderless, segmentSoldered, stockJacketed, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
@@ -37,6 +37,8 @@ import { breakoutSection } from './breakouts.ts';
 import { assemblySteps, endSteps, prepSteps, qaSteps, solderStep, shellSets, type Step } from './standard-work.ts';
 import { BENCH_STYLESHEET } from './styles.ts';
 import { crimpTableHtml, isCrimpHousing, toolsHtml } from './crimp.ts';
+import { HAND_BUILT_STYLESHEET, buildQuantity, handBuiltPages } from './hand-built.ts';
+import { sheetNames, type SheetNames } from './names.ts';
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds, type SuppliedEnd } from '../supplied.ts';
 import { cutWithRuns, runSegmentIds, runsOfTrunk } from '../runs.ts';
@@ -59,7 +61,7 @@ function depictionSourceOf(option: boolean | DepictionSource | undefined): Depic
   return option;
 }
 
-function stepsHtml(steps: readonly Step[]): string {
+export function stepsHtml(steps: readonly Step[]): string {
   if (steps.length === 0) return '';
   const extras = (s: Step): string =>
     `${(s.images ?? []).map((src) => `<img class="cs-stepimg" src="${escapeHtml(src)}" alt="">`).join('')}${
@@ -68,11 +70,11 @@ function stepsHtml(steps: readonly Step[]): string {
   return `<ol class="cs-steps">${steps.map((s) => `<li><span>${escapeHtml(s.text)}${extras(s)}<span class="cs-src">${escapeHtml(s.src)}</span></span></li>`).join('')}</ol>`;
 }
 
-function stage(n: number, title: string, sub?: string): string {
+export function stage(n: number, title: string, sub?: string): string {
   return `<div class="cs-stage"><span class="cs-stage__n">${n}</span><h2 class="cs-stage__h">${escapeHtml(title)}</h2>${sub === undefined ? '' : `<span class="cs-stage__sub">${escapeHtml(sub)}</span>`}</div>`;
 }
 
-function block(title: string, inner: string): string {
+export function block(title: string, inner: string): string {
   return inner === '' ? '' : `<div class="cs-block"><h3 class="cs-block__h">${escapeHtml(title)}</h3>${inner}</div>`;
 }
 
@@ -118,6 +120,71 @@ export function subassembliesHtml(design: CableDesign, db: Db): string {
   return `<table class="cs-cut cs-pull" data-subassemblies=""><thead><tr><th></th><th>Ref</th><th>Part</th><th>Built to · lands here</th><th>Where</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
+/** A quantity for one unit and for the whole build: a count, or a length in mm (metres beside it from a metre up). */
+function buildQuantities(perUnit: number, unit: 'each' | 'mm', qty: number): { unit: string; build: string } {
+  const round = (n: number): number => Math.round(n * 1000) / 1000;
+  if (unit === 'each') return { unit: String(round(perUnit)), build: String(round(perUnit * qty)) };
+  const total = Math.round(perUnit) * qty;
+  return { unit: `${Math.round(perUnit)} mm`, build: total < 1000 ? `${total} mm` : `${total} mm (${round(total / 1000)} m)` };
+}
+
+/** The quantity cells of a kit row: one for a single unit, two (one unit, the build) for more. */
+function kitCells(cells: { unit: string; build: string }, qty: number): string {
+  return `<td class="cs-num">${escapeHtml(cells.unit)}</td>${qty > 1 ? `<td class="cs-num" data-build-qty>${escapeHtml(cells.build)}</td>` : ''}`;
+}
+
+/** The quantity headings to match `kitCells`. */
+function kitHeads(qty: number): string {
+  return qty > 1 ? `<th class="cs-num">Per unit</th><th class="cs-num">For ${qty}</th>` : '<th class="cs-num">Qty</th>';
+}
+
+/**
+ * The whole kit of a build (the hand-built profile): every line of the parts list, cut stock by
+ * its length too, with the quantity for one unit and for `qty` of them. A part used at several
+ * places is one row, its quantities added: a kit is pulled by part, and the connector blocks say
+ * what goes where.
+ */
+export function kitList(bom: BomSheet, qty: number): string {
+  interface KitRow {
+    part: string;
+    reason?: string;
+    label: string;
+    extra: string;
+    /** a count, or a length in mm; `undefined` when a line gives neither */
+    amount?: number;
+    unit: 'each' | 'mm';
+    /** what the line prints when it has no number to add */
+    raw: string;
+  }
+  const rows = new Map<string, KitRow>();
+  for (const l of bom.lines) {
+    const part = l.sku === undefined || l.sku === '' ? '—' : l.sku;
+    const extra = [l.board?.build, l.board?.jumpers, l.variationPn].filter((s): s is string => s !== undefined).join(' · ');
+    const length = l.section === 'wire';
+    const count = Number(l.quantity);
+    const amount = length ? l.wire?.mm : Number.isFinite(count) ? count : undefined;
+    const key = [part, l.label, extra, length ? 'mm' : 'each'].join('\u0000');
+    const have = rows.get(key);
+    if (have === undefined) {
+      rows.set(key, { part, ...(l.reason === undefined ? {} : { reason: l.reason }), label: l.label, extra, ...(amount === undefined ? {} : { amount }), unit: length ? 'mm' : 'each', raw: length && l.loose === undefined ? `${l.quantity} ${l.unit}` : l.quantity });
+    } else if (have.amount !== undefined && amount !== undefined) {
+      have.amount += amount;
+    } else {
+      delete have.amount;
+    }
+  }
+  if (rows.size === 0) return '';
+  const body = [...rows.values()]
+    .map((row) => {
+      const cells = row.amount === undefined ? { unit: row.raw === '' ? '—' : row.raw, build: '—' } : buildQuantities(row.amount, row.unit, qty);
+      return `<tr><td><span class="cs-check"></span></td>${kitCells(cells, qty)}<td class="cs-sku"${row.part === '—' ? ` title="${escapeHtml(row.reason ?? 'No part number')}"` : ''}>${escapeHtml(row.part)}</td><td>${escapeHtml(row.label)}${
+        row.extra === '' ? '' : `<span class="cs-jumpers">${escapeHtml(row.extra)}</span>`
+      }</td></tr>`;
+    })
+    .join('');
+  return `<table class="cs-cut cs-pull" data-kit=""><thead><tr><th></th>${kitHeads(qty)}<th>Part</th><th>Description</th></tr></thead><tbody>${body}</tbody></table>`;
+}
+
 function pullList(bom: BomSheet): string {
   // stock is cut, not pulled; a loose bundle's wires and covering are pulled, each by its total length
   const rows = bom.lines.filter((l) => l.section !== 'wire' || l.loose !== undefined);
@@ -137,7 +204,7 @@ function pullList(bom: BomSheet): string {
 }
 
 /** What the sheet's labels carry besides their own lines, as the label exports print them: the part number and revision off the title block, the hub's QR setting. */
-function labelContent(header: SheetHeader): TapeContent {
+export function labelContent(header: SheetHeader): TapeContent {
   return tapeContent({ ...(header.productPn === undefined ? {} : { pn: header.productPn }), ...(header.revision === undefined ? {} : { rev: header.revision }), design: header.designId });
 }
 
@@ -146,17 +213,20 @@ function labelContent(header: SheetHeader): TapeContent {
  * reads. Where a label has a stock of its own (a heat-shrink tube sized from the cable) the list
  * says which, and a label's clear cover follows it, cut to length.
  */
-function labelPullList(labels: readonly WireLabel[], content: TapeContent = {}): string {
+export function labelPullList(labels: readonly WireLabel[], content: TapeContent = {}, qty?: number): string {
   if (labels.length === 0) return '';
   const name = (l: WireLabel): string => l.harness?.friendly ?? l.designation;
+  // one of each a unit; a build of several (`qty`, the hand-built profile) says how many to print
+  const one = qty === undefined ? '<td class="cs-num">1</td>' : kitCells(buildQuantities(1, 'each', qty), qty);
+  const heads = qty === undefined ? '<th class="cs-num">Qty</th>' : kitHeads(qty);
   if (!harnessStocked(labels)) {
     const body = labels
-      .map((l) => `<tr><td><span class="cs-check"></span></td><td class="cs-num">1</td><td>${escapeHtml(name(l))}</td><td>${escapeHtml(l.lines.join(' · '))}</td></tr>`)
+      .map((l) => `<tr><td><span class="cs-check"></span></td>${one}<td>${escapeHtml(name(l))}</td><td>${escapeHtml(l.lines.join(' · '))}</td></tr>`)
       .join('');
-    return `<table class="cs-cut cs-pull" data-labels="harness-kit"><thead><tr><th></th><th class="cs-num">Qty</th><th>Label</th><th>Reads</th></tr></thead><tbody>${body}</tbody></table>`;
+    return `<table class="cs-cut cs-pull" data-labels="harness-kit"><thead><tr><th></th>${heads}<th>Label</th><th>Reads</th></tr></thead><tbody>${body}</tbody></table>`;
   }
   const row = (label: string, reads: string, stock: string, cover = false): string =>
-    `<tr${cover ? ' data-cover' : ''}><td><span class="cs-check"></span></td><td class="cs-num">1</td><td>${escapeHtml(label)}</td><td>${escapeHtml(reads)}</td><td>${escapeHtml(stock)}</td></tr>`;
+    `<tr${cover ? ' data-cover' : ''}><td><span class="cs-check"></span></td>${one}<td>${escapeHtml(label)}</td><td>${escapeHtml(reads)}</td><td>${escapeHtml(stock)}</td></tr>`;
   const fallback = labelPresetOf(registeredTitleBlock().labelPreset);
   const body = labels
     .map((l) => {
@@ -164,11 +234,13 @@ function labelPullList(labels: readonly WireLabel[], content: TapeContent = {}):
       return `${row(name(l), l.lines.join(' · '), harnessStockCell(l))}${cover === undefined ? '' : row(`${name(l)} cover`, '', cover.text, true)}`;
     })
     .join('');
-  return `<table class="cs-cut cs-pull" data-labels="harness-kit"><thead><tr><th></th><th class="cs-num">Qty</th><th>Label</th><th>Reads</th><th>Stock</th></tr></thead><tbody>${body}</tbody></table>`;
+  return `<table class="cs-cut cs-pull" data-labels="harness-kit"><thead><tr><th></th>${heads}<th>Label</th><th>Reads</th><th>Stock</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
-function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: readonly SuppliedEnd[]): string {
+export function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: readonly SuppliedEnd[], names?: SheetNames, coverings = true): string {
   const trunk = trunkSegment(design, db);
+  // a run with no role is named by its id, or as the sheet names its runs
+  const runName = (id: string): string => names?.run(id) ?? id;
   const rows: string[] = [];
   const covered = new Set(supplied.flatMap((s) => [...s.covers]));
   for (const s of supplied) {
@@ -182,12 +254,13 @@ function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: rea
   // a run through a breakout uncut is cut with its trunk: the trunk's row is longer by the longest run
   const runIds = runSegmentIds(design, db);
   // a loose bundle is no piece of stock: its covering is cut to each run here, its wires in their own table
-  const coverings = looseCoveringRows(atVariation(design, db, header), db, covered);
+  // (`coverings` false: the sheet lists them with the wires, `wireCutList`)
+  const coveringRows = coverings ? looseCoveringRows(atVariation(design, db, header), db, covered) : [];
   for (const segment of design.instances.segments) {
     if (covered.has(segment.id)) continue;
     if (isLooseStock(findWire(db, segment.def))) {
-      const piece = segment.id === trunk?.id ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '');
-      for (const row of coverings.filter((c) => c.segment === segment.id)) {
+      const piece = segment.id === trunk?.id ? 'trunk' : (segment.role ?? runName(segment.id)).replace(/\s*\(.*$/, '');
+      for (const row of coveringRows.filter((c) => c.segment === segment.id)) {
         rows.push(
           `<tr><td><span class="cs-check"></span></td><td>${escapeHtml(`${row.name}, ${piece}`)}</td><td class="cs-sku">${escapeHtml(row.stockPartNumber ?? '—')}</td><td>${escapeHtml(row.stock)}</td><td class="cs-num">${escapeHtml(
             row.length === undefined ? '—' : `${row.length.mm} mm`,
@@ -204,8 +277,8 @@ function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: rea
       runs.ids.length === 0
         ? ''
         : runs.longestMm === undefined
-          ? ` — plus the runs out of the breakout (${runs.ids.join(', ')}), length TBD`
-          : ` — incl. ${Math.round(runs.longestMm)} mm run out of the breakout (${runs.ids.join(', ')})`;
+          ? ` — plus the runs out of the breakout (${runs.ids.map(runName).join(', ')}), length TBD`
+          : ` — incl. ${Math.round(runs.longestMm)} mm run out of the breakout (${runs.ids.map(runName).join(', ')})`;
     const lengths =
       isTrunk && header.variation !== undefined
         ? [{ pn: header.variation.pn, mm: header.variation.mm }]
@@ -216,7 +289,7 @@ function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: rea
       const cut = cutWithRuns(length.mm, runs);
       const l = cut === undefined ? undefined : lengthFromMm(cut);
       rows.push(
-        `<tr><td><span class="cs-check"></span></td><td>${escapeHtml(isTrunk ? 'Trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, ''))}</td><td class="cs-sku">${escapeHtml(wire?.partNumber ?? '—')}</td><td>${escapeHtml(
+        `<tr><td><span class="cs-check"></span></td><td>${escapeHtml(isTrunk ? 'Trunk' : (segment.role ?? runName(segment.id)).replace(/\s*\(.*$/, ''))}</td><td class="cs-sku">${escapeHtml(wire?.partNumber ?? '—')}</td><td>${escapeHtml(
           `${(wire?.label ?? segment.def).replace(/\s*\([^)]*\)\s*$/, '')}${runNote}`,
         )}</td><td class="cs-num">${escapeHtml(l === undefined ? '—' : `${l.mm} mm`)}</td><td class="cs-num">${escapeHtml(l === undefined ? '' : l.text.replace(/^[\d.]+ mm \(|\)$/g, ''))}</td><td class="cs-sku">${escapeHtml(length.pn)}</td></tr>`,
       );
@@ -227,15 +300,17 @@ function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: rea
 }
 
 /** The design at the sheet's one variation length; the design itself when the sheet is for no single variation. */
-function atVariation(design: CableDesign, db: Db, header: SheetHeader): CableDesign {
+export function atVariation(design: CableDesign, db: Db, header: SheetHeader): CableDesign {
   return header.variation === undefined ? design : designAtTrunkLength(design, trunkSegment(design, db)?.id, header.variation.mm);
 }
 
 /** The wires of the design's loose bundles: one row a wire, cut from end to end through every breakout it passes. */
-function wireCutList(design: CableDesign, db: Db, header: SheetHeader, supplied: readonly SuppliedEnd[]): string {
+export function wireCutList(design: CableDesign, db: Db, header: SheetHeader, supplied: readonly SuppliedEnd[], names?: SheetNames, coverings = false): string {
   const covered = new Set(supplied.flatMap((s) => [...s.covers]));
-  const cuts = looseCutRows(atVariation(design, db, header), db, covered);
+  const cuts = looseCutRows(atVariation(design, db, header), db, covered, names?.run);
   if (cuts.length === 0) return '';
+  // the bundle's covering, a piece a run, under the wires it goes over (`coverings`: the hand-built sheet's one cut table)
+  const covers = coverings ? looseCoveringRows(atVariation(design, db, header), db, covered) : [];
   // a pair twisted by hand: its two wires are next to each other, and each says which it is twisted with
   const paired = cuts.some((row) => row.pair !== undefined);
   const body = cuts
@@ -245,6 +320,14 @@ function wireCutList(design: CableDesign, db: Db, header: SheetHeader, supplied:
           row.length === undefined ? '—' : `${row.length.mm} mm`,
         )}</td><td class="cs-num">${escapeHtml(row.length === undefined ? '' : row.length.text.replace(/^[\d.]+ mm \(|\)$/g, ''))}</td><td>${escapeHtml(row.from)}</td><td>${escapeHtml(row.to)}</td></tr>`,
     )
+    .concat(
+      covers.map(
+        (row) =>
+          `<tr data-covering="${escapeHtml(row.segment)}"><td><span class="cs-check"></span></td><td>${escapeHtml(row.name)}</td>${paired ? '<td></td>' : ''}<td></td><td class="cs-sku">${escapeHtml(row.stockPartNumber ?? '—')}</td><td class="cs-num">${escapeHtml(
+            row.length === undefined ? '—' : `${row.length.mm} mm`,
+          )}</td><td class="cs-num">${escapeHtml(row.length === undefined ? '' : row.length.text.replace(/^[\d.]+ mm \(|\)$/g, ''))}</td><td colspan="2">${escapeHtml(`over ${names?.runWithRole(row.segment) ?? row.segment}`)}</td></tr>`,
+      ),
+    )
     .join('');
   return `<table class="cs-cut" data-wire-cuts=""><thead><tr><th></th><th>Wire</th>${paired ? '<th>Twisted pair</th>' : ''}<th>Gauge</th><th>Stock</th><th class="cs-num">Cut</th><th class="cs-num">ft · in</th><th>From</th><th>To</th></tr></thead><tbody>${body}</tbody></table>`;
 }
@@ -253,11 +336,11 @@ function wireCutList(design: CableDesign, db: Db, header: SheetHeader, supplied:
  * End pages
  * ------------------------------------------------------------------ */
 
-function swatch(colour: string | undefined): string {
+export function swatch(colour: string | undefined): string {
   return colour === undefined ? '' : `<span class="cs-swatch" style="background:${conductorPaint(colour)}"></span>`;
 }
 
-function landingList(landings: readonly Landing[], narrow = false): string {
+export function landingList(landings: readonly Landing[], narrow = false): string {
   if (landings.length === 0) return '';
   return `<ul class="cs-landlist${narrow ? ' cs-landlist--one' : ''}">${landings
     .map((l) => {
@@ -275,7 +358,7 @@ function landingList(landings: readonly Landing[], narrow = false): string {
  * section 10) as the face its landings are drawn on, when the art in force has one anchored for
  * every pin this termination lands on. A crimp housing keeps its row-wise leaders over it.
  */
-function pictureFor(source: DepictionSource | undefined, db: Db, term: Termination, cableSide: 'left' | 'right'): FaceSource | undefined {
+export function pictureFor(source: DepictionSource | undefined, db: Db, term: Termination, cableSide: 'left' | 'right'): FaceSource | undefined {
   const def = term.kind === 'connector' ? findConnector(db, term.def) : undefined;
   const render = def === undefined ? undefined : depictedRender(source, def);
   return render === undefined ? undefined : pictureFace(term, render, 'Wire side', isCrimpHousing(db, term.def), cableSide);
@@ -286,7 +369,7 @@ function pictureFor(source: DepictionSource | undefined, db: Db, term: Terminati
  * caption is the face's own `subtitle` when its art sets one; else a crimp housing (`crimp`) is
  * seen from its wire side and anything else from its solder side.
  */
-function faceFor(drawing: ReturnType<typeof deriveDrawing>, instance: string, crimp = false): FaceSource | undefined {
+export function faceFor(drawing: ReturnType<typeof deriveDrawing>, instance: string, crimp = false): FaceSource | undefined {
   const faces: DrawingFace[] = [drawing.faces.a, drawing.faces.b].filter((f): f is DrawingFace => f !== undefined);
   const face = faces.find((f) => f.port.instance === instance && f.port.prefix === undefined);
   if (face !== undefined) {
@@ -340,6 +423,15 @@ function omittedParts(term: Termination, db: Db, source: DepictionSource | undef
     for (const part of source.meta(sibling.id)?.components?.parts ?? []) if (part.kind !== 'jumper') others.add(part.ref);
   }
   return [...others].filter((ref) => !mine.has(ref)).sort(compareStrings);
+}
+
+/** A board figure's chips: each jumper's state, the parts fitted by hand, and the parts other builds of the board carry. */
+export function figureChips(figure: Pick<BoardFigure, 'jumpers' | 'fitted'> | undefined, term: Termination, db: Db, source: DepictionSource | undefined): string[] {
+  const chips: string[] = [];
+  for (const j of figure?.jumpers ?? []) chips.push(`<span class="cs-chip ${j.state === 'bridged' ? 'cs-is-closed' : 'cs-is-open'}">${escapeHtml(`${j.ref} ${j.state === 'bridged' ? 'closed' : j.state}`)}</span>`);
+  for (const f of figure?.fitted ?? []) chips.push(`<span class="cs-chip">${escapeHtml(`${f.ref}${f.label === undefined ? '' : ` ${f.label}`}`)}</span>`);
+  for (const ref of omittedParts(term, db, source)) chips.push(`<span class="cs-chip cs-is-omit" title="on other builds of this board, not this one">${escapeHtml(ref)}</span>`);
+  return chips;
 }
 
 function endPage(
@@ -420,10 +512,7 @@ function endPage(
       pinned.push(...term.landings);
       continue;
     }
-    const chips: string[] = [];
-    for (const j of figure?.jumpers ?? []) chips.push(`<span class="cs-chip ${j.state === 'bridged' ? 'cs-is-closed' : 'cs-is-open'}">${escapeHtml(`${j.ref} ${j.state === 'bridged' ? 'closed' : j.state}`)}</span>`);
-    for (const f of figure?.fitted ?? []) chips.push(`<span class="cs-chip">${escapeHtml(`${f.ref}${f.label === undefined ? '' : ` ${f.label}`}`)}</span>`);
-    for (const ref of omittedParts(term, db, source)) chips.push(`<span class="cs-chip cs-is-omit" title="on other builds of this board, not this one">${escapeHtml(ref)}</span>`);
+    const chips = figureChips(figure, term, db, source);
     const mounted = term.mounted.length === 0 ? '' : ` <span class="cs-meta">· carries ${escapeHtml(term.mounted.map((m) => `${m.instance} ${m.label}`).join(', '))}</span>`;
     parts.push(
       `<div class="cs-figwrap" data-instance="${escapeHtml(term.instance)}"><div class="cs-figwrap__cap">${escapeHtml(term.instance)} — ${escapeHtml(term.label)}${mounted}</div>${
@@ -443,7 +532,7 @@ function endPage(
   return parts.join('');
 }
 
-function bridgesHtml(end: BenchEnd): string {
+export function bridgesHtml(end: BenchEnd): string {
   const bonds = end.bridges.filter((b) => b.bond !== undefined);
   const bridges = end.bridges.filter((b) => b.part === undefined && b.bond === undefined);
   const note = (b: Bridge): string => (b.note === undefined ? '' : ` <span class="cs-meta">${escapeHtml(b.note)}</span>`);
@@ -461,7 +550,7 @@ function bridgesHtml(end: BenchEnd): string {
 }
 
 
-function componentsHtml(end: BenchEnd): string {
+export function componentsHtml(end: BenchEnd): string {
   const parts = end.bridges.filter((b) => b.part !== undefined);
   if (parts.length === 0) return '';
   return block('Fit by hand', `<ul class="cs-notes">${parts.map((b) => `<li><span><strong>${escapeHtml(b.part ?? '')}</strong> ${escapeHtml(`${b.from} → ${b.to}`)}</span></li>`).join('')}</ul>`);
@@ -471,7 +560,7 @@ function componentsHtml(end: BenchEnd): string {
  * An end the contract manufacturer supplies terminated
  * ------------------------------------------------------------------ */
 
-function suppliedHtml(s: SuppliedEnd): string {
+export function suppliedHtml(s: SuppliedEnd): string {
   return `<p class="cs-legend"><strong>Supplied terminated by the contract manufacturer</strong> — ${escapeHtml(s.def.partNumber ?? '')} ${escapeHtml(s.def.label)}. Nothing to build at this end: check it arrived complete and undamaged.</p>`;
 }
 
@@ -479,7 +568,12 @@ function suppliedHtml(s: SuppliedEnd): string {
  * Assembly
  * ------------------------------------------------------------------ */
 
-function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supplied: readonly SuppliedEnd[], header: SheetHeader): string {
+/**
+ * Closing each end, in the order the main line is read (the source end, each branch, the
+ * destination end): its shell sets as tables and its steps, or that it arrives terminated. `inner`
+ * is empty for an end with nothing to close.
+ */
+export function assemblyEnds(bench: Bench, design: CableDesign, db: Db, supplied: readonly SuppliedEnd[]): { title: string; inner: string }[] {
   const trunk = trunkSegment(design, db);
   const wire = trunk === undefined ? undefined : findWire(db, trunk.def);
   // the ends, with each branch between them where the main line reaches it
@@ -488,9 +582,9 @@ function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supp
     { end, title: end.side === 'a' ? 'Source end' : 'Destination end', branch: false },
     ...(end.side === 'a' ? (bench.branches ?? []).map((branch) => ({ end: branch as BenchEnd, title: branchName(branch.breakout, branchIds), branch: true })) : []),
   ]);
-  const cols = groups.map(({ end, title, branch }) => {
+  return groups.map(({ end, title, branch }) => {
     const bought = branch ? undefined : supplied.find((s) => s.side === end.side);
-    if (bought !== undefined) return `<div>${block(title, suppliedHtml(bought))}</div>`;
+    if (bought !== undefined) return { title, inner: suppliedHtml(bought) };
     const instances = new Set(end.terminations.flatMap((t) => [t.instance, ...t.mounted.map((m) => m.instance)]));
     const sets = shellSets(design, db, instances);
     const setHtml = sets
@@ -505,8 +599,12 @@ function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supp
       )
       .join('');
     const steps = assemblySteps(design, db, end, sets, wire);
-    return `<div>${block(title, `${setHtml}${stepsHtml(steps)}`)}</div>`;
+    return { title, inner: `${setHtml}${stepsHtml(steps)}` };
   });
+}
+
+function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supplied: readonly SuppliedEnd[], header: SheetHeader): string {
+  const cols = assemblyEnds(bench, design, db, supplied).map(({ title, inner }) => `<div>${block(title, inner)}</div>`);
   const labels = block('Wire labels', labelsHtml(deriveRunLabels(design, db)));
   // the harness's own labels: fitted last, each where the design places it
   const harness = block('Harness labels', harnessLabelsHtml(deriveHarnessLabels(design, db), labelContent(header)));
@@ -517,21 +615,26 @@ function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supp
  * Test
  * ------------------------------------------------------------------ */
 
-function portName(p: Port): string {
+/** How a part is named in the test tables: absent, by its instance id. */
+type PartName = ((instance: string) => string) | undefined;
+
+function portName(p: Port, part?: PartName): string {
   const [prefix, pin] = p.terminal.includes('.') ? p.terminal.split('.') : [undefined, p.terminal];
-  const where = prefix === undefined ? `${p.instance} ${pin}` : `${prefix.toUpperCase()} ${pin}`;
+  const where = prefix === undefined ? `${part?.(p.instance) ?? p.instance} ${pin}` : `${prefix.toUpperCase()} ${pin}`;
   return where;
 }
 
-function portsText(ports: readonly Port[]): string {
+function portsText(ports: readonly Port[], part?: PartName): string {
   if (ports.length === 0) return '—';
   if (ports.length === 1) {
     const p = ports[0] as Port;
-    return `${portName(p)}${p.label === undefined ? '' : ` ${p.label}`}`;
+    // a sheet that names its parts does not print a pin's number twice where the pin has no other label
+    const label = p.label === undefined || (part !== undefined && p.label === p.terminal) ? '' : ` ${p.label}`;
+    return `${portName(p, part)}${label}`;
   }
   const groups = new Map<string, string[]>();
   for (const p of ports) {
-    const name = portName(p);
+    const name = portName(p, part);
     const at = name.lastIndexOf(' ');
     const key = name.slice(0, at);
     groups.set(key, [...(groups.get(key) ?? []), name.slice(at + 1)]);
@@ -553,16 +656,16 @@ function signalWord(signal: string): string {
   return signal === 'control' ? 'control' : signal;
 }
 
-function continuityTable(spec: TestSpec): string {
+function continuityTable(spec: TestSpec, part?: PartName): string {
   const rows: string[] = [];
   for (const c of spec.netChecks) {
     const a = c.ports.filter((p) => p.side === 'a' || p.side === 'both');
     const b = c.ports.filter((p) => p.side === 'b');
-    rows.push(`<tr><td><span class="cs-check"></span></td><td>${escapeHtml(signalWord(c.signal))}</td><td>${escapeHtml(portsText(a))}</td><td>${escapeHtml(portsText(b))}</td><td><strong>${escapeHtml(shortExpect(c.expected, true))}</strong></td></tr>`);
+    rows.push(`<tr><td><span class="cs-check"></span></td><td>${escapeHtml(signalWord(c.signal))}</td><td>${escapeHtml(portsText(a, part))}</td><td>${escapeHtml(portsText(b, part))}</td><td><strong>${escapeHtml(shortExpect(c.expected, true))}</strong></td></tr>`);
   }
   for (const c of spec.pathChecks) {
     rows.push(
-      `<tr><td><span class="cs-check"></span></td><td>${escapeHtml(signalWord(c.from.signal))}</td><td>${escapeHtml(portsText([c.from]))}</td><td>${escapeHtml(portsText([c.to]))}</td><td><strong>${escapeHtml(
+      `<tr><td><span class="cs-check"></span></td><td>${escapeHtml(signalWord(c.from.signal))}</td><td>${escapeHtml(portsText([c.from], part))}</td><td>${escapeHtml(portsText([c.to], part))}</td><td><strong>${escapeHtml(
         shortExpect(c.expected, c.dcContinuous),
       )}</strong> <span class="cs-meta">via ${escapeHtml(c.through.join(' · '))}</span></td></tr>`,
     );
@@ -572,7 +675,7 @@ function continuityTable(spec: TestSpec): string {
 }
 
 /** Isolation, one matrix per end: each net once (its first port), O = must read open. */
-function isolationMatrix(spec: TestSpec, side: 'a' | 'b'): string {
+function isolationMatrix(spec: TestSpec, side: 'a' | 'b', part?: PartName): string {
   const checks = [...spec.isolationChecks, ...spec.commoned].filter((c) => c.side === side);
   if (checks.length === 0) return '';
   const reps = new Map<string, Port>();
@@ -584,7 +687,7 @@ function isolationMatrix(spec: TestSpec, side: 'a' | 'b'): string {
       if (have === undefined || compareStrings(p.key, have.key) < 0) reps.set(k, p);
     }
   }
-  const nets = [...reps.entries()].sort((x, y) => compareStrings(portName(x[1]), portName(y[1])));
+  const nets = [...reps.entries()].sort((x, y) => compareStrings(portName(x[1], part), portName(y[1], part)));
   const cell = new Map<string, 'open' | 'common' | 'bad'>();
   for (const c of checks) {
     const x = keyOf(c.a);
@@ -593,7 +696,7 @@ function isolationMatrix(spec: TestSpec, side: 'a' | 'b'): string {
     cell.set(`${x}|${y}`, v);
     cell.set(`${y}|${x}`, v);
   }
-  const head = nets.map(([, p], i) => `<th title="${escapeHtml(portsText([p]))}">${i + 1}</th>`).join('');
+  const head = nets.map(([, p], i) => `<th title="${escapeHtml(portsText([p], part))}">${i + 1}</th>`).join('');
   const body = nets
     .map(([kx, px], i) => {
       const tds = nets
@@ -604,26 +707,37 @@ function isolationMatrix(spec: TestSpec, side: 'a' | 'b'): string {
           return v === undefined ? '<td></td>' : v === 'open' ? '<td class="cs-is-open">O</td>' : v === 'common' ? '<td class="cs-is-common">=</td>' : '<td class="cs-is-bad">X</td>';
         })
         .join('');
-      return `<tr><th class="cs-rowh">${i + 1} ${escapeHtml(portsText([px]))}</th>${tds}</tr>`;
+      return `<tr><th class="cs-rowh">${i + 1} ${escapeHtml(portsText([px], part))}</th>${tds}</tr>`;
     })
     .join('');
   return `<table class="cs-matrix"><thead><tr><th class="cs-rowh">${side === 'a' ? 'Source end' : 'Destination end'}</th>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
-function testPage(n: number, spec: TestSpec, db?: Db): string {
-  const parts: string[] = [stage(n, 'Test', 'continuity, isolation, ground twists, picture and sound')];
-  parts.push(block('Continuity — end to end', continuityTable(spec)));
+/** How a profile words the test stage; all absent, the sheet a page per stage prints. */
+export interface TestWording {
+  /** the stage's sub-heading */
+  sub?: string;
+  /** the functional check after the meter checks: its heading, or `false` to leave the block out; absent, `Picture and sound` */
+  functional?: string | false;
+  /** how a part is named in the tables; absent, by its instance id */
+  part?: (instance: string) => string;
+}
+
+export function testPage(n: number, spec: TestSpec, db?: Db, wording: TestWording = {}): string {
+  const part = wording.part;
+  const parts: string[] = [stage(n, 'Test', wording.sub ?? 'continuity, isolation, ground twists, picture and sound')];
+  parts.push(block('Continuity — end to end', continuityTable(spec, part)));
   if (spec.commoned.length > 0) {
     parts.push(
       block(
         'Commoned by design — beeps, and that is correct',
         `<ul class="cs-notes">${spec.commoned
-          .map((c) => `<li><span class="cs-check"></span> <span><strong>${escapeHtml(`${portsText([c.a])} = ${portsText([c.b])}`)}</strong> <span class="cs-meta">${escapeHtml(c.commoned ?? '')}</span></span></li>`)
+          .map((c) => `<li><span class="cs-check"></span> <span><strong>${escapeHtml(`${portsText([c.a], part)} = ${portsText([c.b], part)}`)}</strong> <span class="cs-meta">${escapeHtml(c.commoned ?? '')}</span></span></li>`)
           .join('')}</ul>`,
       ),
     );
   }
-  const matrices = [isolationMatrix(spec, 'a'), isolationMatrix(spec, 'b')].filter((m) => m !== '');
+  const matrices = [isolationMatrix(spec, 'a', part), isolationMatrix(spec, 'b', part)].filter((m) => m !== '');
   if (matrices.length > 0) {
     parts.push(
       block(
@@ -633,7 +747,7 @@ function testPage(n: number, spec: TestSpec, db?: Db): string {
     );
   }
   if (spec.violations.length > 0) {
-    parts.push(`<p class="cs-callout">${escapeHtml(`${spec.violations.length} isolation check${spec.violations.length === 1 ? '' : 's'} fail on the design itself: ${spec.violations.map((v) => `${portsText([v.a])} ~ ${portsText([v.b])}`).join('; ')}`)}</p>`);
+    parts.push(`<p class="cs-callout">${escapeHtml(`${spec.violations.length} isolation check${spec.violations.length === 1 ? '' : 's'} fail on the design itself: ${spec.violations.map((v) => `${portsText([v.a], part)} ~ ${portsText([v.b], part)}`).join('; ')}`)}</p>`);
   }
   const opens = spec.openChecks;
   if (opens.length > 0) {
@@ -668,7 +782,7 @@ function testPage(n: number, spec: TestSpec, db?: Db): string {
       ),
     );
   }
-  parts.push(block('Picture and sound', stepsHtml(qaSteps(db))));
+  if (wording.functional !== false) parts.push(block(wording.functional ?? 'Picture and sound', stepsHtml(qaSteps(db))));
   return parts.join('');
 }
 
@@ -681,6 +795,11 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
   const bom = deriveBomSheet(design, db, { ...options, ...(source === undefined ? {} : { depictions: source }) });
   const header = options.title === undefined ? bom.header : { ...bom.header, title: options.title, kind: 'BENCH BUILD SHEET' };
   header.kind = 'BENCH BUILD SHEET';
+  // the process the sheet is ordered for: a page per bench stage, or the hand-built order (`hand-built.ts`)
+  const handBuilt = processProfileOf(options.drawing) === 'hand-built';
+  const qty = buildQuantity(options.buildQty);
+  if (handBuilt) header.buildQty = qty;
+  const names = sheetNames(design, db);
   const bench = deriveBench(design, db);
   const spec = deriveTestSpec(design, db, { continuityOhmsMax: resolveTestParameters(options.drawing?.test, options.testDefaults).continuityOhmsMax });
   const drawing = deriveDrawing(design, db, options.drawing ?? {});
@@ -698,6 +817,7 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
 
   const pages: { title: string; html: string }[] = [];
   const preppedBundles = new Set<string>();
+  const prepTitle = (what: string): string => (handBuilt ? `Prep: ${what}` : `Prep — ${what}`);
   const pairsShown = twistedPairsShown(options.drawing);
   const prep = design.instances.segments
     .filter((segment) => (segment.id === trunkId || !covered.has(segment.id)) && !withTrunk.has(segment.id))
@@ -710,9 +830,9 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
         preppedBundles.add(wire.id);
         const soldered = design.instances.segments.some((s) => s.def === wire.id && segmentSoldered(bench, design, db, s.id));
         const twisted = looseTwistNames(looseCutRows(atVariation(design, db, header), db, covered), wire.id);
-        return block(`Prep — wires (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`, stepsHtml(prepSteps(wire, false, db, { soldered, ...(twisted.length === 0 ? {} : { twisted }) })));
+        return block(prepTitle(`wires (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`), stepsHtml(prepSteps(wire, false, db, { soldered, ...(twisted.length === 0 ? {} : { twisted }) })));
       }
-      const title = `Prep — ${segment.id === trunkId ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '')} (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`;
+      const title = prepTitle(`${segment.id === trunkId ? 'trunk' : (segment.role ?? (handBuilt ? names.run(segment.id) : segment.id)).replace(/\s*\(.*$/, '')} (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`);
       // the stock's twisted pairs, named for the builder when the design or the hub asks for them
       const pairs = pairsShown ? pairsNote(stockPairs(wire, segment)) : '';
       return block(title, `${stepsHtml(prepSteps(wire, stockScreens(wire).mass, db, { soldered: segmentSoldered(bench, design, db, segment.id) }))}${pairs === '' ? '' : `<p class="cs-legend" data-pairs>${escapeHtml(pairs)}</p>`}`);
@@ -720,7 +840,7 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
     .join('');
   // the soldering step belongs on a sheet that solders something: an all-crimp build has none
   const solder = buildSoldered(bench, design, db) ? block('Solder', stepsHtml([solderStep(db)])) : '';
-  const kit = [
+  const kit = handBuilt ? '' : [
     block('Sub-assemblies — build each to its own sheet first', subassembliesHtml(design, db)),
     block('Parts to pull', pullList(bom)),
     block('Harness labels', labelPullList(deriveHarnessLabels(design, db), labelContent(header))),
@@ -742,8 +862,12 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
     layout === undefined
       ? ''
       : `<div class="cs-figwrap" data-layout><div class="cs-figwrap__cap">Layout <span class="cs-meta">parts to scale; cable length not to scale</span></div>${layout.svg}${
-          layout.ports.length === 0 ? '' : `<p class="cs-legend">${escapeHtml(layout.ports.map((p) => `${p.designator} = ${p.instance}`).join(' · '))}</p>`
+          layout.ports.length === 0 ? '' : `<p class="cs-legend">${escapeHtml(layout.ports.map((p) => `${p.designator} = ${handBuilt ? names.part(p.instance) : p.instance}`).join(' · '))}</p>`
         }</div>`;
+  if (handBuilt) {
+    const made = handBuiltPages({ design, db, source, bom, header, bench, spec, drawing, supplied, names, qty, lead: validation, layout: layoutHtml, prep, solder });
+    return sheetHtml(header, made, true);
+  }
   pages.push({ title: 'Kit & cut', html: `${validation}${layoutHtml}${stage(1, 'Kit & cut')}${kit}` });
   // each end page shows the main line's own end as the trunk; a breakout with a page of its own is listed there, not at an end
   const lineEnd = { a: line[0]?.segment ?? trunkId, b: line[line.length - 1]?.segment ?? trunkId };
@@ -776,7 +900,15 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
   pages.push({ title: 'Assembly', html: assemblyPage(pages.length + 1, bench, design, db, supplied, header) });
   pages.push({ title: 'Test', html: testPage(pages.length + 1, spec, db) });
 
-  const out: string[] = ['<div class="cs-root cs-sheet cs-bench wh-sheet-col">', `<style>${SHEET_STYLESHEET}${BENCH_STYLESHEET}${headerFrameCss(header)}${brandSheetCss()}</style>`];
+  return sheetHtml(header, pages, false);
+}
+
+/** The sheet's root: its stylesheet, then a section a stage. The hand-built profile's stages follow on without a page break. */
+function sheetHtml(header: SheetHeader, pages: readonly { title: string; html: string }[], handBuilt: boolean): string {
+  const out: string[] = [
+    handBuilt ? '<div class="cs-root cs-sheet cs-bench cs-hand-built wh-sheet-col" data-profile="hand-built">' : '<div class="cs-root cs-sheet cs-bench wh-sheet-col">',
+    `<style>${SHEET_STYLESHEET}${BENCH_STYLESHEET}${handBuilt ? HAND_BUILT_STYLESHEET : ''}${headerFrameCss(header)}${brandSheetCss()}</style>`,
+  ];
   // the first page opens with the title block; every printed page carries the frame's strip (`frame/`), so the later stages need no running header
   pages.forEach((page, i) => {
     out.push(`<section class="cs-page" data-stage="${escapeHtml(page.title)}">${i === 0 ? headerHtml(header) : ''}${page.html}</section>`);

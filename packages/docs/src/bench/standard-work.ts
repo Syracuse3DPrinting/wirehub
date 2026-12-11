@@ -78,6 +78,9 @@ function supplied<T>(db: Db | undefined, ask: (p: BenchStepsProvider) => T | und
 
 const GENERIC = 'generic practice (synthetic example; see IPC/WHMA-A-620 for workmanship criteria)';
 
+/** The source note of the base's own steps, for a sheet that words a generic step itself. */
+export const GENERIC_SRC = GENERIC;
+
 function hasShieldedCores(wire: WireDefinition): boolean {
   return wire.structure.children.some((c) => c.kind === 'group' && (c.role === 'coax' || c.role === 'shielded-core'));
 }
@@ -210,4 +213,22 @@ const GENERIC_QA: readonly Step[] = [
 
 export function qaSteps(db?: Db): readonly Step[] {
   return all(db).find((p) => p.qa !== undefined)?.qa ?? GENERIC_QA;
+}
+
+/** Whether the functional check is a provider's own (a module's, or the catalog's bench rules) and not the generic step. */
+export function qaSupplied(db?: Db): boolean {
+  return all(db).some((p) => p.qa !== undefined);
+}
+
+/**
+ * Joining two wires end to end or tapping one onto another, on a sheet that lists its splices:
+ * the sleeve goes on first, then the joint is made (a provider's soldering step, else the generic
+ * one) and covered.
+ */
+export function spliceSteps(db?: Db): Step[] {
+  return [
+    { text: 'Slide a piece of heat-shrink onto one wire of each splice, well back from the joint, before the wires are joined.', src: GENERIC },
+    solderStep(db),
+    { text: 'Centre the sleeve over each joint and shrink it; no bare copper shows at either end.', src: GENERIC },
+  ];
 }

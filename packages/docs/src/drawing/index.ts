@@ -8,6 +8,7 @@ export {
   trunkSegment,
   GROUND_FILL,
   PIN_COLORS,
+  PROCESS_PROFILES,
   UNUSED_FILL,
 } from './model.ts';
 export type {
@@ -26,6 +27,7 @@ export type {
   MainLine,
   MainLineBreakout,
   PinState,
+  ProcessProfile,
   Remark,
   WireRow,
 } from './model.ts';
@@ -40,5 +42,5 @@ export type { Cutaway } from './cutaway.ts';
 export { drawingArtProblems, registerDrawingArt, registeredBrandFont, registeredLabelTemplate, registeredLabelTemplates, registeredMarkingFont } from './assets.ts';
 export { markingFamily } from './brand-font.ts';
 export type { BrandFace, BrandFont, CutawayArt, DrawingArt, LogoArt, ProfileArt, ProfileView, TitleBlockText } from './assets.ts';
-export { pathBox, profileView, twistedPairsShown } from './assets.ts';
+export { pathBox, processProfileOf, profileView, twistedPairsShown } from './assets.ts';
 export { depictedCutaway, depictedFace, faceFromDepiction } from './depiction-art.ts';

@@ -21,7 +21,7 @@
  */
 
 import { knownPartNumbers, withMouldSpelling, type CableDesign, type Db } from '@wirehub/model';
-import { BASE_EXPORTS, labelPresetOptions, labelPresetFor, isDarkTape, tapeContent, type LabelSheetOptions, PAPER_IDS, PAPERS, TITLE_BLOCK_LABELS, effectivePaper, paperSize, printedState, revisionCell, variationsOf, type DocumentFacts, type CostPricing, type DrawingMeta, type FormatOptions, type PaperId, type TestParameters } from '@wirehub/docs';
+import { BASE_EXPORTS, processProfileOf, labelPresetOptions, labelPresetFor, isDarkTape, tapeContent, type LabelSheetOptions, PAPER_IDS, PAPERS, TITLE_BLOCK_LABELS, effectivePaper, paperSize, printedState, revisionCell, variationsOf, type DocumentFacts, type CostPricing, type DrawingMeta, type FormatOptions, type PaperId, type TestParameters } from '@wirehub/docs';
 import type { DepictionSource } from '@wirehub/render-svg';
 import { IconDownload, IconMarkdown, IconPrinter, IconTools } from '@tabler/icons-react';
 import { Popover } from 'radix-ui';
@@ -522,6 +522,9 @@ export function DocumentsPane({
   // the BOM's cost roll-up reads its quantity breaks at this many cables
   const [buildQtyText, setBuildQtyText] = useState('1');
   const buildQty = /^\d{1,5}$/.test(buildQtyText.trim()) && Number(buildQtyText) >= 1 ? Number(buildQtyText) : undefined;
+  // a hand-built build sheet's kit is for the same quantity: the design's own process profile, else the hub's
+  const handBuilt = processProfileOf(sidecar.draft.meta) === 'hand-built';
+  const takesBuildQty = kind === 'bom' || (kind === 'build-sheet' && handBuilt);
   useEffect(() => setVariation(''), [design.id]);
   const chosenVariation = family !== undefined && variations.some((v) => v.suffix === variation) ? variation : undefined;
   const pnInputs = useMemo(
@@ -677,7 +680,7 @@ export function DocumentsPane({
           ...(chosenVariation === undefined ? {} : { variation: chosenVariation }),
           ...(kind === 'formboard' ? { scale: boardScale } : {}),
           ...(kind === 'labels' ? { labels: labelOptions } : {}),
-          ...(kind === 'bom' && buildQty !== undefined && buildQty > 1 ? { buildQty } : {}),
+          ...(takesBuildQty && buildQty !== undefined && buildQty > 1 ? { buildQty } : {}),
           ...(livePrices === undefined ? {} : { pricing: livePrices }),
           ...(typeof target === 'number' ? { revisionNumber: target } : {}),
           ...(kind === 'test-spec' && sidecar.draft.meta.test !== undefined ? { testParameters: sidecar.draft.meta.test } : {}),
@@ -688,7 +691,7 @@ export function DocumentsPane({
     }, debounceMs);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target only matters as the revision number
-  }, [kind, docDesign, docDb, docDepictions, previewPaper, titleBlock, stateText, revisions, debounceMs, render, empty, pending, unreleased, drawingInput, sheetInput, pnInputs, docFacts, chosenVariation, boardScale, labelOptions, buildQty, livePrices, typeof target === 'number' ? target : -1, kind === 'test-spec' ? sidecar.draft.meta.test : undefined, testDefaults, legacyMould]);
+  }, [kind, docDesign, docDb, docDepictions, previewPaper, titleBlock, stateText, revisions, debounceMs, render, empty, pending, unreleased, drawingInput, sheetInput, pnInputs, docFacts, chosenVariation, boardScale, labelOptions, buildQty, takesBuildQty, livePrices, typeof target === 'number' ? target : -1, kind === 'test-spec' ? sidecar.draft.meta.test : undefined, testDefaults, legacyMould]);
 
   const result = rendered?.kind === kind ? rendered.result : undefined;
   const html = result !== undefined && 'html' in result ? result.html : undefined;
@@ -824,13 +827,13 @@ export function DocumentsPane({
             onValueChange={(value) => setVariation(value === 'all' ? '' : value)}
             options={[{ value: 'all', label: 'All variations' }, ...variations.map((v) => ({ value: v.suffix, label: `${v.pn} · ${v.feet}` }))]} />
         )}
-        {kind !== 'bom' ? null : (
+        {!takesBuildQty ? null : (
           <input
             className="cs-input cs-mono"
             style={{ width: '5.5em' }}
             inputMode="numeric"
             aria-label="Build quantity"
-            title="Units in the build: quantity breaks in the cost are read at this many (the cost shows only where parts are priced)"
+            title={kind === 'build-sheet' ? 'Units in the build, 1 to 999: the kit lists each part for one unit and for this many' : 'Units in the build: quantity breaks in the cost are read at this many (the cost shows only where parts are priced)'}
             value={buildQtyText}
             onChange={(event) => setBuildQtyText(event.target.value)}
           />

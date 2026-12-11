@@ -220,7 +220,7 @@ export function readDrawingMeta(value: unknown): { ok: true; meta: DrawingMeta }
   const problems: string[] = [];
   const meta: DrawingMeta = {};
   for (const key of Object.keys(input)) {
-    if (![...TEXT_FIELDS, 'lengths', 'materials', 'remarks', 'cutaway', 'cutawayOnSheet', 'twistedPairs', 'assembly', 'sheet', 'test'].includes(key)) problems.push(`'${key}' is not a drawing field.`);
+    if (![...TEXT_FIELDS, 'lengths', 'materials', 'remarks', 'cutaway', 'cutawayOnSheet', 'twistedPairs', 'processProfile', 'assembly', 'sheet', 'test'].includes(key)) problems.push(`'${key}' is not a drawing field.`);
   }
   if (input.cutaway !== undefined) {
     if (input.cutaway !== 'art' && input.cutaway !== 'drawn') problems.push("cutaway must be 'art' or 'drawn'.");
@@ -235,6 +235,11 @@ export function readDrawingMeta(value: unknown): { ok: true; meta: DrawingMeta }
   if (input.twistedPairs !== undefined) {
     if (input.twistedPairs !== 'on' && input.twistedPairs !== 'off') problems.push("twistedPairs must be 'on' or 'off'.");
     else meta.twistedPairs = input.twistedPairs;
+  }
+  // the process the bench build sheet is ordered for: this design's own, else the hub's setting
+  if (input.processProfile !== undefined) {
+    if (input.processProfile !== 'standard' && input.processProfile !== 'hand-built') problems.push("processProfile must be 'standard' or 'hand-built'.");
+    else meta.processProfile = input.processProfile;
   }
   // the assembly illustration: on the drawing when it fits (auto), on a sheet of its own, or off
   if (input.assembly !== undefined) {

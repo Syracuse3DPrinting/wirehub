@@ -81,6 +81,8 @@ export interface BrandingSettings {
   wireLabels?: 'on' | 'off';
   /** mark twisted pairs on the documents of every design that does not say otherwise */
   twistedPairs?: boolean;
+  /** the bench build sheet's process profile for every design that does not set its own */
+  processProfile?: 'hand-built';
   notes?: [string, string, string];
   tolerances?: [string, string][];
   /** remarks printed on every drawing after the derived ones */
@@ -97,7 +99,7 @@ export interface BrandingSettings {
 /** The drawing art a branding setting stands for; `undefined` when nothing is set (the generic text stays). */
 export function brandingArt(settings: BrandingSettings | undefined): DrawingArt | undefined {
   if (settings === undefined) return undefined;
-  const { organisation, standard, rights, designer, filePrefix, notes, tolerances, remarks, logoDataUri, paper, titleBlock: layout, studioBlock, website, labelPreset, labelQr, labelQrUrl, labelTemplate, labelPrinter, wireLabels, twistedPairs } = settings;
+  const { organisation, standard, rights, designer, filePrefix, notes, tolerances, remarks, logoDataUri, paper, titleBlock: layout, studioBlock, website, labelPreset, labelQr, labelQrUrl, labelTemplate, labelPrinter, wireLabels, twistedPairs, processProfile } = settings;
   const png = logoDataUri === undefined ? undefined : /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(logoDataUri)?.[1];
   const titleBlock = {
     ...(organisation === undefined ? {} : { organisation }),
@@ -119,6 +121,7 @@ export function brandingArt(settings: BrandingSettings | undefined): DrawingArt 
     ...(labelPrinter === undefined ? {} : { labelPrinter }),
     ...(wireLabels === 'off' ? { wireLabels } : {}),
     ...(twistedPairs === true ? { twistedPairs } : {}),
+    ...(processProfile === 'hand-built' ? { processProfile } : {}),
   };
   const { font, art, markingFonts } = settings;
   const hasArt = art !== undefined && (art.faces !== undefined || art.plugs !== undefined || art.profiles !== undefined || art.cutaways !== undefined || art.labelTemplates !== undefined);

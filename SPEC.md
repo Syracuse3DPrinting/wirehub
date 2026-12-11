@@ -145,6 +145,9 @@ type Element =
   total length in place of a cable line, so the BOM, the structure, the mass and the cost follow;
   an element with no entry is listed by its own description, with no part number, and reported as
   a gap. A design that uses no such record is unchanged.
+  The order the build sheet gives this work in (its **process profile**, `specs/drawing-language.md`
+  section 8) is a document option kept with the drawing details, never part of the design: the
+  parts, cuts, joints and checks are the same under every profile.
 - A wire **segment instance** in a design has two ends, `a` and `b`. A wire terminal is
   `(segment, elementPath, end)`. Convention throughout: **end `a` = source side, end `b` =
   destination side**.
@@ -303,7 +306,7 @@ on the harness, each `{ id, at, friendly?, lines?, template?, stock?, cover?, qr
 them after the wire labels, and the drawing, formboard and build sheet show where each goes.
 A harness label's stock is derived, not stored: the smallest heat-shrink tube preset whose range
 holds the outside diameter of what the label sits on (`harnessLabelOd`: the run's stock `odMm`,
-or the one scoped part's own), unless `stock` names a tape or tube; `cover: true` adds a clear
+or the one scoped part's own; on a loose bundle the loom's, on every run), unless `stock` names a tape or tube; `cover: true` adds a clear
 heat-shrink cover of the same size to the kit, cut a little longer than the printed label.
 `qr` is the label's own choice of a QR code, over the print's and the hub's. What a tape label looks
 like is a label template (`@wirehub/docs` `label-templates.ts`): stacked lines, each with a share

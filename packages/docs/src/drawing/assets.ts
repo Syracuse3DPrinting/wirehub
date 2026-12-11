@@ -75,6 +75,8 @@ export interface TitleBlockText {
   wireLabels?: WireLabelsMode;
   /** mark twisted pairs on every design's documents unless the design says otherwise (`DrawingMeta.twistedPairs`); unset = not marked */
   twistedPairs?: boolean;
+  /** the process profile of every design's bench build sheet unless the design sets its own (`DrawingMeta.processProfile`); unset = `standard` */
+  processProfile?: 'hand-built';
 }
 
 /**
@@ -264,7 +266,7 @@ export function registeredTitleBlock(): TitleBlockText {
   const notes = blocks.find((t) => t.notes !== undefined)?.notes;
   const tolerances = blocks.find((t) => t.tolerances !== undefined)?.tolerances;
   const remarks = blocks.find((t) => t.remarks !== undefined && t.remarks.length > 0)?.remarks;
-  const first = <K extends 'size' | 'organisation' | 'standard' | 'rights' | 'designer' | 'filePrefix' | 'paper' | 'titleBlock' | 'studioBlock' | 'website' | 'labelPreset' | 'labelQr' | 'labelQrUrl' | 'labelTemplate' | 'labelPrinter' | 'wireLabels' | 'twistedPairs'>(key: K): Partial<Record<K, NonNullable<TitleBlockText[K]>>> => {
+  const first = <K extends 'size' | 'organisation' | 'standard' | 'rights' | 'designer' | 'filePrefix' | 'paper' | 'titleBlock' | 'studioBlock' | 'website' | 'labelPreset' | 'labelQr' | 'labelQrUrl' | 'labelTemplate' | 'labelPrinter' | 'wireLabels' | 'twistedPairs' | 'processProfile'>(key: K): Partial<Record<K, NonNullable<TitleBlockText[K]>>> => {
     const found = blocks.find((t) => t[key] !== undefined && t[key] !== '')?.[key];
     return found === undefined ? {} : ({ [key]: found } as Record<K, NonNullable<TitleBlockText[K]>>);
   };
@@ -289,6 +291,7 @@ export function registeredTitleBlock(): TitleBlockText {
     ...first('labelPrinter'),
     ...first('wireLabels'),
     ...first('twistedPairs'),
+    ...first('processProfile'),
   };
 }
 
@@ -299,6 +302,16 @@ export function registeredTitleBlock(): TitleBlockText {
 export function twistedPairsShown(meta: { twistedPairs?: 'on' | 'off' } | undefined): boolean {
   if (meta?.twistedPairs !== undefined) return meta.twistedPairs === 'on';
   return registeredTitleBlock().twistedPairs === true;
+}
+
+/**
+ * The process profile a design's bench build sheet is laid out for: the design's own choice
+ * (`DrawingMeta.processProfile`), else the hub's default registered with the title block, else
+ * `standard`.
+ */
+export function processProfileOf(meta: { processProfile?: 'standard' | 'hand-built' } | undefined): 'standard' | 'hand-built' {
+  if (meta?.processProfile === 'standard' || meta?.processProfile === 'hand-built') return meta.processProfile;
+  return registeredTitleBlock().processProfile === 'hand-built' ? 'hand-built' : 'standard';
 }
 
 /** A registered tape label template (the earliest registration to define the id), else a built-in. */

@@ -14,20 +14,22 @@ import { lengthFromMm } from '../units.ts';
 /**
  * The molds of the design (or those on one trunk end): every conductor's fate. `only` narrows the
  * list to the breakouts a page is about: a branch's page lists its own, an end's page the rest.
+ * `name` names a run or a part where the list would print its id (the hand-built sheet passes the
+ * labels' designations).
  */
-export function breakoutSection(design: CableDesign, db: Db, side?: 'a' | 'b', only?: (breakout: string) => boolean): string {
+export function breakoutSection(design: CableDesign, db: Db, side?: 'a' | 'b', only?: (breakout: string) => boolean, name: (instance: string) => string = (id) => id): string {
   const views = breakoutViews(design, db).filter((view) => (side === undefined || view.trunk.end === side) && (only === undefined || only(view.id)));
   if (views.length === 0) return '';
   const refText = (r: { instance: string; terminal: string; end?: 'a' | 'b' }): string =>
-    `${r.instance} ${r.terminal}${r.end === undefined ? '' : ` @${r.end}`}`;
+    `${name(r.instance)} ${r.terminal}${r.end === undefined ? '' : ` @${r.end}`}`;
   const parts: string[] = ['<section class="cs-section cs-breakouts">', '<h2 class="cs-section__h">Breakouts</h2>'];
   for (const view of views) {
     const mold = view.mold === undefined ? spell('no mold part named') : facts([view.mold.label ?? view.mold.def, view.mold.partNumber ?? 'no part number yet', view.mold.instance]);
     const legs = view.legs
-      .map((l) => `${l.segment} (${l.lengthMm === undefined ? 'length TBD' : lengthFromMm(l.lengthMm).text}${l.through.length > 0 ? ', runs through uncut' : ''})`)
+      .map((l) => `${name(l.segment)} (${l.lengthMm === undefined ? 'length TBD' : lengthFromMm(l.lengthMm).text}${l.through.length > 0 ? ', runs through uncut' : ''})`)
       .join(', ');
     parts.push(
-      `<p class="cs-meta"><strong>${escapeHtml(view.id)}</strong> · ${escapeHtml(mold)} · trunk ${escapeHtml(`${view.trunk.segment} @${view.trunk.end}`)} · legs ${escapeHtml(legs)}${
+      `<p class="cs-meta"><strong>${escapeHtml(view.id)}</strong> · ${escapeHtml(mold)} · trunk ${escapeHtml(`${name(view.trunk.segment)} @${view.trunk.end}`)} · legs ${escapeHtml(legs)}${
         view.housed.length > 0 ? ` · housed: ${escapeHtml(view.housed.join(', '))}` : ''
       }</p>`,
     );
@@ -38,7 +40,7 @@ export function breakoutSection(design: CableDesign, db: Db, side?: 'a' | 'b', o
       return wire === undefined || !isTrimmedFoil(wire, row.path);
     });
     const items = shown.map((row) => {
-      const what = `${row.segment} ${row.path}`;
+      const what = `${name(row.segment)} ${row.path}`;
       const fate =
         row.fate === 'through'
           ? `passes through uncut → ${row.to.map(refText).join(', ')}`

@@ -541,6 +541,61 @@ describe('<CableEditor> — Canvas | Documents', () => {
     expect(screen.queryByRole('group', { name: 'Sheet options' })).toBeNull();
   });
 
+  it('takes a build quantity for a hand-built build sheet, by the design\'s process profile or the hub\'s', async () => {
+    vi.useFakeTimers();
+    const derive = spyRender();
+    const adapter = (meta: DrawingMeta): DrawingAdapter => ({
+      load: async () => ({ ok: true, value: { meta } }),
+      save: async (_id: string, saved: DrawingMeta) => ({ ok: true as const, value: saved }),
+      savePhoto: async () => ({ ok: true, value: {} }),
+    });
+    // the standard sheet takes no quantity
+    const plain = render(<DocumentsPane design={design} db={db} saved={design} debounceMs={10} render={derive} drawings={adapter({})} />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
+    expect(screen.queryByRole('textbox', { name: 'Build quantity' })).toBeNull();
+    expect(derive.mock.calls.at(-1)?.[3]).not.toHaveProperty('buildQty');
+    plain.unmount();
+
+    // the design's own profile
+    const own = render(<DocumentsPane design={design} db={db} saved={design} debounceMs={10} render={derive} drawings={adapter({ processProfile: 'hand-built' })} />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Build quantity' }), { target: { value: '5' } });
+    act(() => void vi.advanceTimersByTime(10));
+    expect(derive.mock.calls.at(-1)?.[0]).toBe('build-sheet');
+    expect(derive.mock.calls.at(-1)?.[3]).toMatchObject({ buildQty: 5, drawing: { meta: { processProfile: 'hand-built' } } });
+    own.unmount();
+
+    // the hub's, unless the design keeps the standard sheet
+    const off = registerDrawingArt({ titleBlock: { processProfile: 'hand-built' } });
+    try {
+      const hub = render(<DocumentsPane design={design} db={db} saved={design} debounceMs={10} render={derive} drawings={adapter({})} />);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
+      expect(screen.getByRole('textbox', { name: 'Build quantity' })).toBeDefined();
+      hub.unmount();
+      render(<DocumentsPane design={design} db={db} saved={design} debounceMs={10} render={derive} drawings={adapter({ processProfile: 'standard' })} />);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
+      expect(screen.queryByRole('textbox', { name: 'Build quantity' })).toBeNull();
+    } finally {
+      off();
+    }
+  });
+
+  it('sets the process profile in the drawing details, and hands it back to the hub setting', async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async (_id: string, meta: DrawingMeta) => ({ ok: true as const, value: meta }));
+    const drawings: DrawingAdapter = { load: async () => ({ ok: true, value: { meta: {} } }), save, savePhoto: async () => ({ ok: true, value: {} }) };
+    render(<DocumentsPane design={design} db={db} saved={design} debounceMs={10} render={spyRender()} drawings={drawings} />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
+    fireEvent.click(screen.getByRole('button', { name: 'Drawing sheet' }));
+    expect(screen.getByRole('combobox', { name: 'Process profile' }).textContent).toContain('Hub setting');
+    choose('Process profile', 'Hand-built');
+    await act(async () => void (await vi.advanceTimersByTimeAsync(SIDECAR_AUTOSAVE_MS)));
+    expect(save).toHaveBeenLastCalledWith(design.id, { processProfile: 'hand-built' });
+    choose('Process profile', 'Hub setting');
+    await act(async () => void (await vi.advanceTimersByTimeAsync(SIDECAR_AUTOSAVE_MS)));
+    expect(save).toHaveBeenLastCalledWith(design.id, {});
+  });
+
   const staleWrite: Issue = { code: 'stale-write', severity: 'error', message: 'changed on disk', where: design.id };
 
   it('a version save that rewrote the drawing behind this form does not lose the edit — it merges and retries', async () => {

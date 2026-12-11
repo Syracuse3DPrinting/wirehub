@@ -295,6 +295,12 @@ export function DrawingForm(props: DrawingFormProps): JSX.Element {
             onValueChange={(value) => set('twistedPairs', value === 'on' || value === 'off' ? value : undefined)}
             options={[{ value: 'hub', label: 'Hub setting' }, { value: 'on', label: 'Marked' }, { value: 'off', label: 'Not marked' }]} />
         </label>
+        <label className="cs-field" title="How the bench build sheet is ordered. Standard: a page for each bench stage. Hand-built: one running sheet for a harness built by hand in small numbers, with the kit for the build quantity. Hub setting: as Settings has it.">
+          <span>Process profile</span>
+          <Select aria-label="Process profile" value={meta.processProfile ?? 'hub'}
+            onValueChange={(value) => set('processProfile', value === 'standard' || value === 'hand-built' ? value : undefined)}
+            options={[{ value: 'hub', label: 'Hub setting' }, { value: 'standard', label: 'Standard' }, { value: 'hand-built', label: 'Hand-built' }]} />
+        </label>
         <label className="cs-field" title="Stocks with no hand-drawn art always use the generated one.">
           <span>Cable illustration</span>
           <Select aria-label="Cable illustration" value={meta.cutaway ?? 'art'}

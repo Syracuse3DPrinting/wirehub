@@ -108,16 +108,35 @@ function wirePath(d: string, landing: Pick<Landing, 'element'>): string {
   return `<path d="${d}" fill="none" stroke="${SCREEN}" stroke-width="1.3" stroke-linejoin="round"/><path d="${d}" fill="none" stroke="#c9cdd2" stroke-width="0.5" stroke-dasharray="0.9 0.9" stroke-linejoin="round"/>`;
 }
 
+/** How the landings' words name a part while `withPartNames` renders; `undefined`: by its instance id. */
+let scopedPartName: ((instance: string) => string) | undefined;
+
+/**
+ * Render with every landing's words (the figures' labels and the landing lists) naming a part by
+ * `partName` and not by its instance id: the hand-built sheet names parts as the labels do.
+ * Synchronous, and the name in force before is restored whatever `render` does.
+ */
+export function withPartNames<T>(partName: (instance: string) => string, render: () => T): T {
+  const before = scopedPartName;
+  scopedPartName = partName;
+  try {
+    return render();
+  } finally {
+    scopedPartName = before;
+  }
+}
+
 /** What a landing label says: `Red → R`, `R, G, B braids + drain → GND (H9)`. */
 export function landingWords(landing: Landing): { head: string; sub: string } {
+  const partName = scopedPartName;
   const el = landing.element;
   const t = landing.target;
   const where =
     t.kind === 'pcba'
       ? `${t.terminal}${t.pad !== undefined && t.pad !== t.terminal && (el.kind !== 'core' || /^(GND|H)\d/i.test(t.pad)) ? ` (${t.pad})` : ''}`
       : t.kind === 'connector'
-        ? `${t.instance} pin ${t.terminal}`
-        : `${t.instance}.${t.terminal}`;
+        ? `${partName?.(t.instance) ?? t.instance} pin ${t.terminal}`
+        : `${partName?.(t.instance) ?? t.instance}.${t.terminal}`;
   const head = `${el.name} → ${where}`;
   const sub =
     el.kind === 'core'

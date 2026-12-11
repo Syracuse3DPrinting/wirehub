@@ -11,7 +11,8 @@
  * to nothing has no place: its label is still listed and printed, and no sheet draws it.
  */
 
-import { findWire, type CableDesign, type Db, type Element, type HarnessLabel, type Issue } from './model.ts';
+import { isLooseStock, looseCoveringPaths } from './loose.ts';
+import { findWire, type CableDesign, type Db, type Element, type HarnessLabel, type Issue, type WireDefinition } from './model.ts';
 import { resolveElementPath } from './paths.ts';
 
 /** At most this many harness labels on one design. */
@@ -84,6 +85,11 @@ export function harnessLabelPlace(design: CableDesign, label: HarnessLabel): Har
  * included, else the largest diameter of its outer layers. A run that carries only part of its
  * stock (`scope`) is as thick as that part: one group's own outer layer, or one conductor's
  * insulation. Several scoped parts together have no diameter the record states.
+ *
+ * A loose bundle (`build: 'loose'`) is as thick as its loom, on every run: the covering's own
+ * `odMm`, else that of the wire record the bundle names for it in `cutFrom`. A run that carries
+ * only some of the bundle's wires (a leg past a breakout) is still pulled into the loom, so its
+ * `scope` does not change the answer.
  */
 export function harnessLabelOd(design: CableDesign, db: Db, label: HarnessLabel): { odMm: number; segment: string } | { why: string } {
   const place = harnessLabelPlace(design, label);
@@ -95,6 +101,8 @@ export function harnessLabelOd(design: CableDesign, db: Db, label: HarnessLabel)
     const all = elements.flatMap((e) => ((e.kind === 'insulation' || e.kind === 'shield') && e.odMm !== undefined ? [e.odMm] : []));
     return all.length === 0 ? undefined : Math.max(...all);
   };
+  const loom = looseLoomOd(wire, db);
+  if (loom !== undefined) return { odMm: loom, segment: segment.id };
   let odMm: number | undefined;
   if (segment.scope === undefined) odMm = wire.odMm ?? over(wire.structure.children);
   else if (segment.scope.length === 1) {
@@ -103,6 +111,19 @@ export function harnessLabelOd(design: CableDesign, db: Db, label: HarnessLabel)
   } else return { why: `${segment.id} carries ${segment.scope.length} parts of its stock, which have no outside diameter together` };
   if (odMm === undefined || !Number.isFinite(odMm) || odMm <= 0) return { why: `the stock of ${segment.id} has no outside diameter` };
   return { odMm, segment: segment.id };
+}
+
+/** The outside diameter of a loose bundle's loom: the largest of its coverings, each by its own `odMm` or its `cutFrom` record's. */
+function looseLoomOd(wire: WireDefinition, db: Db): number | undefined {
+  if (!isLooseStock(wire)) return undefined;
+  const all = looseCoveringPaths(wire).flatMap((path) => {
+    const element = resolveElementPath(wire.structure, path);
+    const own = element !== undefined && element.kind === 'insulation' ? element.odMm : undefined;
+    const stock = wire.cutFrom?.[path];
+    const od = own ?? (stock === undefined ? undefined : findWire(db, stock)?.odMm);
+    return od !== undefined && Number.isFinite(od) && od > 0 ? [od] : [];
+  });
+  return all.length === 0 ? undefined : Math.max(...all);
 }
 
 /** A label's own lines as they print: trimmed, blank ones dropped, cut to the limits. */
