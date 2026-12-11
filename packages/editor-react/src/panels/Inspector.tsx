@@ -1364,6 +1364,23 @@ function HarnessLabels({ state, id }: { state: EditorState; id: string }): JSX.E
                 }}
               />
             </label>
+            <label className="cs-field">
+              <span>{`${label.id} QR code`}</span>
+              <Select
+                className="cs-input"
+                aria-label={`${label.id} QR code`}
+                value={label.qr === undefined ? 'default' : label.qr ? 'on' : 'off'}
+                onValueChange={(v) => {
+                  const { qr: _old, ...rest } = label;
+                  change(label.id, () => (v === 'on' ? { ...rest, qr: true } : v === 'off' ? { ...rest, qr: false } : rest), `set the QR code of harness label ${name}`);
+                }}
+                options={[
+                  { value: 'default', label: 'Default' },
+                  { value: 'on', label: 'On' },
+                  { value: 'off', label: 'Off' },
+                ]}
+              />
+            </label>
             <button type="button" className="cs-link" onClick={() => write(all.filter((l) => l.id !== label.id), `removed harness label ${name}`)}>
               remove {label.id}
             </button>

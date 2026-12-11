@@ -1330,6 +1330,8 @@ export interface HarnessLabel {
   stock?: string;
   /** a clear heat-shrink cover over the label, a little longer than it, of the same tube size: kit material the build sheet lists and fits after the label */
   cover?: true;
+  /** a QR code on this label: `true` prints one, `false` leaves it out, whatever the print or the hub says; absent: theirs holds */
+  qr?: boolean;
 }
 
 /**

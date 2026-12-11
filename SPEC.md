@@ -297,7 +297,7 @@ orderable bundle of parts (`{ id, label, sku, contents: { part: { kind, def }, q
 a backshell with its jackscrews, say.
 
 A design may carry **harness labels** (`labels`, at most 8): identification labels a person placed
-on the harness, each `{ id, at, friendly?, lines?, template?, stock?, cover? }` with `at` either
+on the harness, each `{ id, at, friendly?, lines?, template?, stock?, cover?, qr? }` with `at` either
 `{ segment, end, offsetMm }` or `{ mechanical }` (`packages/model/src/harness-labels.ts`,
 `docs/exports.md`). They are authored, where the wire labels are generated; the label exports print
 them after the wire labels, and the drawing, formboard and build sheet show where each goes.
@@ -305,6 +305,10 @@ A harness label's stock is derived, not stored: the smallest heat-shrink tube pr
 holds the outside diameter of what the label sits on (`harnessLabelOd`: the run's stock `odMm`,
 or the one scoped part's own), unless `stock` names a tape or tube; `cover: true` adds a clear
 heat-shrink cover of the same size to the kit, cut a little longer than the printed label.
+`qr` is the label's own choice of a QR code, over the print's and the hub's. What a tape label looks
+like is a label template (`@wirehub/docs` `label-templates.ts`): stacked lines, each with a share
+of the printable height, an optional side column of turned text in front of them, an optional
+limit to an auto length, and optionally the text its QR code says.
 
 Every definition record may carry an optional `cost` (`{ unit, currency?, per?, breaks?, moq?, src? }`,
 `docs/interop.md`, "Costing"), and a design an optional `labourMinutes`: additive fields that feed the

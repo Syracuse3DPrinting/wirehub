@@ -55,6 +55,8 @@ describe('harness labels on a design', () => {
     expect(codes(withLabels([{ id: 'main', at: { segment: 'w1', end: 'a', offsetMm: -1 } }]))).toEqual(['error:invalid-labels']);
     expect(codes(withLabels([{ id: 'main', at: { mechanical: 'm1' }, friendly: 7 }]))).toEqual(['error:invalid-labels']);
     expect(codes(withLabels([{ id: 'main', at: { mechanical: 'm1' }, template: 'Not An Id' }]))).toEqual(['error:invalid-labels']);
+    expect(codes(withLabels([{ id: 'main', at: { mechanical: 'm1' }, qr: 'yes' }]))).toEqual(['error:invalid-labels']);
+    expect(codes(withLabels([{ id: 'main', at: { mechanical: 'm1' }, qr: false }]))).toEqual([]);
     const many = Array.from({ length: MAX_HARNESS_LABELS + 1 }, (_, i) => ({ id: `l-${i}`, at: { mechanical: 'm1' } }));
     expect(codes(withLabels(many))).toEqual(['error:invalid-labels']);
   });

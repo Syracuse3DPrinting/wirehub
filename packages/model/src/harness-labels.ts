@@ -158,6 +158,7 @@ export function harnessLabelIssues(design: CableDesign): Issue[] {
     const stock = entry['stock'];
     if (stock !== undefined && (typeof stock !== 'string' || !STOCK_ID.test(stock))) issues.push(bad(`${name}: stock must be a label stock id (lowercase letters, digits, dot, dash)`, where));
     if (entry['cover'] !== undefined && entry['cover'] !== true) issues.push(bad(`${name}: cover is true, or left out`, where));
+    if (entry['qr'] !== undefined && typeof entry['qr'] !== 'boolean') issues.push(bad(`${name}: qr must be true or false`, where));
     const lines = entry['lines'];
     if (lines !== undefined && !(Array.isArray(lines) && lines.every((line) => typeof line === 'string'))) issues.push(bad(`${name}: lines must be a list of text lines`, where));
     else if (Array.isArray(lines) && (lines.length > HARNESS_LABEL_LINES || lines.some((line: string) => line.length > HARNESS_LABEL_LINE_LENGTH))) {

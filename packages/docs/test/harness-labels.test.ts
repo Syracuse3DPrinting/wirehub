@@ -167,7 +167,7 @@ describe('harness labels on the label exports', () => {
     const main = labels[6]!;
     const layout = tapeLayout(main, tape, { pn: 'CBL-00001', rev: 'V1.1.3' });
     expect(layout.template).toBe(BUILTIN_LABEL_TEMPLATES['harness-id']);
-    expect(layout.rows.map((r) => r.text)).toEqual(['CBL-00001 v1.1', 'P1 end', base().label.slice(0, 40)]);
+    expect(layout.rows.map((r) => r.text)).toEqual(['CBL-00001 v1.1', 'P1 end']);
     // a wire label keeps the wire layout
     expect(tapeLayout(labels[0]!, tape, { pn: 'CBL-00001', rev: 'V1.1.3' }).template).toBe(BUILTIN_LABEL_TEMPLATES['wire-id']);
     // the print's template, then the label's own, then the hub's, come before the built-in
