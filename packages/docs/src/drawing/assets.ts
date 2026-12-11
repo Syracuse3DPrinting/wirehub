@@ -14,6 +14,7 @@
  */
 
 import type { DepictionSource } from '@wirehub/layout';
+import type { WireLabelsMode } from '@wirehub/model';
 
 import type { PaperId, TitleBlockStandard } from '../frame/paper.ts';
 import type { FaceArt } from './faces.ts';
@@ -64,12 +65,14 @@ export interface TitleBlockText {
   labelPreset?: string;
   /** a QR code on each wire label (the part number and revision, or the URL pattern below); unset = none */
   labelQr?: boolean;
-  /** the QR's URL pattern, `{pn}` `{rev}` `{design}` `{label}`; unset = the part number and revision as text */
+  /** the QR's URL pattern, `{pn}` `{rev}` `{design}` `{label}` `{revShort}` `{friendly}` `{platform}`; unset = the part number and revision as text */
   labelQrUrl?: string;
   /** the tape label template (`exports/label-templates.ts`, a built-in or a registered id); unset = the default */
   labelTemplate?: string;
   /** the P-touch printer written into `.lbx` files (`exports/lbx.ts` `LBX_PRINTERS` id); unset = generic */
   labelPrinter?: string;
+  /** the generated wire labels (`W1-A`, `W1-B`) on or off for every design that does not say (`exports/labels.ts` `wireLabelsMode`); unset = on */
+  wireLabels?: WireLabelsMode;
 }
 
 /**
@@ -259,7 +262,7 @@ export function registeredTitleBlock(): TitleBlockText {
   const notes = blocks.find((t) => t.notes !== undefined)?.notes;
   const tolerances = blocks.find((t) => t.tolerances !== undefined)?.tolerances;
   const remarks = blocks.find((t) => t.remarks !== undefined && t.remarks.length > 0)?.remarks;
-  const first = <K extends 'size' | 'organisation' | 'standard' | 'rights' | 'designer' | 'filePrefix' | 'paper' | 'titleBlock' | 'studioBlock' | 'website' | 'labelPreset' | 'labelQr' | 'labelQrUrl' | 'labelTemplate' | 'labelPrinter'>(key: K): Partial<Record<K, NonNullable<TitleBlockText[K]>>> => {
+  const first = <K extends 'size' | 'organisation' | 'standard' | 'rights' | 'designer' | 'filePrefix' | 'paper' | 'titleBlock' | 'studioBlock' | 'website' | 'labelPreset' | 'labelQr' | 'labelQrUrl' | 'labelTemplate' | 'labelPrinter' | 'wireLabels'>(key: K): Partial<Record<K, NonNullable<TitleBlockText[K]>>> => {
     const found = blocks.find((t) => t[key] !== undefined && t[key] !== '')?.[key];
     return found === undefined ? {} : ({ [key]: found } as Record<K, NonNullable<TitleBlockText[K]>>);
   };
@@ -282,6 +285,7 @@ export function registeredTitleBlock(): TitleBlockText {
     ...first('labelQrUrl'),
     ...first('labelTemplate'),
     ...first('labelPrinter'),
+    ...first('wireLabels'),
   };
 }
 

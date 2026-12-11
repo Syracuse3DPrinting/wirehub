@@ -21,6 +21,7 @@ import {
   findPcba,
   findWire,
   DESIGN_KINDS,
+  WIRE_LABELS_MODES,
   DESIGN_STATUSES,
   INTEGRATED_CONNECTOR_FITTINGS,
   layRingCount,
@@ -1015,6 +1016,11 @@ function rawDesignIssues(design: CableDesign, db: Db): Issue[] {
   const kind: unknown = (design as { kind?: unknown }).kind;
   if (kind !== undefined && !(DESIGN_KINDS as readonly unknown[]).includes(kind)) {
     issues.push(issue('invalid-kind', `kind must be one of ${DESIGN_KINDS.join(', ')}`, 'kind'));
+  }
+
+  const wireLabels: unknown = (design as { wireLabels?: unknown }).wireLabels;
+  if (wireLabels !== undefined && !(WIRE_LABELS_MODES as readonly unknown[]).includes(wireLabels)) {
+    issues.push(issue('invalid-wire-labels', `wireLabels must be one of ${WIRE_LABELS_MODES.join(', ')}`, 'wireLabels'));
   }
 
   const labour: unknown = (design as { labourMinutes?: unknown }).labourMinutes;
