@@ -94,30 +94,8 @@ name exists; keep the skills in step when you change a path, command or field th
 ## Contributing
 
 - Work on a branch and open a pull request against `main`.
-- Use conventional commit messages (`feat: …`, `fix: …`, `docs: …`).
 - The privacy hooks in `.githooks/` must pass; `--no-verify` is never used.
-- Commit with your own noreply or public email address.
-- No tool or agent attribution trailers in commit messages.
 
----
+## Tracker
 
-## Beads Issue Tracker
-
-This project uses **bd (beads)** for issue tracking. Run `bd prime` to see full
-workflow context and commands.
-
-```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work
-bd close <id>         # Complete work
-```
-
-- Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
-- Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
-
-## Non-Interactive Shell Commands
-
-Use non-interactive flags with file operations (`cp -f`, `mv -f`, `rm -f`,
-`rm -rf`) so an aliased `-i` never hangs a session; `ssh`/`scp` with
-`-o BatchMode=yes`; `apt-get -y`.
+Beads (`bd`) until the project moves to a different tracker (`bd prime` at session start).
