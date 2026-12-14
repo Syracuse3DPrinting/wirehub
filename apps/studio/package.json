@@ -60,7 +60,7 @@
     "@xyflow/react": "12.11.3",
     "better-auth": "1.7.30",
     "cmdk": "1.1.1",
-    "fontkit": "2.0.4",
+    "fontkit": "3.0.0",
     "hono": "4.13.16",
     "kysely": "0.29.9",
     "nodemailer": "10.6.7",
