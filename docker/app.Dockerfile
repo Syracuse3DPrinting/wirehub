@@ -4,7 +4,8 @@
 # backup-init). Built from the repository root by the release workflow, or
 # locally: docker build -f docker/app.Dockerfile -t wirehub:dev .
 FROM node:26-trixie-slim AS build
-RUN corepack enable
+# Node 25 and later no longer bundle corepack; it reads the pnpm version from package.json
+RUN npm install -g corepack@0.37.0 && corepack enable
 WORKDIR /app
 COPY . .
 RUN pnpm install --frozen-lockfile && pnpm --filter studio bundle

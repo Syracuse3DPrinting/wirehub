@@ -1102,7 +1102,7 @@ mirror, and hidden from non-owners in the history ("Settings", above).
 
 ## Development
 
-Building and running from source (Node 24+, pnpm 12, `corepack enable`):
+Building and running from source (Node 24+, pnpm 12 through `corepack enable`; Node 25 and later need `npm install -g corepack` first):
 
 ```
 git clone https://github.com/formless63/wirehub && cd wirehub
