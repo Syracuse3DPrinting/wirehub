@@ -3,13 +3,13 @@
 # compose stack's one-shots (apps/studio/stack/: bootstrap, garage-init,
 # backup-init). Built from the repository root by the release workflow, or
 # locally: docker build -f docker/app.Dockerfile -t wirehub:dev .
-FROM node:24-bookworm-slim AS build
+FROM node:26-trixie-slim AS build
 RUN corepack enable
 WORKDIR /app
 COPY . .
 RUN pnpm install --frozen-lockfile && pnpm --filter studio bundle
 
-FROM node:24-bookworm-slim
+FROM node:26-trixie-slim
 ARG WIREHUB_VERSION=dev
 ARG WIREHUB_REVISION=unknown
 LABEL org.opencontainers.image.title="WireHub" \
