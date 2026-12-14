@@ -16,7 +16,7 @@
     "@wirehub/model": "workspace:*",
     "@wirehub/modules": "workspace:*",
     "@wirehub/render-svg": "workspace:*",
-    "qrcode-generator": "1.4.4"
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
